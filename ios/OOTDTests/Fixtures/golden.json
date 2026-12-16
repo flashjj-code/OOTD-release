@@ -1,0 +1,3507 @@
+{
+  "schemaVersion": 1,
+  "generatedBy": "server/scripts/golden-vectors.mjs",
+  "palette": [
+    {
+      "name": "黑色",
+      "hex": "#26262a"
+    },
+    {
+      "name": "深灰色",
+      "hex": "#5b5c61"
+    },
+    {
+      "name": "浅灰色",
+      "hex": "#bdbcb8"
+    },
+    {
+      "name": "银色",
+      "hex": "#c4c6cc"
+    },
+    {
+      "name": "白色",
+      "hex": "#fbfaf7"
+    },
+    {
+      "name": "米白色",
+      "hex": "#ebe3d3"
+    },
+    {
+      "name": "米色",
+      "hex": "#d2bd9b"
+    },
+    {
+      "name": "卡其色",
+      "hex": "#ab9569"
+    },
+    {
+      "name": "驼色",
+      "hex": "#b08256"
+    },
+    {
+      "name": "深棕色",
+      "hex": "#5c4031"
+    },
+    {
+      "name": "藏青色",
+      "hex": "#2a3854"
+    },
+    {
+      "name": "牛仔蓝",
+      "hex": "#5f82aa"
+    },
+    {
+      "name": "浅蓝色",
+      "hex": "#b4cbe2"
+    },
+    {
+      "name": "军绿色",
+      "hex": "#6d7150"
+    },
+    {
+      "name": "酒红色",
+      "hex": "#762f39"
+    }
+  ],
+  "colorDeltaE": [
+    {
+      "a": "#26262a",
+      "b": "#fbfaf7",
+      "expected": 76.59024532667918
+    },
+    {
+      "a": "#26262a",
+      "b": "#5b5c61",
+      "expected": 17.861459788353486
+    },
+    {
+      "a": "#bdbcb8",
+      "b": "#fbfaf7",
+      "expected": 14.19667623229299
+    },
+    {
+      "a": "#c4c6cc",
+      "b": "#bdbcb8",
+      "expected": 5.889821471351705
+    },
+    {
+      "a": "#fbfaf7",
+      "b": "#ebe3d3",
+      "expected": 7.523780581142428
+    },
+    {
+      "a": "#ebe3d3",
+      "b": "#d2bd9b",
+      "expected": 11.152128254723152
+    },
+    {
+      "a": "#d2bd9b",
+      "b": "#ab9569",
+      "expected": 11.954164008103568
+    },
+    {
+      "a": "#ab9569",
+      "b": "#b08256",
+      "expected": 9.359644917023203
+    },
+    {
+      "a": "#b08256",
+      "b": "#5c4031",
+      "expected": 27.589479226178174
+    },
+    {
+      "a": "#5c4031",
+      "b": "#26262a",
+      "expected": 18.289179267062856
+    },
+    {
+      "a": "#2a3854",
+      "b": "#5f82aa",
+      "expected": 26.472125857884112
+    },
+    {
+      "a": "#5f82aa",
+      "b": "#b4cbe2",
+      "expected": 22.684113049759404
+    },
+    {
+      "a": "#b4cbe2",
+      "b": "#fbfaf7",
+      "expected": 16.821047869316264
+    },
+    {
+      "a": "#6d7150",
+      "b": "#5c4031",
+      "expected": 24.82318949579984
+    },
+    {
+      "a": "#762f39",
+      "b": "#26262a",
+      "expected": 24.408173501891447
+    },
+    {
+      "a": "#000000",
+      "b": "#fbfaf7",
+      "expected": 98.04214641419134
+    },
+    {
+      "a": "#000000",
+      "b": "#ffffff",
+      "expected": 100
+    },
+    {
+      "a": "#fbfaf7",
+      "b": "#ffffff",
+      "expected": 1.8207828450891868
+    },
+    {
+      "a": "#26262a",
+      "b": "#111111",
+      "expected": 7.027495057296781
+    },
+    {
+      "a": "#ff0000",
+      "b": "#00ff00",
+      "expected": 86.60781444907963
+    },
+    {
+      "a": "#00ff00",
+      "b": "#00ffff",
+      "expected": 34.52819415637674
+    },
+    {
+      "a": "#0000ff",
+      "b": "#ff00ff",
+      "expected": 32.41501590275202
+    },
+    {
+      "a": "#ff8000",
+      "b": "#0000ff",
+      "expected": 68.11556301924786
+    },
+    {
+      "a": "#ff0000",
+      "b": "#ff00ff",
+      "expected": 42.587057153611845
+    },
+    {
+      "a": "#e01020",
+      "b": "#ff8fb1",
+      "expected": 30.390990550732006
+    },
+    {
+      "a": "#8b00ff",
+      "b": "#ff00ff",
+      "expected": 21.299968075597963
+    },
+    {
+      "a": "#701148",
+      "b": "#762f39",
+      "expected": 11.800025037268366
+    },
+    {
+      "a": "#362069",
+      "b": "#2a3854",
+      "expected": 12.200007882544906
+    },
+    {
+      "a": "#8e599a",
+      "b": "#5b5c61",
+      "expected": 21.800023602281552
+    },
+    {
+      "a": "#976894",
+      "b": "#5b5c61",
+      "expected": 22.20015563782502
+    }
+  ],
+  "presetNameCases": [
+    {
+      "input": "军绿",
+      "expected": "军绿色"
+    },
+    {
+      "input": "军绿色",
+      "expected": "军绿色"
+    },
+    {
+      "input": "灰色",
+      "expected": "深灰色"
+    },
+    {
+      "input": " 米 白 ",
+      "expected": "米白色"
+    },
+    {
+      "input": "offWhite",
+      "expected": "米白色"
+    },
+    {
+      "input": "米白色色",
+      "expected": "米白色"
+    },
+    {
+      "input": "橄榄绿",
+      "expected": "军绿色"
+    },
+    {
+      "input": "米白",
+      "expected": "米白色"
+    },
+    {
+      "input": "#6d7150",
+      "expected": "军绿色"
+    },
+    {
+      "input": "#ebe3d3",
+      "expected": "米白色"
+    },
+    {
+      "input": "#114477",
+      "expected": "藏青色"
+    },
+    {
+      "input": "#701148",
+      "expected": "酒红色"
+    },
+    {
+      "input": "#362069",
+      "expected": null
+    },
+    {
+      "input": "zzz",
+      "expected": null
+    },
+    {
+      "input": "",
+      "expected": null
+    }
+  ],
+  "colorCases": [
+    {
+      "name": "米白色",
+      "hex": null,
+      "expected": {
+        "colorName": "米白色",
+        "colorHex": "#ebe3d3",
+        "mappedPresetColor": "米白色"
+      }
+    },
+    {
+      "name": "黑色",
+      "hex": "#abcdef",
+      "expected": {
+        "colorName": "黑色",
+        "colorHex": "#26262a",
+        "mappedPresetColor": "黑色"
+      }
+    },
+    {
+      "name": "海蓝",
+      "hex": "#114477",
+      "expected": {
+        "colorName": "海蓝",
+        "colorHex": "#114477",
+        "mappedPresetColor": "藏青色"
+      }
+    },
+    {
+      "name": "自定义边界内",
+      "hex": "#8e599a",
+      "expected": {
+        "colorName": "自定义边界内",
+        "colorHex": "#8e599a",
+        "mappedPresetColor": "深灰色"
+      }
+    },
+    {
+      "name": "自定义边界外",
+      "hex": "#976894",
+      "expected": {
+        "colorName": "自定义边界外",
+        "colorHex": "#976894",
+        "mappedPresetColor": null
+      }
+    },
+    {
+      "name": "海蓝",
+      "hex": null,
+      "expectedError": true
+    },
+    {
+      "name": "自定义",
+      "hex": "#12345",
+      "expectedError": true
+    },
+    {
+      "name": "自定义",
+      "hex": "#gggggg",
+      "expectedError": true
+    }
+  ],
+  "statusCases": [
+    {
+      "a": {
+        "colorName": "米白色",
+        "colorHex": "#ebe3d3",
+        "mappedPresetColor": "米白色"
+      },
+      "b": {
+        "colorName": "白色",
+        "colorHex": "#fbfaf7",
+        "mappedPresetColor": "白色"
+      },
+      "expected": "hit"
+    },
+    {
+      "a": {
+        "colorName": "米色",
+        "colorHex": "#d2bd9b",
+        "mappedPresetColor": "米色"
+      },
+      "b": {
+        "colorName": "卡其色",
+        "colorHex": "#ab9569",
+        "mappedPresetColor": "卡其色"
+      },
+      "expected": "hit"
+    },
+    {
+      "a": {
+        "colorName": "黑色",
+        "colorHex": "#26262a",
+        "mappedPresetColor": "黑色"
+      },
+      "b": {
+        "colorName": "深灰色",
+        "colorHex": "#5b5c61",
+        "mappedPresetColor": "深灰色"
+      },
+      "expected": "alt"
+    },
+    {
+      "a": {
+        "colorName": "藏青色",
+        "colorHex": "#2a3854",
+        "mappedPresetColor": "藏青色"
+      },
+      "b": {
+        "colorName": "牛仔蓝",
+        "colorHex": "#5f82aa",
+        "mappedPresetColor": "牛仔蓝"
+      },
+      "expected": "alt"
+    },
+    {
+      "a": {
+        "colorName": "黑色",
+        "colorHex": "#26262a",
+        "mappedPresetColor": "黑色"
+      },
+      "b": {
+        "colorName": "白色",
+        "colorHex": "#fbfaf7",
+        "mappedPresetColor": "白色"
+      },
+      "expected": "miss"
+    },
+    {
+      "a": {
+        "colorName": "海蓝",
+        "colorHex": "#e01020",
+        "mappedPresetColor": null
+      },
+      "b": {
+        "colorName": "海蓝",
+        "colorHex": "#e01020",
+        "mappedPresetColor": null
+      },
+      "expected": "hit"
+    },
+    {
+      "a": {
+        "colorName": "冷红",
+        "colorHex": "#e01020",
+        "mappedPresetColor": null
+      },
+      "b": {
+        "colorName": "暖红",
+        "colorHex": "#e21424",
+        "mappedPresetColor": null
+      },
+      "expected": "hit"
+    },
+    {
+      "a": {
+        "colorName": "海蓝",
+        "colorHex": "#e01020",
+        "mappedPresetColor": null
+      },
+      "b": {
+        "colorName": "黑色",
+        "colorHex": "#26262a",
+        "mappedPresetColor": "黑色"
+      },
+      "expected": "miss"
+    },
+    {
+      "a": {
+        "colorName": "冷红",
+        "colorHex": "#e01020",
+        "mappedPresetColor": null
+      },
+      "b": {
+        "colorName": "玫紫",
+        "colorHex": "#ff00ff",
+        "mappedPresetColor": null
+      },
+      "expected": "miss"
+    }
+  ],
+  "matchCases": [
+    {
+      "name": "常规命中",
+      "slots": [
+        {
+          "id": "s1",
+          "lookId": "looka",
+          "layer": "inner",
+          "styleType": "T恤",
+          "fit": "常规",
+          "colorName": "白色",
+          "colorHex": "#fbfaf7",
+          "mappedPresetColor": "白色"
+        },
+        {
+          "id": "s2",
+          "lookId": "looka",
+          "layer": "bottom",
+          "styleType": "牛仔裤",
+          "fit": "常规",
+          "colorName": "牛仔蓝",
+          "colorHex": "#5f82aa",
+          "mappedPresetColor": "牛仔蓝"
+        },
+        {
+          "id": "s3",
+          "lookId": "looka",
+          "layer": "shoes",
+          "styleType": "运动鞋",
+          "fit": "常规",
+          "colorName": "白色",
+          "colorHex": "#fbfaf7",
+          "mappedPresetColor": "白色"
+        }
+      ],
+      "items": [
+        {
+          "id": "i1",
+          "styleType": "T恤",
+          "fit": "常规",
+          "layers": [
+            "inner"
+          ],
+          "colorName": "白色",
+          "colorHex": "#fbfaf7",
+          "mappedPresetColor": "白色",
+          "createdAtMs": 1735689600000
+        },
+        {
+          "id": "i2",
+          "styleType": "牛仔裤",
+          "fit": "常规",
+          "layers": [
+            "bottom"
+          ],
+          "colorName": "牛仔蓝",
+          "colorHex": "#5f82aa",
+          "mappedPresetColor": "牛仔蓝",
+          "createdAtMs": 1735689600000
+        },
+        {
+          "id": "i3",
+          "styleType": "运动鞋",
+          "fit": "常规",
+          "layers": [
+            "shoes"
+          ],
+          "colorName": "白色",
+          "colorHex": "#fbfaf7",
+          "mappedPresetColor": "白色",
+          "createdAtMs": 1735689600000
+        }
+      ],
+      "expected": [
+        {
+          "slot": {
+            "id": "s1",
+            "lookId": "looka",
+            "layer": "inner",
+            "styleType": "T恤",
+            "fit": "常规",
+            "colorName": "白色",
+            "colorHex": "#fbfaf7",
+            "mappedPresetColor": "白色"
+          },
+          "item": {
+            "id": "i1",
+            "styleType": "T恤",
+            "fit": "常规",
+            "layers": [
+              "inner"
+            ],
+            "colorName": "白色",
+            "colorHex": "#fbfaf7",
+            "mappedPresetColor": "白色",
+            "createdAtMs": 1735689600000
+          },
+          "status": "hit",
+          "isEquivalent": false,
+          "fitDifference": null,
+          "candidates": [
+            {
+              "id": "i1",
+              "occupied": false
+            }
+          ]
+        },
+        {
+          "slot": {
+            "id": "s2",
+            "lookId": "looka",
+            "layer": "bottom",
+            "styleType": "牛仔裤",
+            "fit": "常规",
+            "colorName": "牛仔蓝",
+            "colorHex": "#5f82aa",
+            "mappedPresetColor": "牛仔蓝"
+          },
+          "item": {
+            "id": "i2",
+            "styleType": "牛仔裤",
+            "fit": "常规",
+            "layers": [
+              "bottom"
+            ],
+            "colorName": "牛仔蓝",
+            "colorHex": "#5f82aa",
+            "mappedPresetColor": "牛仔蓝",
+            "createdAtMs": 1735689600000
+          },
+          "status": "hit",
+          "isEquivalent": false,
+          "fitDifference": null,
+          "candidates": [
+            {
+              "id": "i2",
+              "occupied": false
+            }
+          ]
+        },
+        {
+          "slot": {
+            "id": "s3",
+            "lookId": "looka",
+            "layer": "shoes",
+            "styleType": "运动鞋",
+            "fit": "常规",
+            "colorName": "白色",
+            "colorHex": "#fbfaf7",
+            "mappedPresetColor": "白色"
+          },
+          "item": {
+            "id": "i3",
+            "styleType": "运动鞋",
+            "fit": "常规",
+            "layers": [
+              "shoes"
+            ],
+            "colorName": "白色",
+            "colorHex": "#fbfaf7",
+            "mappedPresetColor": "白色",
+            "createdAtMs": 1735689600000
+          },
+          "status": "hit",
+          "isEquivalent": false,
+          "fitDifference": null,
+          "candidates": [
+            {
+              "id": "i3",
+              "occupied": false
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "平替与命中得分",
+      "slots": [
+        {
+          "id": "s1",
+          "lookId": "looka",
+          "layer": "inner",
+          "styleType": "T恤",
+          "fit": "常规",
+          "colorName": "黑色",
+          "colorHex": "#26262a",
+          "mappedPresetColor": "黑色"
+        },
+        {
+          "id": "s2",
+          "lookId": "looka",
+          "layer": "bottom",
+          "styleType": "长裤",
+          "fit": "常规",
+          "colorName": "黑色",
+          "colorHex": "#26262a",
+          "mappedPresetColor": "黑色"
+        }
+      ],
+      "items": [
+        {
+          "id": "i1",
+          "styleType": "T恤",
+          "fit": "常规",
+          "layers": [
+            "inner"
+          ],
+          "colorName": "深灰色",
+          "colorHex": "#5b5c61",
+          "mappedPresetColor": "深灰色",
+          "createdAtMs": 1735689600000
+        },
+        {
+          "id": "i2",
+          "styleType": "衬衫",
+          "fit": "宽松",
+          "layers": [
+            "inner"
+          ],
+          "colorName": "黑色",
+          "colorHex": "#26262a",
+          "mappedPresetColor": "黑色",
+          "createdAtMs": 1735689600000
+        },
+        {
+          "id": "i3",
+          "styleType": "长裤",
+          "fit": "常规",
+          "layers": [
+            "bottom"
+          ],
+          "colorName": "深灰色",
+          "colorHex": "#5b5c61",
+          "mappedPresetColor": "深灰色",
+          "createdAtMs": 1735689600000
+        }
+      ],
+      "expected": [
+        {
+          "slot": {
+            "id": "s1",
+            "lookId": "looka",
+            "layer": "inner",
+            "styleType": "T恤",
+            "fit": "常规",
+            "colorName": "黑色",
+            "colorHex": "#26262a",
+            "mappedPresetColor": "黑色"
+          },
+          "item": {
+            "id": "i2",
+            "styleType": "衬衫",
+            "fit": "宽松",
+            "layers": [
+              "inner"
+            ],
+            "colorName": "黑色",
+            "colorHex": "#26262a",
+            "mappedPresetColor": "黑色",
+            "createdAtMs": 1735689600000
+          },
+          "status": "hit",
+          "isEquivalent": true,
+          "fitDifference": "常规 → 宽松",
+          "candidates": [
+            {
+              "id": "i1",
+              "occupied": false
+            },
+            {
+              "id": "i2",
+              "occupied": false
+            }
+          ]
+        },
+        {
+          "slot": {
+            "id": "s2",
+            "lookId": "looka",
+            "layer": "bottom",
+            "styleType": "长裤",
+            "fit": "常规",
+            "colorName": "黑色",
+            "colorHex": "#26262a",
+            "mappedPresetColor": "黑色"
+          },
+          "item": {
+            "id": "i3",
+            "styleType": "长裤",
+            "fit": "常规",
+            "layers": [
+              "bottom"
+            ],
+            "colorName": "深灰色",
+            "colorHex": "#5b5c61",
+            "mappedPresetColor": "深灰色",
+            "createdAtMs": 1735689600000
+          },
+          "status": "alt",
+          "isEquivalent": false,
+          "fitDifference": null,
+          "candidates": [
+            {
+              "id": "i3",
+              "occupied": false
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "颜色不匹配无归属",
+      "slots": [
+        {
+          "id": "s1",
+          "lookId": "looka",
+          "layer": "inner",
+          "styleType": "T恤",
+          "fit": "常规",
+          "colorName": "酒红色",
+          "colorHex": "#762f39",
+          "mappedPresetColor": "酒红色"
+        }
+      ],
+      "items": [
+        {
+          "id": "i1",
+          "styleType": "T恤",
+          "fit": "常规",
+          "layers": [
+            "inner"
+          ],
+          "colorName": "白色",
+          "colorHex": "#fbfaf7",
+          "mappedPresetColor": "白色",
+          "createdAtMs": 1735689600000
+        },
+        {
+          "id": "i2",
+          "styleType": "长裤",
+          "fit": "常规",
+          "layers": [
+            "bottom"
+          ],
+          "colorName": "酒红色",
+          "colorHex": "#762f39",
+          "mappedPresetColor": "酒红色",
+          "createdAtMs": 1735689600000
+        }
+      ],
+      "expected": [
+        {
+          "slot": {
+            "id": "s1",
+            "lookId": "looka",
+            "layer": "inner",
+            "styleType": "T恤",
+            "fit": "常规",
+            "colorName": "酒红色",
+            "colorHex": "#762f39",
+            "mappedPresetColor": "酒红色"
+          },
+          "item": null,
+          "status": "miss",
+          "isEquivalent": false,
+          "fitDifference": null,
+          "candidates": [
+            {
+              "id": "i1",
+              "occupied": false
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "手动指定命中",
+      "slots": [
+        {
+          "id": "s1",
+          "lookId": "looka",
+          "layer": "inner",
+          "styleType": "衬衫",
+          "fit": "常规",
+          "colorName": "白色",
+          "colorHex": "#fbfaf7",
+          "mappedPresetColor": "白色",
+          "override": "i2"
+        }
+      ],
+      "items": [
+        {
+          "id": "i1",
+          "styleType": "T恤",
+          "fit": "常规",
+          "layers": [
+            "inner"
+          ],
+          "colorName": "白色",
+          "colorHex": "#fbfaf7",
+          "mappedPresetColor": "白色",
+          "createdAtMs": 1735689600000
+        },
+        {
+          "id": "i2",
+          "styleType": "衬衫",
+          "fit": "宽松",
+          "layers": [
+            "inner"
+          ],
+          "colorName": "白色",
+          "colorHex": "#fbfaf7",
+          "mappedPresetColor": "白色",
+          "createdAtMs": 1735689600000
+        }
+      ],
+      "expected": [
+        {
+          "slot": {
+            "id": "s1",
+            "lookId": "looka",
+            "layer": "inner",
+            "styleType": "衬衫",
+            "fit": "常规",
+            "colorName": "白色",
+            "colorHex": "#fbfaf7",
+            "mappedPresetColor": "白色",
+            "override": "i2"
+          },
+          "item": {
+            "id": "i2",
+            "styleType": "衬衫",
+            "fit": "宽松",
+            "layers": [
+              "inner"
+            ],
+            "colorName": "白色",
+            "colorHex": "#fbfaf7",
+            "mappedPresetColor": "白色",
+            "createdAtMs": 1735689600000
+          },
+          "status": "hit",
+          "isEquivalent": false,
+          "fitDifference": "常规 → 宽松",
+          "candidates": [
+            {
+              "id": "i1",
+              "occupied": false
+            },
+            {
+              "id": "i2",
+              "occupied": false
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "手动目标不兼容回落",
+      "slots": [
+        {
+          "id": "s1",
+          "lookId": "looka",
+          "layer": "inner",
+          "styleType": "T恤",
+          "fit": "常规",
+          "colorName": "白色",
+          "colorHex": "#fbfaf7",
+          "mappedPresetColor": "白色",
+          "override": "i3"
+        }
+      ],
+      "items": [
+        {
+          "id": "i1",
+          "styleType": "T恤",
+          "fit": "常规",
+          "layers": [
+            "inner"
+          ],
+          "colorName": "白色",
+          "colorHex": "#fbfaf7",
+          "mappedPresetColor": "白色",
+          "createdAtMs": 1735689600000
+        },
+        {
+          "id": "i3",
+          "styleType": "长裤",
+          "fit": "常规",
+          "layers": [
+            "bottom"
+          ],
+          "colorName": "白色",
+          "colorHex": "#fbfaf7",
+          "mappedPresetColor": "白色",
+          "createdAtMs": 1735689600000
+        }
+      ],
+      "expected": [
+        {
+          "slot": {
+            "id": "s1",
+            "lookId": "looka",
+            "layer": "inner",
+            "styleType": "T恤",
+            "fit": "常规",
+            "colorName": "白色",
+            "colorHex": "#fbfaf7",
+            "mappedPresetColor": "白色",
+            "override": "i3"
+          },
+          "item": {
+            "id": "i1",
+            "styleType": "T恤",
+            "fit": "常规",
+            "layers": [
+              "inner"
+            ],
+            "colorName": "白色",
+            "colorHex": "#fbfaf7",
+            "mappedPresetColor": "白色",
+            "createdAtMs": 1735689600000
+          },
+          "status": "hit",
+          "isEquivalent": false,
+          "fitDifference": null,
+          "candidates": [
+            {
+              "id": "i1",
+              "occupied": false
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "缺失标记不参与分配",
+      "slots": [
+        {
+          "id": "s1",
+          "lookId": "looka",
+          "layer": "inner",
+          "styleType": "T恤",
+          "fit": "常规",
+          "colorName": "白色",
+          "colorHex": "#fbfaf7",
+          "mappedPresetColor": "白色"
+        },
+        {
+          "id": "s2",
+          "lookId": "looka",
+          "layer": "inner",
+          "styleType": "T恤",
+          "fit": "常规",
+          "colorName": "白色",
+          "colorHex": "#fbfaf7",
+          "mappedPresetColor": "白色",
+          "override": null
+        }
+      ],
+      "items": [
+        {
+          "id": "i1",
+          "styleType": "T恤",
+          "fit": "常规",
+          "layers": [
+            "inner"
+          ],
+          "colorName": "白色",
+          "colorHex": "#fbfaf7",
+          "mappedPresetColor": "白色",
+          "createdAtMs": 1735689600000
+        }
+      ],
+      "expected": [
+        {
+          "slot": {
+            "id": "s1",
+            "lookId": "looka",
+            "layer": "inner",
+            "styleType": "T恤",
+            "fit": "常规",
+            "colorName": "白色",
+            "colorHex": "#fbfaf7",
+            "mappedPresetColor": "白色"
+          },
+          "item": {
+            "id": "i1",
+            "styleType": "T恤",
+            "fit": "常规",
+            "layers": [
+              "inner"
+            ],
+            "colorName": "白色",
+            "colorHex": "#fbfaf7",
+            "mappedPresetColor": "白色",
+            "createdAtMs": 1735689600000
+          },
+          "status": "hit",
+          "isEquivalent": false,
+          "fitDifference": null,
+          "candidates": [
+            {
+              "id": "i1",
+              "occupied": false
+            }
+          ]
+        },
+        {
+          "slot": {
+            "id": "s2",
+            "lookId": "looka",
+            "layer": "inner",
+            "styleType": "T恤",
+            "fit": "常规",
+            "colorName": "白色",
+            "colorHex": "#fbfaf7",
+            "mappedPresetColor": "白色",
+            "override": null
+          },
+          "item": null,
+          "status": "miss",
+          "isEquivalent": false,
+          "fitDifference": null,
+          "candidates": [
+            {
+              "id": "i1",
+              "occupied": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "候选同分取先入列",
+      "slots": [
+        {
+          "id": "s1",
+          "lookId": "looka",
+          "layer": "inner",
+          "styleType": "T恤",
+          "fit": "常规",
+          "colorName": "白色",
+          "colorHex": "#fbfaf7",
+          "mappedPresetColor": "白色"
+        }
+      ],
+      "items": [
+        {
+          "id": "i1",
+          "styleType": "T恤",
+          "fit": "常规",
+          "layers": [
+            "inner"
+          ],
+          "colorName": "白色",
+          "colorHex": "#fbfaf7",
+          "mappedPresetColor": "白色",
+          "createdAtMs": 1735689600000
+        },
+        {
+          "id": "i2",
+          "styleType": "T恤",
+          "fit": "常规",
+          "layers": [
+            "inner"
+          ],
+          "colorName": "白色",
+          "colorHex": "#fbfaf7",
+          "mappedPresetColor": "白色",
+          "createdAtMs": 1735689600000
+        }
+      ],
+      "expected": [
+        {
+          "slot": {
+            "id": "s1",
+            "lookId": "looka",
+            "layer": "inner",
+            "styleType": "T恤",
+            "fit": "常规",
+            "colorName": "白色",
+            "colorHex": "#fbfaf7",
+            "mappedPresetColor": "白色"
+          },
+          "item": {
+            "id": "i1",
+            "styleType": "T恤",
+            "fit": "常规",
+            "layers": [
+              "inner"
+            ],
+            "colorName": "白色",
+            "colorHex": "#fbfaf7",
+            "mappedPresetColor": "白色",
+            "createdAtMs": 1735689600000
+          },
+          "status": "hit",
+          "isEquivalent": false,
+          "fitDifference": null,
+          "candidates": [
+            {
+              "id": "i1",
+              "occupied": false
+            },
+            {
+              "id": "i2",
+              "occupied": false
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "池长并列按槽位序",
+      "slots": [
+        {
+          "id": "s1",
+          "lookId": "looka",
+          "layer": "inner",
+          "styleType": "T恤",
+          "fit": "常规",
+          "colorName": "白色",
+          "colorHex": "#fbfaf7",
+          "mappedPresetColor": "白色"
+        },
+        {
+          "id": "s2",
+          "lookId": "looka",
+          "layer": "inner",
+          "styleType": "T恤",
+          "fit": "常规",
+          "colorName": "白色",
+          "colorHex": "#fbfaf7",
+          "mappedPresetColor": "白色"
+        }
+      ],
+      "items": [
+        {
+          "id": "i1",
+          "styleType": "T恤",
+          "fit": "常规",
+          "layers": [
+            "inner"
+          ],
+          "colorName": "白色",
+          "colorHex": "#fbfaf7",
+          "mappedPresetColor": "白色",
+          "createdAtMs": 1735689600000
+        },
+        {
+          "id": "i2",
+          "styleType": "T恤",
+          "fit": "常规",
+          "layers": [
+            "inner"
+          ],
+          "colorName": "白色",
+          "colorHex": "#fbfaf7",
+          "mappedPresetColor": "白色",
+          "createdAtMs": 1735689600000
+        }
+      ],
+      "expected": [
+        {
+          "slot": {
+            "id": "s1",
+            "lookId": "looka",
+            "layer": "inner",
+            "styleType": "T恤",
+            "fit": "常规",
+            "colorName": "白色",
+            "colorHex": "#fbfaf7",
+            "mappedPresetColor": "白色"
+          },
+          "item": {
+            "id": "i1",
+            "styleType": "T恤",
+            "fit": "常规",
+            "layers": [
+              "inner"
+            ],
+            "colorName": "白色",
+            "colorHex": "#fbfaf7",
+            "mappedPresetColor": "白色",
+            "createdAtMs": 1735689600000
+          },
+          "status": "hit",
+          "isEquivalent": false,
+          "fitDifference": null,
+          "candidates": [
+            {
+              "id": "i1",
+              "occupied": false
+            },
+            {
+              "id": "i2",
+              "occupied": true
+            }
+          ]
+        },
+        {
+          "slot": {
+            "id": "s2",
+            "lookId": "looka",
+            "layer": "inner",
+            "styleType": "T恤",
+            "fit": "常规",
+            "colorName": "白色",
+            "colorHex": "#fbfaf7",
+            "mappedPresetColor": "白色"
+          },
+          "item": {
+            "id": "i2",
+            "styleType": "T恤",
+            "fit": "常规",
+            "layers": [
+              "inner"
+            ],
+            "colorName": "白色",
+            "colorHex": "#fbfaf7",
+            "mappedPresetColor": "白色",
+            "createdAtMs": 1735689600000
+          },
+          "status": "hit",
+          "isEquivalent": false,
+          "fitDifference": null,
+          "candidates": [
+            {
+              "id": "i1",
+              "occupied": true
+            },
+            {
+              "id": "i2",
+              "occupied": false
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "一衣多穿只占一次",
+      "slots": [
+        {
+          "id": "s1",
+          "lookId": "looka",
+          "layer": "inner",
+          "styleType": "T恤",
+          "fit": "常规",
+          "colorName": "白色",
+          "colorHex": "#fbfaf7",
+          "mappedPresetColor": "白色"
+        },
+        {
+          "id": "s2",
+          "lookId": "looka",
+          "layer": "inner",
+          "styleType": "T恤",
+          "fit": "常规",
+          "colorName": "白色",
+          "colorHex": "#fbfaf7",
+          "mappedPresetColor": "白色"
+        },
+        {
+          "id": "s3",
+          "lookId": "looka",
+          "layer": "inner",
+          "styleType": "T恤",
+          "fit": "常规",
+          "colorName": "白色",
+          "colorHex": "#fbfaf7",
+          "mappedPresetColor": "白色"
+        }
+      ],
+      "items": [
+        {
+          "id": "i1",
+          "styleType": "T恤",
+          "fit": "常规",
+          "layers": [
+            "inner"
+          ],
+          "colorName": "白色",
+          "colorHex": "#fbfaf7",
+          "mappedPresetColor": "白色",
+          "createdAtMs": 1735689600000
+        }
+      ],
+      "expected": [
+        {
+          "slot": {
+            "id": "s1",
+            "lookId": "looka",
+            "layer": "inner",
+            "styleType": "T恤",
+            "fit": "常规",
+            "colorName": "白色",
+            "colorHex": "#fbfaf7",
+            "mappedPresetColor": "白色"
+          },
+          "item": {
+            "id": "i1",
+            "styleType": "T恤",
+            "fit": "常规",
+            "layers": [
+              "inner"
+            ],
+            "colorName": "白色",
+            "colorHex": "#fbfaf7",
+            "mappedPresetColor": "白色",
+            "createdAtMs": 1735689600000
+          },
+          "status": "hit",
+          "isEquivalent": false,
+          "fitDifference": null,
+          "candidates": [
+            {
+              "id": "i1",
+              "occupied": false
+            }
+          ]
+        },
+        {
+          "slot": {
+            "id": "s2",
+            "lookId": "looka",
+            "layer": "inner",
+            "styleType": "T恤",
+            "fit": "常规",
+            "colorName": "白色",
+            "colorHex": "#fbfaf7",
+            "mappedPresetColor": "白色"
+          },
+          "item": null,
+          "status": "miss",
+          "isEquivalent": false,
+          "fitDifference": null,
+          "candidates": [
+            {
+              "id": "i1",
+              "occupied": true
+            }
+          ]
+        },
+        {
+          "slot": {
+            "id": "s3",
+            "lookId": "looka",
+            "layer": "inner",
+            "styleType": "T恤",
+            "fit": "常规",
+            "colorName": "白色",
+            "colorHex": "#fbfaf7",
+            "mappedPresetColor": "白色"
+          },
+          "item": null,
+          "status": "miss",
+          "isEquivalent": false,
+          "fitDifference": null,
+          "candidates": [
+            {
+              "id": "i1",
+              "occupied": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "配饰部位优先手表",
+      "slots": [
+        {
+          "id": "s1",
+          "lookId": "looka",
+          "layer": "accessory",
+          "styleType": "皮带手表",
+          "fit": "常规",
+          "colorName": "黑色",
+          "colorHex": "#26262a",
+          "mappedPresetColor": "黑色"
+        },
+        {
+          "id": "s2",
+          "lookId": "looka",
+          "layer": "accessory",
+          "styleType": "皮带",
+          "fit": "常规",
+          "colorName": "黑色",
+          "colorHex": "#26262a",
+          "mappedPresetColor": "黑色"
+        }
+      ],
+      "items": [
+        {
+          "id": "i1",
+          "styleType": "皮带",
+          "fit": "常规",
+          "layers": [
+            "accessory"
+          ],
+          "colorName": "黑色",
+          "colorHex": "#26262a",
+          "mappedPresetColor": "黑色",
+          "createdAtMs": 1735689600000
+        },
+        {
+          "id": "i2",
+          "styleType": "手表",
+          "fit": "常规",
+          "layers": [
+            "accessory"
+          ],
+          "colorName": "黑色",
+          "colorHex": "#26262a",
+          "mappedPresetColor": "黑色",
+          "createdAtMs": 1735689600000
+        },
+        {
+          "id": "i3",
+          "styleType": "皮带手表",
+          "fit": "常规",
+          "layers": [
+            "accessory"
+          ],
+          "colorName": "黑色",
+          "colorHex": "#26262a",
+          "mappedPresetColor": "黑色",
+          "createdAtMs": 1735689600000
+        }
+      ],
+      "expected": [
+        {
+          "slot": {
+            "id": "s1",
+            "lookId": "looka",
+            "layer": "accessory",
+            "styleType": "皮带手表",
+            "fit": "常规",
+            "colorName": "黑色",
+            "colorHex": "#26262a",
+            "mappedPresetColor": "黑色"
+          },
+          "item": {
+            "id": "i3",
+            "styleType": "皮带手表",
+            "fit": "常规",
+            "layers": [
+              "accessory"
+            ],
+            "colorName": "黑色",
+            "colorHex": "#26262a",
+            "mappedPresetColor": "黑色",
+            "createdAtMs": 1735689600000
+          },
+          "status": "hit",
+          "isEquivalent": false,
+          "fitDifference": null,
+          "candidates": [
+            {
+              "id": "i2",
+              "occupied": false
+            },
+            {
+              "id": "i3",
+              "occupied": false
+            }
+          ]
+        },
+        {
+          "slot": {
+            "id": "s2",
+            "lookId": "looka",
+            "layer": "accessory",
+            "styleType": "皮带",
+            "fit": "常规",
+            "colorName": "黑色",
+            "colorHex": "#26262a",
+            "mappedPresetColor": "黑色"
+          },
+          "item": {
+            "id": "i1",
+            "styleType": "皮带",
+            "fit": "常规",
+            "layers": [
+              "accessory"
+            ],
+            "colorName": "黑色",
+            "colorHex": "#26262a",
+            "mappedPresetColor": "黑色",
+            "createdAtMs": 1735689600000
+          },
+          "status": "hit",
+          "isEquivalent": false,
+          "fitDifference": null,
+          "candidates": [
+            {
+              "id": "i1",
+              "occupied": false
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "版型优先于款式",
+      "slots": [
+        {
+          "id": "s1",
+          "lookId": "looka",
+          "layer": "inner",
+          "styleType": "衬衫",
+          "fit": "宽松",
+          "colorName": "白色",
+          "colorHex": "#fbfaf7",
+          "mappedPresetColor": "白色"
+        }
+      ],
+      "items": [
+        {
+          "id": "i1",
+          "styleType": "衬衫",
+          "fit": "常规",
+          "layers": [
+            "inner"
+          ],
+          "colorName": "白色",
+          "colorHex": "#fbfaf7",
+          "mappedPresetColor": "白色",
+          "createdAtMs": 1735689600000
+        },
+        {
+          "id": "i2",
+          "styleType": "T恤",
+          "fit": "宽松",
+          "layers": [
+            "inner"
+          ],
+          "colorName": "白色",
+          "colorHex": "#fbfaf7",
+          "mappedPresetColor": "白色",
+          "createdAtMs": 1735689600000
+        }
+      ],
+      "expected": [
+        {
+          "slot": {
+            "id": "s1",
+            "lookId": "looka",
+            "layer": "inner",
+            "styleType": "衬衫",
+            "fit": "宽松",
+            "colorName": "白色",
+            "colorHex": "#fbfaf7",
+            "mappedPresetColor": "白色"
+          },
+          "item": {
+            "id": "i1",
+            "styleType": "衬衫",
+            "fit": "常规",
+            "layers": [
+              "inner"
+            ],
+            "colorName": "白色",
+            "colorHex": "#fbfaf7",
+            "mappedPresetColor": "白色",
+            "createdAtMs": 1735689600000
+          },
+          "status": "hit",
+          "isEquivalent": false,
+          "fitDifference": "宽松 → 常规",
+          "candidates": [
+            {
+              "id": "i1",
+              "occupied": false
+            },
+            {
+              "id": "i2",
+              "occupied": false
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "needsCases": [
+    {
+      "name": "基础缺失分组与计数",
+      "slots": [
+        {
+          "id": "s1",
+          "lookId": "looka",
+          "layer": "outer",
+          "styleType": "外套",
+          "fit": "常规",
+          "colorName": "酒红色",
+          "colorHex": "#762f39",
+          "mappedPresetColor": "酒红色"
+        },
+        {
+          "id": "s2",
+          "lookId": "lookb",
+          "layer": "outer",
+          "styleType": "外套",
+          "fit": "常规",
+          "colorName": "酒红色",
+          "colorHex": "#762f39",
+          "mappedPresetColor": "酒红色"
+        },
+        {
+          "id": "s3",
+          "lookId": "lookc",
+          "layer": "bottom",
+          "styleType": "长裤",
+          "fit": "常规",
+          "colorName": "军绿色",
+          "colorHex": "#6d7150",
+          "mappedPresetColor": "军绿色"
+        }
+      ],
+      "items": [
+        {
+          "id": "i1",
+          "styleType": "T恤",
+          "fit": "常规",
+          "layers": [
+            "inner"
+          ],
+          "colorName": "白色",
+          "colorHex": "#fbfaf7",
+          "mappedPresetColor": "白色",
+          "createdAtMs": 1735689600000
+        }
+      ],
+      "expected": [
+        {
+          "layer": "outer",
+          "accessoryGroup": "",
+          "colorGroup": "酒红色",
+          "styleType": "外套",
+          "colorName": "酒红色",
+          "colorHex": "#762f39",
+          "lookIds": [
+            "looka",
+            "lookb"
+          ],
+          "lookCount": 2
+        },
+        {
+          "layer": "bottom",
+          "accessoryGroup": "",
+          "colorGroup": "军绿色",
+          "styleType": "长裤",
+          "colorName": "军绿色",
+          "colorHex": "#6d7150",
+          "lookIds": [
+            "lookc"
+          ],
+          "lookCount": 1
+        }
+      ]
+    },
+    {
+      "name": "配饰按部位分桶",
+      "slots": [
+        {
+          "id": "s1",
+          "lookId": "looka",
+          "layer": "accessory",
+          "styleType": "皮带",
+          "fit": "常规",
+          "colorName": "黑色",
+          "colorHex": "#26262a",
+          "mappedPresetColor": "黑色"
+        },
+        {
+          "id": "s2",
+          "lookId": "lookb",
+          "layer": "accessory",
+          "styleType": "皮带手表",
+          "fit": "常规",
+          "colorName": "黑色",
+          "colorHex": "#26262a",
+          "mappedPresetColor": "黑色"
+        },
+        {
+          "id": "s3",
+          "lookId": "lookc",
+          "layer": "accessory",
+          "styleType": "手表",
+          "fit": "常规",
+          "colorName": "黑色",
+          "colorHex": "#26262a",
+          "mappedPresetColor": "黑色"
+        }
+      ],
+      "items": [
+        {
+          "id": "i1",
+          "styleType": "T恤",
+          "fit": "常规",
+          "layers": [
+            "inner"
+          ],
+          "colorName": "白色",
+          "colorHex": "#fbfaf7",
+          "mappedPresetColor": "白色",
+          "createdAtMs": 1735689600000
+        }
+      ],
+      "expected": [
+        {
+          "layer": "accessory",
+          "accessoryGroup": "watch",
+          "colorGroup": "黑色",
+          "styleType": "皮带手表",
+          "colorName": "黑色",
+          "colorHex": "#26262a",
+          "lookIds": [
+            "lookb",
+            "lookc"
+          ],
+          "lookCount": 2
+        },
+        {
+          "layer": "accessory",
+          "accessoryGroup": "waist",
+          "colorGroup": "黑色",
+          "styleType": "皮带",
+          "colorName": "黑色",
+          "colorHex": "#26262a",
+          "lookIds": [
+            "looka"
+          ],
+          "lookCount": 1
+        }
+      ]
+    },
+    {
+      "name": "自定义色组",
+      "slots": [
+        {
+          "id": "s1",
+          "lookId": "looka",
+          "layer": "inner",
+          "styleType": "连衣裙",
+          "fit": "常规",
+          "colorName": "冷红",
+          "colorHex": "#e01020",
+          "mappedPresetColor": null
+        },
+        {
+          "id": "s2",
+          "lookId": "lookb",
+          "layer": "inner",
+          "styleType": "连衣裙",
+          "fit": "常规",
+          "colorName": "冷红",
+          "colorHex": "#e01020",
+          "mappedPresetColor": null
+        }
+      ],
+      "items": [
+        {
+          "id": "i1",
+          "styleType": "长裤",
+          "fit": "常规",
+          "layers": [
+            "bottom"
+          ],
+          "colorName": "黑色",
+          "colorHex": "#26262a",
+          "mappedPresetColor": "黑色",
+          "createdAtMs": 1735689600000
+        }
+      ],
+      "expected": [
+        {
+          "layer": "inner",
+          "accessoryGroup": "",
+          "colorGroup": "custom:冷红",
+          "styleType": "连衣裙",
+          "colorName": "冷红",
+          "colorHex": "#e01020",
+          "lookIds": [
+            "looka",
+            "lookb"
+          ],
+          "lookCount": 2
+        }
+      ]
+    },
+    {
+      "name": "缺失标记计入添置",
+      "slots": [
+        {
+          "id": "s1",
+          "lookId": "looka",
+          "layer": "inner",
+          "styleType": "T恤",
+          "fit": "常规",
+          "colorName": "白色",
+          "colorHex": "#fbfaf7",
+          "mappedPresetColor": "白色"
+        },
+        {
+          "id": "s2",
+          "lookId": "looka",
+          "layer": "inner",
+          "styleType": "T恤",
+          "fit": "常规",
+          "colorName": "白色",
+          "colorHex": "#fbfaf7",
+          "mappedPresetColor": "白色",
+          "override": null
+        }
+      ],
+      "items": [
+        {
+          "id": "i1",
+          "styleType": "T恤",
+          "fit": "常规",
+          "layers": [
+            "inner"
+          ],
+          "colorName": "白色",
+          "colorHex": "#fbfaf7",
+          "mappedPresetColor": "白色",
+          "createdAtMs": 1735689600000
+        }
+      ],
+      "expected": [
+        {
+          "layer": "inner",
+          "accessoryGroup": "",
+          "colorGroup": "白色系",
+          "styleType": "T恤",
+          "colorName": "白色",
+          "colorHex": "#fbfaf7",
+          "lookIds": [
+            "looka"
+          ],
+          "lookCount": 1
+        }
+      ]
+    }
+  ],
+  "packingCases": [
+    {
+      "name": "完整三套共用一件",
+      "season": "summer",
+      "nights": 2,
+      "covers": [
+        {
+          "id": "looka",
+          "thumbImagePath": "Media/thumbs/looka.jpg",
+          "previewImagePath": "Media/previews/looka.jpg"
+        },
+        {
+          "id": "lookb",
+          "thumbImagePath": "Media/thumbs/lookb.jpg",
+          "previewImagePath": "Media/previews/lookb.jpg"
+        },
+        {
+          "id": "lookc",
+          "thumbImagePath": "Media/thumbs/lookc.jpg",
+          "previewImagePath": "Media/previews/lookc.jpg"
+        }
+      ],
+      "slots": [
+        {
+          "id": "s1",
+          "lookId": "looka",
+          "layer": "inner",
+          "styleType": "T恤",
+          "fit": "常规",
+          "colorName": "白色",
+          "colorHex": "#fbfaf7",
+          "mappedPresetColor": "白色"
+        },
+        {
+          "id": "s2",
+          "lookId": "looka",
+          "layer": "bottom",
+          "styleType": "长裤",
+          "fit": "常规",
+          "colorName": "牛仔蓝",
+          "colorHex": "#5f82aa",
+          "mappedPresetColor": "牛仔蓝"
+        },
+        {
+          "id": "s3",
+          "lookId": "lookb",
+          "layer": "inner",
+          "styleType": "T恤",
+          "fit": "常规",
+          "colorName": "白色",
+          "colorHex": "#fbfaf7",
+          "mappedPresetColor": "白色"
+        },
+        {
+          "id": "s4",
+          "lookId": "lookb",
+          "layer": "bottom",
+          "styleType": "长裤",
+          "fit": "常规",
+          "colorName": "黑色",
+          "colorHex": "#26262a",
+          "mappedPresetColor": "黑色"
+        },
+        {
+          "id": "s5",
+          "lookId": "lookc",
+          "layer": "inner",
+          "styleType": "T恤",
+          "fit": "常规",
+          "colorName": "白色",
+          "colorHex": "#fbfaf7",
+          "mappedPresetColor": "白色"
+        },
+        {
+          "id": "s6",
+          "lookId": "lookc",
+          "layer": "bottom",
+          "styleType": "长裤",
+          "fit": "常规",
+          "colorName": "藏青色",
+          "colorHex": "#2a3854",
+          "mappedPresetColor": "藏青色"
+        }
+      ],
+      "items": [
+        {
+          "id": "i1",
+          "styleType": "T恤",
+          "fit": "常规",
+          "layers": [
+            "inner"
+          ],
+          "colorName": "白色",
+          "colorHex": "#fbfaf7",
+          "mappedPresetColor": "白色",
+          "createdAtMs": 1735689600000
+        },
+        {
+          "id": "i2",
+          "styleType": "长裤",
+          "fit": "常规",
+          "layers": [
+            "bottom"
+          ],
+          "colorName": "牛仔蓝",
+          "colorHex": "#5f82aa",
+          "mappedPresetColor": "牛仔蓝",
+          "createdAtMs": 1735689600000
+        },
+        {
+          "id": "i3",
+          "styleType": "长裤",
+          "fit": "常规",
+          "layers": [
+            "bottom"
+          ],
+          "colorName": "黑色",
+          "colorHex": "#26262a",
+          "mappedPresetColor": "黑色",
+          "createdAtMs": 1735689600000
+        },
+        {
+          "id": "i4",
+          "styleType": "长裤",
+          "fit": "常规",
+          "layers": [
+            "bottom"
+          ],
+          "colorName": "藏青色",
+          "colorHex": "#2a3854",
+          "mappedPresetColor": "藏青色",
+          "createdAtMs": 1735689600000
+        }
+      ],
+      "expected": {
+        "season": "summer",
+        "nights": 2,
+        "summary": {
+          "itemCount": 4,
+          "lookCount": 3
+        },
+        "items": [
+          {
+            "item": {
+              "id": "i1",
+              "styleType": "T恤",
+              "fit": "常规",
+              "layers": [
+                "inner"
+              ],
+              "colorName": "白色",
+              "colorHex": "#fbfaf7",
+              "mappedPresetColor": "白色",
+              "createdAtMs": 1735689600000
+            },
+            "group": "top",
+            "lookCount": 3,
+            "lookIds": [
+              "looka",
+              "lookb",
+              "lookc"
+            ]
+          },
+          {
+            "item": {
+              "id": "i2",
+              "styleType": "长裤",
+              "fit": "常规",
+              "layers": [
+                "bottom"
+              ],
+              "colorName": "牛仔蓝",
+              "colorHex": "#5f82aa",
+              "mappedPresetColor": "牛仔蓝",
+              "createdAtMs": 1735689600000
+            },
+            "group": "bottom",
+            "lookCount": 1,
+            "lookIds": [
+              "looka"
+            ]
+          },
+          {
+            "item": {
+              "id": "i3",
+              "styleType": "长裤",
+              "fit": "常规",
+              "layers": [
+                "bottom"
+              ],
+              "colorName": "黑色",
+              "colorHex": "#26262a",
+              "mappedPresetColor": "黑色",
+              "createdAtMs": 1735689600000
+            },
+            "group": "bottom",
+            "lookCount": 1,
+            "lookIds": [
+              "lookb"
+            ]
+          },
+          {
+            "item": {
+              "id": "i4",
+              "styleType": "长裤",
+              "fit": "常规",
+              "layers": [
+                "bottom"
+              ],
+              "colorName": "藏青色",
+              "colorHex": "#2a3854",
+              "mappedPresetColor": "藏青色",
+              "createdAtMs": 1735689600000
+            },
+            "group": "bottom",
+            "lookCount": 1,
+            "lookIds": [
+              "lookc"
+            ]
+          }
+        ],
+        "looks": [
+          {
+            "id": "looka",
+            "thumbImagePath": "Media/thumbs/looka.jpg",
+            "previewImagePath": "Media/previews/looka.jpg",
+            "counts": {
+              "hit": 2,
+              "alt": 0,
+              "miss": 0
+            },
+            "itemIds": [
+              "i1",
+              "i2"
+            ]
+          },
+          {
+            "id": "lookb",
+            "thumbImagePath": "Media/thumbs/lookb.jpg",
+            "previewImagePath": "Media/previews/lookb.jpg",
+            "counts": {
+              "hit": 2,
+              "alt": 0,
+              "miss": 0
+            },
+            "itemIds": [
+              "i1",
+              "i3"
+            ]
+          },
+          {
+            "id": "lookc",
+            "thumbImagePath": "Media/thumbs/lookc.jpg",
+            "previewImagePath": "Media/previews/lookc.jpg",
+            "counts": {
+              "hit": 2,
+              "alt": 0,
+              "miss": 0
+            },
+            "itemIds": [
+              "i1",
+              "i4"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "残缺补足按缺失排序",
+      "season": "summer",
+      "nights": 1,
+      "covers": [
+        {
+          "id": "looka",
+          "thumbImagePath": "Media/thumbs/looka.jpg",
+          "previewImagePath": "Media/previews/looka.jpg"
+        },
+        {
+          "id": "lookb",
+          "thumbImagePath": "Media/thumbs/lookb.jpg",
+          "previewImagePath": "Media/previews/lookb.jpg"
+        },
+        {
+          "id": "lookc",
+          "thumbImagePath": "Media/thumbs/lookc.jpg",
+          "previewImagePath": "Media/previews/lookc.jpg"
+        }
+      ],
+      "slots": [
+        {
+          "id": "s1",
+          "lookId": "looka",
+          "layer": "inner",
+          "styleType": "T恤",
+          "fit": "常规",
+          "colorName": "白色",
+          "colorHex": "#fbfaf7",
+          "mappedPresetColor": "白色"
+        },
+        {
+          "id": "s2",
+          "lookId": "looka",
+          "layer": "bottom",
+          "styleType": "长裤",
+          "fit": "常规",
+          "colorName": "牛仔蓝",
+          "colorHex": "#5f82aa",
+          "mappedPresetColor": "牛仔蓝"
+        },
+        {
+          "id": "s3",
+          "lookId": "lookb",
+          "layer": "inner",
+          "styleType": "T恤",
+          "fit": "常规",
+          "colorName": "白色",
+          "colorHex": "#fbfaf7",
+          "mappedPresetColor": "白色"
+        },
+        {
+          "id": "s4",
+          "lookId": "lookb",
+          "layer": "bottom",
+          "styleType": "长裤",
+          "fit": "常规",
+          "colorName": "黑色",
+          "colorHex": "#26262a",
+          "mappedPresetColor": "黑色"
+        },
+        {
+          "id": "s5",
+          "lookId": "lookc",
+          "layer": "inner",
+          "styleType": "T恤",
+          "fit": "常规",
+          "colorName": "白色",
+          "colorHex": "#fbfaf7",
+          "mappedPresetColor": "白色"
+        },
+        {
+          "id": "s6",
+          "lookId": "lookc",
+          "layer": "bottom",
+          "styleType": "长裤",
+          "fit": "常规",
+          "colorName": "牛仔蓝",
+          "colorHex": "#5f82aa",
+          "mappedPresetColor": "牛仔蓝"
+        },
+        {
+          "id": "s7",
+          "lookId": "lookc",
+          "layer": "shoes",
+          "styleType": "运动鞋",
+          "fit": "常规",
+          "colorName": "白色",
+          "colorHex": "#fbfaf7",
+          "mappedPresetColor": "白色"
+        }
+      ],
+      "items": [
+        {
+          "id": "i1",
+          "styleType": "T恤",
+          "fit": "常规",
+          "layers": [
+            "inner"
+          ],
+          "colorName": "白色",
+          "colorHex": "#fbfaf7",
+          "mappedPresetColor": "白色",
+          "createdAtMs": 1735689600000
+        },
+        {
+          "id": "i2",
+          "styleType": "长裤",
+          "fit": "常规",
+          "layers": [
+            "bottom"
+          ],
+          "colorName": "牛仔蓝",
+          "colorHex": "#5f82aa",
+          "mappedPresetColor": "牛仔蓝",
+          "createdAtMs": 1735689600000
+        }
+      ],
+      "expected": {
+        "season": "summer",
+        "nights": 1,
+        "summary": {
+          "itemCount": 2,
+          "lookCount": 2
+        },
+        "items": [
+          {
+            "item": {
+              "id": "i1",
+              "styleType": "T恤",
+              "fit": "常规",
+              "layers": [
+                "inner"
+              ],
+              "colorName": "白色",
+              "colorHex": "#fbfaf7",
+              "mappedPresetColor": "白色",
+              "createdAtMs": 1735689600000
+            },
+            "group": "top",
+            "lookCount": 2,
+            "lookIds": [
+              "looka",
+              "lookc"
+            ]
+          },
+          {
+            "item": {
+              "id": "i2",
+              "styleType": "长裤",
+              "fit": "常规",
+              "layers": [
+                "bottom"
+              ],
+              "colorName": "牛仔蓝",
+              "colorHex": "#5f82aa",
+              "mappedPresetColor": "牛仔蓝",
+              "createdAtMs": 1735689600000
+            },
+            "group": "bottom",
+            "lookCount": 2,
+            "lookIds": [
+              "looka",
+              "lookc"
+            ]
+          }
+        ],
+        "looks": [
+          {
+            "id": "looka",
+            "thumbImagePath": "Media/thumbs/looka.jpg",
+            "previewImagePath": "Media/previews/looka.jpg",
+            "counts": {
+              "hit": 2,
+              "alt": 0,
+              "miss": 0
+            },
+            "itemIds": [
+              "i1",
+              "i2"
+            ]
+          },
+          {
+            "id": "lookc",
+            "thumbImagePath": "Media/thumbs/lookc.jpg",
+            "previewImagePath": "Media/previews/lookc.jpg",
+            "counts": {
+              "hit": 2,
+              "alt": 0,
+              "miss": 1
+            },
+            "itemIds": [
+              "i1",
+              "i2"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "空季无封面",
+      "season": "winter",
+      "nights": 3,
+      "covers": [],
+      "slots": [],
+      "items": [],
+      "expected": {
+        "season": "winter",
+        "nights": 3,
+        "summary": {
+          "itemCount": 0,
+          "lookCount": 0
+        },
+        "items": [],
+        "looks": []
+      }
+    },
+    {
+      "name": "封面无单品剔除",
+      "season": "autumn",
+      "nights": 0,
+      "covers": [
+        {
+          "id": "looka",
+          "thumbImagePath": "Media/thumbs/looka.jpg",
+          "previewImagePath": "Media/previews/looka.jpg"
+        },
+        {
+          "id": "lookb",
+          "thumbImagePath": "Media/thumbs/lookb.jpg",
+          "previewImagePath": "Media/previews/lookb.jpg"
+        },
+        {
+          "id": "lookc",
+          "thumbImagePath": "Media/thumbs/lookc.jpg",
+          "previewImagePath": "Media/previews/lookc.jpg"
+        }
+      ],
+      "slots": [
+        {
+          "id": "s1",
+          "lookId": "looka",
+          "layer": "inner",
+          "styleType": "T恤",
+          "fit": "常规",
+          "colorName": "白色",
+          "colorHex": "#fbfaf7",
+          "mappedPresetColor": "白色"
+        },
+        {
+          "id": "s2",
+          "lookId": "lookb",
+          "layer": "inner",
+          "styleType": "T恤",
+          "fit": "常规",
+          "colorName": "白色",
+          "colorHex": "#fbfaf7",
+          "mappedPresetColor": "白色"
+        }
+      ],
+      "items": [
+        {
+          "id": "i1",
+          "styleType": "T恤",
+          "fit": "常规",
+          "layers": [
+            "inner"
+          ],
+          "colorName": "白色",
+          "colorHex": "#fbfaf7",
+          "mappedPresetColor": "白色",
+          "createdAtMs": 1735689600000
+        },
+        {
+          "id": "i2",
+          "styleType": "长裤",
+          "fit": "常规",
+          "layers": [
+            "bottom"
+          ],
+          "colorName": "藏青色",
+          "colorHex": "#2a3854",
+          "mappedPresetColor": "藏青色",
+          "createdAtMs": 1735689600000
+        }
+      ],
+      "expected": {
+        "season": "autumn",
+        "nights": 0,
+        "summary": {
+          "itemCount": 1,
+          "lookCount": 1
+        },
+        "items": [
+          {
+            "item": {
+              "id": "i1",
+              "styleType": "T恤",
+              "fit": "常规",
+              "layers": [
+                "inner"
+              ],
+              "colorName": "白色",
+              "colorHex": "#fbfaf7",
+              "mappedPresetColor": "白色",
+              "createdAtMs": 1735689600000
+            },
+            "group": "top",
+            "lookCount": 1,
+            "lookIds": [
+              "looka"
+            ]
+          }
+        ],
+        "looks": [
+          {
+            "id": "looka",
+            "thumbImagePath": "Media/thumbs/looka.jpg",
+            "previewImagePath": "Media/previews/looka.jpg",
+            "counts": {
+              "hit": 1,
+              "alt": 0,
+              "miss": 0
+            },
+            "itemIds": [
+              "i1"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "共享单品优先",
+      "season": "summer",
+      "nights": 2,
+      "covers": [
+        {
+          "id": "looka",
+          "thumbImagePath": "Media/thumbs/looka.jpg",
+          "previewImagePath": "Media/previews/looka.jpg"
+        },
+        {
+          "id": "lookb",
+          "thumbImagePath": "Media/thumbs/lookb.jpg",
+          "previewImagePath": "Media/previews/lookb.jpg"
+        },
+        {
+          "id": "lookc",
+          "thumbImagePath": "Media/thumbs/lookc.jpg",
+          "previewImagePath": "Media/previews/lookc.jpg"
+        }
+      ],
+      "slots": [
+        {
+          "id": "s1",
+          "lookId": "looka",
+          "layer": "inner",
+          "styleType": "T恤",
+          "fit": "常规",
+          "colorName": "白色",
+          "colorHex": "#fbfaf7",
+          "mappedPresetColor": "白色"
+        },
+        {
+          "id": "s2",
+          "lookId": "looka",
+          "layer": "bottom",
+          "styleType": "长裤",
+          "fit": "常规",
+          "colorName": "牛仔蓝",
+          "colorHex": "#5f82aa",
+          "mappedPresetColor": "牛仔蓝"
+        },
+        {
+          "id": "s3",
+          "lookId": "lookb",
+          "layer": "inner",
+          "styleType": "T恤",
+          "fit": "常规",
+          "colorName": "白色",
+          "colorHex": "#fbfaf7",
+          "mappedPresetColor": "白色"
+        },
+        {
+          "id": "s4",
+          "lookId": "lookb",
+          "layer": "bottom",
+          "styleType": "长裤",
+          "fit": "常规",
+          "colorName": "黑色",
+          "colorHex": "#26262a",
+          "mappedPresetColor": "黑色"
+        },
+        {
+          "id": "s5",
+          "lookId": "lookc",
+          "layer": "inner",
+          "styleType": "T恤",
+          "fit": "常规",
+          "colorName": "白色",
+          "colorHex": "#fbfaf7",
+          "mappedPresetColor": "白色"
+        },
+        {
+          "id": "s6",
+          "lookId": "lookc",
+          "layer": "bottom",
+          "styleType": "长裤",
+          "fit": "常规",
+          "colorName": "牛仔蓝",
+          "colorHex": "#5f82aa",
+          "mappedPresetColor": "牛仔蓝"
+        },
+        {
+          "id": "s7",
+          "lookId": "lookc",
+          "layer": "shoes",
+          "styleType": "运动鞋",
+          "fit": "常规",
+          "colorName": "白色",
+          "colorHex": "#fbfaf7",
+          "mappedPresetColor": "白色"
+        },
+        {
+          "id": "s8",
+          "lookId": "lookc",
+          "layer": "outer",
+          "styleType": "外套",
+          "fit": "常规",
+          "colorName": "黑色",
+          "colorHex": "#26262a",
+          "mappedPresetColor": "黑色"
+        }
+      ],
+      "items": [
+        {
+          "id": "i1",
+          "styleType": "T恤",
+          "fit": "常规",
+          "layers": [
+            "inner"
+          ],
+          "colorName": "白色",
+          "colorHex": "#fbfaf7",
+          "mappedPresetColor": "白色",
+          "createdAtMs": 1735689600000
+        },
+        {
+          "id": "i2",
+          "styleType": "长裤",
+          "fit": "常规",
+          "layers": [
+            "bottom"
+          ],
+          "colorName": "牛仔蓝",
+          "colorHex": "#5f82aa",
+          "mappedPresetColor": "牛仔蓝",
+          "createdAtMs": 1735689600000
+        },
+        {
+          "id": "i3",
+          "styleType": "长裤",
+          "fit": "常规",
+          "layers": [
+            "bottom"
+          ],
+          "colorName": "黑色",
+          "colorHex": "#26262a",
+          "mappedPresetColor": "黑色",
+          "createdAtMs": 1735689600000
+        },
+        {
+          "id": "i4",
+          "styleType": "运动鞋",
+          "fit": "常规",
+          "layers": [
+            "shoes"
+          ],
+          "colorName": "白色",
+          "colorHex": "#fbfaf7",
+          "mappedPresetColor": "白色",
+          "createdAtMs": 1735689600000
+        },
+        {
+          "id": "i5",
+          "styleType": "外套",
+          "fit": "常规",
+          "layers": [
+            "outer",
+            "mid"
+          ],
+          "colorName": "黑色",
+          "colorHex": "#26262a",
+          "mappedPresetColor": "黑色",
+          "createdAtMs": 1735689600000
+        }
+      ],
+      "expected": {
+        "season": "summer",
+        "nights": 2,
+        "summary": {
+          "itemCount": 5,
+          "lookCount": 3
+        },
+        "items": [
+          {
+            "item": {
+              "id": "i5",
+              "styleType": "外套",
+              "fit": "常规",
+              "layers": [
+                "outer",
+                "mid"
+              ],
+              "colorName": "黑色",
+              "colorHex": "#26262a",
+              "mappedPresetColor": "黑色",
+              "createdAtMs": 1735689600000
+            },
+            "group": "outer",
+            "lookCount": 1,
+            "lookIds": [
+              "lookc"
+            ]
+          },
+          {
+            "item": {
+              "id": "i1",
+              "styleType": "T恤",
+              "fit": "常规",
+              "layers": [
+                "inner"
+              ],
+              "colorName": "白色",
+              "colorHex": "#fbfaf7",
+              "mappedPresetColor": "白色",
+              "createdAtMs": 1735689600000
+            },
+            "group": "top",
+            "lookCount": 3,
+            "lookIds": [
+              "lookc",
+              "looka",
+              "lookb"
+            ]
+          },
+          {
+            "item": {
+              "id": "i2",
+              "styleType": "长裤",
+              "fit": "常规",
+              "layers": [
+                "bottom"
+              ],
+              "colorName": "牛仔蓝",
+              "colorHex": "#5f82aa",
+              "mappedPresetColor": "牛仔蓝",
+              "createdAtMs": 1735689600000
+            },
+            "group": "bottom",
+            "lookCount": 2,
+            "lookIds": [
+              "lookc",
+              "looka"
+            ]
+          },
+          {
+            "item": {
+              "id": "i3",
+              "styleType": "长裤",
+              "fit": "常规",
+              "layers": [
+                "bottom"
+              ],
+              "colorName": "黑色",
+              "colorHex": "#26262a",
+              "mappedPresetColor": "黑色",
+              "createdAtMs": 1735689600000
+            },
+            "group": "bottom",
+            "lookCount": 1,
+            "lookIds": [
+              "lookb"
+            ]
+          },
+          {
+            "item": {
+              "id": "i4",
+              "styleType": "运动鞋",
+              "fit": "常规",
+              "layers": [
+                "shoes"
+              ],
+              "colorName": "白色",
+              "colorHex": "#fbfaf7",
+              "mappedPresetColor": "白色",
+              "createdAtMs": 1735689600000
+            },
+            "group": "accessories",
+            "lookCount": 1,
+            "lookIds": [
+              "lookc"
+            ]
+          }
+        ],
+        "looks": [
+          {
+            "id": "lookc",
+            "thumbImagePath": "Media/thumbs/lookc.jpg",
+            "previewImagePath": "Media/previews/lookc.jpg",
+            "counts": {
+              "hit": 4,
+              "alt": 0,
+              "miss": 0
+            },
+            "itemIds": [
+              "i1",
+              "i2",
+              "i4",
+              "i5"
+            ]
+          },
+          {
+            "id": "looka",
+            "thumbImagePath": "Media/thumbs/looka.jpg",
+            "previewImagePath": "Media/previews/looka.jpg",
+            "counts": {
+              "hit": 2,
+              "alt": 0,
+              "miss": 0
+            },
+            "itemIds": [
+              "i1",
+              "i2"
+            ]
+          },
+          {
+            "id": "lookb",
+            "thumbImagePath": "Media/thumbs/lookb.jpg",
+            "previewImagePath": "Media/previews/lookb.jpg",
+            "counts": {
+              "hit": 2,
+              "alt": 0,
+              "miss": 0
+            },
+            "itemIds": [
+              "i1",
+              "i3"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "夜数归零只带一套",
+      "season": "summer",
+      "nights": 0,
+      "covers": [
+        {
+          "id": "looka",
+          "thumbImagePath": "Media/thumbs/looka.jpg",
+          "previewImagePath": "Media/previews/looka.jpg"
+        },
+        {
+          "id": "lookb",
+          "thumbImagePath": "Media/thumbs/lookb.jpg",
+          "previewImagePath": "Media/previews/lookb.jpg"
+        }
+      ],
+      "slots": [
+        {
+          "id": "s1",
+          "lookId": "looka",
+          "layer": "inner",
+          "styleType": "T恤",
+          "fit": "常规",
+          "colorName": "白色",
+          "colorHex": "#fbfaf7",
+          "mappedPresetColor": "白色"
+        },
+        {
+          "id": "s2",
+          "lookId": "lookb",
+          "layer": "inner",
+          "styleType": "T恤",
+          "fit": "常规",
+          "colorName": "黑色",
+          "colorHex": "#26262a",
+          "mappedPresetColor": "黑色"
+        }
+      ],
+      "items": [
+        {
+          "id": "i1",
+          "styleType": "T恤",
+          "fit": "常规",
+          "layers": [
+            "inner"
+          ],
+          "colorName": "白色",
+          "colorHex": "#fbfaf7",
+          "mappedPresetColor": "白色",
+          "createdAtMs": 1735689600000
+        },
+        {
+          "id": "i2",
+          "styleType": "T恤",
+          "fit": "常规",
+          "layers": [
+            "inner"
+          ],
+          "colorName": "黑色",
+          "colorHex": "#26262a",
+          "mappedPresetColor": "黑色",
+          "createdAtMs": 1735689600000
+        }
+      ],
+      "expected": {
+        "season": "summer",
+        "nights": 0,
+        "summary": {
+          "itemCount": 1,
+          "lookCount": 1
+        },
+        "items": [
+          {
+            "item": {
+              "id": "i1",
+              "styleType": "T恤",
+              "fit": "常规",
+              "layers": [
+                "inner"
+              ],
+              "colorName": "白色",
+              "colorHex": "#fbfaf7",
+              "mappedPresetColor": "白色",
+              "createdAtMs": 1735689600000
+            },
+            "group": "top",
+            "lookCount": 1,
+            "lookIds": [
+              "looka"
+            ]
+          }
+        ],
+        "looks": [
+          {
+            "id": "looka",
+            "thumbImagePath": "Media/thumbs/looka.jpg",
+            "previewImagePath": "Media/previews/looka.jpg",
+            "counts": {
+              "hit": 1,
+              "alt": 0,
+              "miss": 0
+            },
+            "itemIds": [
+              "i1"
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "declutterCases": [
+    {
+      "name": "冷启动不判闲置",
+      "totalLooks": 4,
+      "nowMs": 1765800000000,
+      "slots": [],
+      "items": [
+        {
+          "id": "i1",
+          "styleType": "T恤",
+          "fit": "常规",
+          "layers": [
+            "inner"
+          ],
+          "colorName": "白色",
+          "colorHex": "#fbfaf7",
+          "mappedPresetColor": "白色",
+          "createdAtMs": 1764331200000
+        },
+        {
+          "id": "i2",
+          "styleType": "长裤",
+          "fit": "常规",
+          "layers": [
+            "bottom"
+          ],
+          "colorName": "黑色",
+          "colorHex": "#26262a",
+          "mappedPresetColor": "黑色",
+          "createdAtMs": 1764331200000
+        }
+      ],
+      "expected": {
+        "coldStart": true,
+        "totalLooks": 4,
+        "minLooksRequired": 5,
+        "items": []
+      }
+    },
+    {
+      "name": "十四天边界",
+      "totalLooks": 8,
+      "nowMs": 1765800000000,
+      "slots": [],
+      "items": [
+        {
+          "id": "i1",
+          "styleType": "T恤",
+          "fit": "常规",
+          "layers": [
+            "inner"
+          ],
+          "colorName": "白色",
+          "colorHex": "#fbfaf7",
+          "mappedPresetColor": "白色",
+          "createdAtMs": 1764504000000
+        },
+        {
+          "id": "i2",
+          "styleType": "衬衫",
+          "fit": "常规",
+          "layers": [
+            "inner"
+          ],
+          "colorName": "米白色",
+          "colorHex": "#ebe3d3",
+          "mappedPresetColor": "米白色",
+          "createdAtMs": 1764590400000
+        },
+        {
+          "id": "i3",
+          "styleType": "长裤",
+          "fit": "常规",
+          "layers": [
+            "bottom"
+          ],
+          "colorName": "黑色",
+          "colorHex": "#26262a",
+          "mappedPresetColor": "黑色",
+          "createdAtMs": 1764590401000
+        },
+        {
+          "id": "i4",
+          "styleType": "运动鞋",
+          "fit": "常规",
+          "layers": [
+            "shoes"
+          ],
+          "colorName": "白色",
+          "colorHex": "#fbfaf7",
+          "mappedPresetColor": "白色",
+          "createdAtMs": 1764936000000
+        }
+      ],
+      "expected": {
+        "coldStart": false,
+        "totalLooks": 8,
+        "minLooksRequired": 5,
+        "items": [
+          {
+            "id": "i1",
+            "styleType": "T恤",
+            "fit": "常规",
+            "layers": [
+              "inner"
+            ],
+            "colorName": "白色",
+            "colorHex": "#fbfaf7",
+            "mappedPresetColor": "白色",
+            "createdAtMs": 1764504000000
+          },
+          {
+            "id": "i2",
+            "styleType": "衬衫",
+            "fit": "常规",
+            "layers": [
+              "inner"
+            ],
+            "colorName": "米白色",
+            "colorHex": "#ebe3d3",
+            "mappedPresetColor": "米白色",
+            "createdAtMs": 1764590400000
+          }
+        ]
+      }
+    },
+    {
+      "name": "手动与缺失覆盖语义",
+      "totalLooks": 8,
+      "nowMs": 1765800000000,
+      "slots": [
+        {
+          "id": "s1",
+          "lookId": "looka",
+          "layer": "inner",
+          "styleType": "T恤",
+          "fit": "常规",
+          "colorName": "白色",
+          "colorHex": "#fbfaf7",
+          "mappedPresetColor": "白色",
+          "override": "i1"
+        },
+        {
+          "id": "s2",
+          "lookId": "looka",
+          "layer": "inner",
+          "styleType": "T恤",
+          "fit": "常规",
+          "colorName": "白色",
+          "colorHex": "#fbfaf7",
+          "mappedPresetColor": "白色",
+          "override": null
+        },
+        {
+          "id": "s3",
+          "lookId": "looka",
+          "layer": "bottom",
+          "styleType": "长裤",
+          "fit": "常规",
+          "colorName": "黑色",
+          "colorHex": "#26262a",
+          "mappedPresetColor": "黑色"
+        }
+      ],
+      "items": [
+        {
+          "id": "i1",
+          "styleType": "T恤",
+          "fit": "常规",
+          "layers": [
+            "inner"
+          ],
+          "colorName": "白色",
+          "colorHex": "#fbfaf7",
+          "mappedPresetColor": "白色",
+          "createdAtMs": 1764331200000
+        },
+        {
+          "id": "i2",
+          "styleType": "T恤",
+          "fit": "常规",
+          "layers": [
+            "inner"
+          ],
+          "colorName": "白色",
+          "colorHex": "#fbfaf7",
+          "mappedPresetColor": "白色",
+          "createdAtMs": 1764331200000
+        },
+        {
+          "id": "i3",
+          "styleType": "衬衫",
+          "fit": "常规",
+          "layers": [
+            "inner"
+          ],
+          "colorName": "黑色",
+          "colorHex": "#26262a",
+          "mappedPresetColor": "黑色",
+          "createdAtMs": 1764331200000
+        }
+      ],
+      "expected": {
+        "coldStart": false,
+        "totalLooks": 8,
+        "minLooksRequired": 5,
+        "items": [
+          {
+            "id": "i2",
+            "styleType": "T恤",
+            "fit": "常规",
+            "layers": [
+              "inner"
+            ],
+            "colorName": "白色",
+            "colorHex": "#fbfaf7",
+            "mappedPresetColor": "白色",
+            "createdAtMs": 1764331200000
+          },
+          {
+            "id": "i3",
+            "styleType": "衬衫",
+            "fit": "常规",
+            "layers": [
+              "inner"
+            ],
+            "colorName": "黑色",
+            "colorHex": "#26262a",
+            "mappedPresetColor": "黑色",
+            "createdAtMs": 1764331200000
+          }
+        ]
+      }
+    },
+    {
+      "name": "同款白T双件受保护",
+      "totalLooks": 8,
+      "nowMs": 1765800000000,
+      "slots": [
+        {
+          "id": "s1",
+          "lookId": "looka",
+          "layer": "inner",
+          "styleType": "T恤",
+          "fit": "常规",
+          "colorName": "白色",
+          "colorHex": "#fbfaf7",
+          "mappedPresetColor": "白色"
+        }
+      ],
+      "items": [
+        {
+          "id": "i1",
+          "styleType": "T恤",
+          "fit": "常规",
+          "layers": [
+            "inner"
+          ],
+          "colorName": "白色",
+          "colorHex": "#fbfaf7",
+          "mappedPresetColor": "白色",
+          "createdAtMs": 1764331200000
+        },
+        {
+          "id": "i2",
+          "styleType": "T恤",
+          "fit": "常规",
+          "layers": [
+            "inner"
+          ],
+          "colorName": "白色",
+          "colorHex": "#fbfaf7",
+          "mappedPresetColor": "白色",
+          "createdAtMs": 1764331200000
+        },
+        {
+          "id": "i3",
+          "styleType": "T恤",
+          "fit": "常规",
+          "layers": [
+            "inner"
+          ],
+          "colorName": "黑色",
+          "colorHex": "#26262a",
+          "mappedPresetColor": "黑色",
+          "createdAtMs": 1764331200000
+        }
+      ],
+      "expected": {
+        "coldStart": false,
+        "totalLooks": 8,
+        "minLooksRequired": 5,
+        "items": [
+          {
+            "id": "i3",
+            "styleType": "T恤",
+            "fit": "常规",
+            "layers": [
+              "inner"
+            ],
+            "colorName": "黑色",
+            "colorHex": "#26262a",
+            "mappedPresetColor": "黑色",
+            "createdAtMs": 1764331200000
+          }
+        ]
+      }
+    },
+    {
+      "name": "平替算在用",
+      "totalLooks": 8,
+      "nowMs": 1765800000000,
+      "slots": [
+        {
+          "id": "s1",
+          "lookId": "looka",
+          "layer": "inner",
+          "styleType": "T恤",
+          "fit": "常规",
+          "colorName": "黑色",
+          "colorHex": "#26262a",
+          "mappedPresetColor": "黑色"
+        }
+      ],
+      "items": [
+        {
+          "id": "i1",
+          "styleType": "T恤",
+          "fit": "常规",
+          "layers": [
+            "inner"
+          ],
+          "colorName": "深灰色",
+          "colorHex": "#5b5c61",
+          "mappedPresetColor": "深灰色",
+          "createdAtMs": 1764331200000
+        },
+        {
+          "id": "i2",
+          "styleType": "T恤",
+          "fit": "常规",
+          "layers": [
+            "inner"
+          ],
+          "colorName": "白色",
+          "colorHex": "#fbfaf7",
+          "mappedPresetColor": "白色",
+          "createdAtMs": 1764331199000
+        },
+        {
+          "id": "i3",
+          "styleType": "长裤",
+          "fit": "常规",
+          "layers": [
+            "bottom"
+          ],
+          "colorName": "白色",
+          "colorHex": "#fbfaf7",
+          "mappedPresetColor": "白色",
+          "createdAtMs": 1764331200000
+        }
+      ],
+      "expected": {
+        "coldStart": false,
+        "totalLooks": 8,
+        "minLooksRequired": 5,
+        "items": [
+          {
+            "id": "i2",
+            "styleType": "T恤",
+            "fit": "常规",
+            "layers": [
+              "inner"
+            ],
+            "colorName": "白色",
+            "colorHex": "#fbfaf7",
+            "mappedPresetColor": "白色",
+            "createdAtMs": 1764331199000
+          },
+          {
+            "id": "i3",
+            "styleType": "长裤",
+            "fit": "常规",
+            "layers": [
+              "bottom"
+            ],
+            "colorName": "白色",
+            "colorHex": "#fbfaf7",
+            "mappedPresetColor": "白色",
+            "createdAtMs": 1764331200000
+          }
+        ]
+      }
+    },
+    {
+      "name": "闲置排序与同刻并列",
+      "totalLooks": 8,
+      "nowMs": 1765800000000,
+      "slots": [],
+      "items": [
+        {
+          "id": "i1",
+          "styleType": "T恤",
+          "fit": "常规",
+          "layers": [
+            "inner"
+          ],
+          "colorName": "白色",
+          "colorHex": "#fbfaf7",
+          "mappedPresetColor": "白色",
+          "createdAtMs": 1764331200000
+        },
+        {
+          "id": "i2",
+          "styleType": "衬衫",
+          "fit": "常规",
+          "layers": [
+            "inner"
+          ],
+          "colorName": "白色",
+          "colorHex": "#fbfaf7",
+          "mappedPresetColor": "白色",
+          "createdAtMs": 1764331200000
+        },
+        {
+          "id": "i3",
+          "styleType": "长裤",
+          "fit": "常规",
+          "layers": [
+            "bottom"
+          ],
+          "colorName": "黑色",
+          "colorHex": "#26262a",
+          "mappedPresetColor": "黑色",
+          "createdAtMs": 1764331199000
+        },
+        {
+          "id": "i4",
+          "styleType": "运动鞋",
+          "fit": "常规",
+          "layers": [
+            "shoes"
+          ],
+          "colorName": "白色",
+          "colorHex": "#fbfaf7",
+          "mappedPresetColor": "白色",
+          "createdAtMs": 1764331201000
+        }
+      ],
+      "expected": {
+        "coldStart": false,
+        "totalLooks": 8,
+        "minLooksRequired": 5,
+        "items": [
+          {
+            "id": "i3",
+            "styleType": "长裤",
+            "fit": "常规",
+            "layers": [
+              "bottom"
+            ],
+            "colorName": "黑色",
+            "colorHex": "#26262a",
+            "mappedPresetColor": "黑色",
+            "createdAtMs": 1764331199000
+          },
+          {
+            "id": "i1",
+            "styleType": "T恤",
+            "fit": "常规",
+            "layers": [
+              "inner"
+            ],
+            "colorName": "白色",
+            "colorHex": "#fbfaf7",
+            "mappedPresetColor": "白色",
+            "createdAtMs": 1764331200000
+          },
+          {
+            "id": "i2",
+            "styleType": "衬衫",
+            "fit": "常规",
+            "layers": [
+              "inner"
+            ],
+            "colorName": "白色",
+            "colorHex": "#fbfaf7",
+            "mappedPresetColor": "白色",
+            "createdAtMs": 1764331200000
+          },
+          {
+            "id": "i4",
+            "styleType": "运动鞋",
+            "fit": "常规",
+            "layers": [
+              "shoes"
+            ],
+            "colorName": "白色",
+            "colorHex": "#fbfaf7",
+            "mappedPresetColor": "白色",
+            "createdAtMs": 1764331201000
+          }
+        ]
+      }
+    },
+    {
+      "name": "手动保护不看层",
+      "totalLooks": 8,
+      "nowMs": 1765800000000,
+      "slots": [
+        {
+          "id": "s1",
+          "lookId": "looka",
+          "layer": "bottom",
+          "styleType": "长裤",
+          "fit": "常规",
+          "colorName": "白色",
+          "colorHex": "#fbfaf7",
+          "mappedPresetColor": "白色",
+          "override": "i1"
+        }
+      ],
+      "items": [
+        {
+          "id": "i1",
+          "styleType": "T恤",
+          "fit": "常规",
+          "layers": [
+            "inner"
+          ],
+          "colorName": "白色",
+          "colorHex": "#fbfaf7",
+          "mappedPresetColor": "白色",
+          "createdAtMs": 1764331200000
+        },
+        {
+          "id": "i2",
+          "styleType": "长裤",
+          "fit": "常规",
+          "layers": [
+            "bottom"
+          ],
+          "colorName": "白色",
+          "colorHex": "#fbfaf7",
+          "mappedPresetColor": "白色",
+          "createdAtMs": 1764331200000
+        }
+      ],
+      "expected": {
+        "coldStart": false,
+        "totalLooks": 8,
+        "minLooksRequired": 5,
+        "items": [
+          {
+            "id": "i2",
+            "styleType": "长裤",
+            "fit": "常规",
+            "layers": [
+              "bottom"
+            ],
+            "colorName": "白色",
+            "colorHex": "#fbfaf7",
+            "mappedPresetColor": "白色",
+            "createdAtMs": 1764331200000
+          }
+        ]
+      }
+    }
+  ]
+}

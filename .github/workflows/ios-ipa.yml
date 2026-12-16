@@ -1,0 +1,103 @@
+name: OOTD iOS IPA
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  ipa:
+    runs-on: macos-15
+    timeout-minutes: 75
+    defaults:
+      run:
+        working-directory: ios
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: 生成工程
+        run: |
+          brew install xcodegen
+          xcodegen generate
+      - name: 选择 iPhone 模拟器
+        id: simulator
+        run: |
+          device=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devices = [d for runtime, rows in json.load(sys.stdin)["devices"].items()
+                     if ".iOS-" in runtime and int(runtime.split(".iOS-")[1].split("-")[0]) >= 17
+                     for d in rows if d["name"].startswith("iPhone")]
+          print(next((d for d in devices if d["name"] == "iPhone 16"), devices[-1])["udid"])')
+          echo "device=$device" >> "$GITHUB_OUTPUT"
+      - name: 运行模拟器单元测试
+        env:
+          SIM_SHOTS_DIR: ${{ github.workspace }}/ios/build/sim-shots
+          SIM_DEVICE: ${{ steps.simulator.outputs.device }}
+        run: |
+          xcodebuild test -project OOTD.xcodeproj -scheme OOTD -only-testing:OOTDTests \
+            -destination "platform=iOS Simulator,id=$SIM_DEVICE"
+      - name: 上传 6 屏模拟器真图
+        uses: actions/upload-artifact@v4
+        with:
+          name: ootd-v2-sim-shots
+          path: ios/build/sim-shots/*.png
+          if-no-files-found: error
+          retention-days: 14
+      - name: 编译无签名真机版
+        run: |
+          xcodebuild build -project OOTD.xcodeproj -scheme OOTD -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
+            ARCHS=arm64 CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
+      - name: 打包并解包校验
+        run: |
+          mkdir Payload
+          ditto build/Build/Products/Release-iphoneos/OOTD.app Payload/OOTD.app
+          zip -qry OOTD-v2-unsigned.ipa Payload
+          unzip -t OOTD-v2-unsigned.ipa
+          unzip -q OOTD-v2-unsigned.ipa -d verify_ipa
+          app=verify_ipa/Payload/OOTD.app
+          plutil -lint "$app/Info.plist"
+          test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = com.jimmy.ootd
+          test "$(plutil -extract CFBundleExecutable raw "$app/Info.plist")" = OOTD
+          test "$(plutil -extract NSPhotoLibraryAddUsageDescription raw "$app/Info.plist")" = "用于将搭配平铺图保存到系统相册"
+          test -f "$app/NotoSerifSC-Regular.otf"
+          test -x "$app/OOTD"
+          lipo -archs "$app/OOTD" | grep -qw arm64
+          test ! -d "$app/PlugIns"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OOTD-v2-unsigned
+          path: ios/OOTD-v2-unsigned.ipa
+          if-no-files-found: error
+      - name: 运行 V2.2.1 验收 XCUITest
+        id: acceptance
+        if: ${{ !cancelled() && steps.simulator.outcome == 'success' }}
+        env:
+          SIM_DEVICE: ${{ steps.simulator.outputs.device }}
+        run: |
+          mkdir -p build
+          xcodebuild test -project OOTD.xcodeproj -scheme OOTD -configuration Debug \
+            -only-testing:OOTDUITests -parallel-testing-enabled NO \
+            -destination "platform=iOS Simulator,id=$SIM_DEVICE" \
+            -resultBundlePath build/acceptance-ui.xcresult 2>&1 | tee build/acceptance-ui.log
+      - name: 导出验收步骤截图
+        if: ${{ !cancelled() && steps.acceptance.outcome != 'skipped' }}
+        run: |
+          xcrun xcresulttool export attachments --path build/acceptance-ui.xcresult \
+            --output-path build/acceptance-attachments
+          python3 scripts/export-acceptance-shots.py build/acceptance-attachments build/acceptance-shots
+      - name: 上传验收截图与测试报告
+        if: ${{ !cancelled() && steps.acceptance.outcome != 'skipped' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ootd-v221-acceptance
+          path: |
+            ios/build/acceptance-shots/
+            ios/build/acceptance-ui.xcresult/
+            ios/build/acceptance-ui.log
+          if-no-files-found: error
+          retention-days: 14

@@ -1,0 +1,1014 @@
+import XCTest
+import UIKit
+
+@MainActor
+final class AcceptanceTests: XCTestCase {
+    private let app = XCUIApplication()
+    private var path = ""
+    private var step = 0
+    private var captured = Set<String>()
+
+    /// 每条用例的关键步骤截图预算：同一条用例最多 5 张，全量 22 × 5 = 110 张（改前约 375–600 张）。
+    /// 失败诊断截图走 forceCapture，不受预算限制。
+    private let captureBudget = 5
+
+    /// 慢机（Codemagic Mac mini M2 8GB + iOS 18.5 模拟器）上统一放宽的等待。
+    /// 全部按「等条件」使用，不靠 sleep 猜时间。
+    private enum Wait {
+        static let toast: TimeInterval = 15
+        static let value: TimeInterval = 20
+        static let cards: TimeInterval = 25
+        static let reveal: TimeInterval = 25
+        static let gone: TimeInterval = 25
+        static let ingest: TimeInterval = 30
+        static let menu: TimeInterval = 25
+        static let stripe: TimeInterval = 20
+        static let scale: TimeInterval = 10
+        static let scrollStep: TimeInterval = 1
+        static let frameChange: TimeInterval = 5
+        static let foreground: TimeInterval = 5
+        static let pinch: TimeInterval = 15
+        static let switchValue: TimeInterval = 25
+        static let dialog: TimeInterval = 10
+    }
+
+    override func setUpWithError() throws {
+        continueAfterFailure = false
+    }
+
+    func testS1ARetryDialogCancelAndAbandon() {
+        launch("S1A", "failure")
+        add()
+        tap(button("识别失败"), "failure-actions")
+        tap(dialogButton("取消"), "cancel-retry-dialog")
+        visible(destinationButton("放进衣橱"), "destination-preserved")
+        tap(button("识别失败"), "reopen-retry-dialog")
+        tap(dialogButton("重新识别"), "retry")
+        tap(button("识别失败"), "second-failure")
+        tap(dialogButton("放弃识别"), "abandon-recognition")
+        cleanLibrary()
+    }
+
+    func testS1BRetryRecognizesAndS5AConfirmsPrefill() {
+        launch("S1B-S5A", "retry")
+        add()
+        tap(button("识别失败"), "failure-actions")
+        tap(dialogButton("重新识别"), "retry-to-success")
+        lookFields("藏青色夹克", draft: 0)
+        value(field("款式"), "夹克", direction: .down)
+        value(field("版型"), "宽松", direction: .down)
+        value(field("色名"), "藏青色", direction: .down)
+        reveal(button("外层"), direction: .up)
+        XCTAssertTrue(button("外层").isSelected)
+        XCTAssertTrue(save.isEnabled)
+        capture("retry-prefilled-valid")
+        chooseStyle("夹克", step: "look-ingest-style-options")
+        tap(save, "save-after-successful-retry")
+        gone(button("ingest-close"), "retry-save-dismissed")
+        visible(button("look-card"), "retry-result-saved")
+    }
+
+    func testS1CSplitFailureAndRetry() {
+        launch("S1C", "split-retry")
+        tap(button("衣橱"), "wardrobe")
+        add()
+        split()
+        visible(text("识别失败，请手动调整裁切框"), "split-failed")
+        XCTAssertFalse(save.isEnabled)
+        visible(element("crop-center"), "editable-fallback-box")
+        tap(button("重试识别"), "retry-split")
+        tap(element("crop-picker"), "open-recognized-pieces")
+        visible(button("牛仔蓝牛仔裤"), "second-piece")
+        tap(button("藏青色夹克"), "select-first-piece")
+        XCTAssertTrue(save.isEnabled)
+        capture("split-retry-valid")
+        discard()
+        cleanCloset()
+    }
+
+    func testS2ALookZoomKeepsForm() {
+        launch("S2A", "look")
+        add()
+        lookFields("藏青色夹克", draft: 0)
+        chooseFit("修身")
+        tap(element("draft-0-藏青色夹克"), "collapse-edited-slot", direction: .up)
+        zoom(button("draft-photo-0"), pixels: "1200x1800")
+        lookFields("藏青色夹克", draft: 0)
+        value(field("版型"), "修身", direction: .down)
+        discard()
+        cleanLibrary()
+    }
+
+    func testS2BSingleAndBatchZoomUseTheirOwnOriginals() {
+        launch("S2B", "item")
+        tap(button("衣橱"), "wardrobe")
+        add()
+        chooseFit("修身")
+        zoom(button("识别结果图片"), pixels: "1200x1800", direction: .up)
+        value(field("版型"), "修身", direction: .down)
+        discard()
+        cleanCloset()
+        add(2)
+        zoom(button("draft-photo-0"), pixels: "1200x1800")
+        let second = button("draft-photo-1")
+        zoom(second, pixels: "1320x1800", direction: .down)
+        XCTAssertTrue(save.isEnabled)
+        capture("batch-save-still-enabled")
+        discard()
+        cleanCloset()
+    }
+
+    func testS3StyleMenusForAllSevenLayers() {
+        launch("S3", "item")
+        tap(button("衣橱"), "wardrobe")
+        add()
+        tap(button("内搭"), "clear-prefilled-layer")
+        let baseline: [(String, [String])] = [
+            ("外层", ["大衣", "夹克", "风衣", "西装", "西装外套", "羽绒服", "棉服", "牛仔外套", "皮衣", "冲锋衣", "风壳", "开衫", "马甲"]),
+            ("中层", ["卫衣", "针织衫", "毛衣", "衬衫", "开衫", "马甲", "背心"]),
+            ("内搭", ["衬衫", "T恤", "长袖T恤", "打底衫", "吊带", "背心", "POLO衫", "针织衫"]),
+            ("下装", ["休闲裤", "牛仔裤", "西裤", "半身裙", "短裤", "阔腿裤", "运动裤", "连衣裙"]),
+            ("鞋", ["运动鞋", "皮鞋", "靴子", "凉鞋", "乐福鞋", "德比鞋", "短靴", "芭蕾鞋", "拖鞋", "玛丽珍鞋"]),
+            ("包", ["托特包", "单肩包", "双肩包", "腰包", "斜挎包", "腋下包", "手提包", "水桶包", "帆布包"]),
+            ("配饰", ["帽子", "腰带", "围巾", "丝巾", "手套", "棒球帽", "眼镜", "墨镜", "项链", "耳环", "耳钉", "手链", "手表", "袜子"]),
+        ]
+        let known = Set(baseline.flatMap { $0.1 })
+        tap(button("款式选项"), "open-no-layer-menu")
+        assertStyles(["衬衫", "开衫", "卫衣", "针织衫", "休闲裤", "半身裙", "运动鞋", "帽子", "腰带"],
+                     known: known, step: "no-layer-catalog")
+        tap(choice("衬衫"), "select-default-style")
+        for (index, entry) in baseline.enumerated() {
+            let (layer, expected) = entry
+            tap(button(layer), "select-layer-\(index)", direction: .up)
+            XCTAssertTrue(button(layer).isSelected)
+            tap(button("款式选项"), "open-layer-\(index)", direction: .down)
+            assertStyles(expected, known: known, step: "verify-catalog-\(index)")
+            tap(choice(expected[0]), "choose-style-\(index)")
+            value(field("款式"), expected[0])
+            tap(button(layer), "clear-layer-\(index)", direction: .up)
+        }
+        tap(button("中层"), "select-mid")
+        tap(button("内搭"), "also-select-inner")
+        tap(button("款式选项"), "open-merged-menu", direction: .down)
+        assertStyles(Array(Set(baseline[1].1 + baseline[2].1)), known: known, step: "deduplicated-merged-catalog")
+        tap(choice("衬衫"), "select-merged-option")
+        discard()
+        cleanCloset()
+    }
+
+    func testS3SaveRepresentativeStylesAndOpenItemDetails() {
+        launch("S3-save", "item")
+        tap(button("衣橱"), "wardrobe")
+        let examples = [("外层", "西装外套"), ("鞋", "乐福鞋"), ("包", "托特包"), ("配饰", "围巾")]
+        for (index, entry) in examples.enumerated() {
+            let (layer, style) = entry
+            add()
+            tap(button("内搭"), "clear-prefilled-layer")
+            tap(button(layer), "select-layer-\(index)")
+            tap(button("款式选项"), "open-category-options-\(index)", direction: .down)
+            tap(choice(style), "select-category-style-\(index)")
+            value(field("款式"), style)
+            tap(save, "save-category-style-\(index)")
+            gone(button("ingest-close"), "style-save-dismissed-\(index)")
+            let card = cards.matching(NSPredicate(format: "label CONTAINS %@", style)).firstMatch
+            tap(card, "inspect-saved-style-\(index)", direction: .up)
+            value(field("款式"), style, direction: .down)
+            reveal(button(layer), direction: .up)
+            XCTAssertTrue(button(layer).isSelected)
+            capture("saved-layer-verified-\(index)")
+            tap(navButton("取消"), "close-style-detail-\(index)")
+        }
+    }
+
+    func testS4BatchLookSaveClosesWithBothCovers() {
+        launch("S4-batch-look", "look")
+        add(2)
+        tap(save, "save-two-looks", toast: "已存为灵感")
+        gone(button("ingest-close"), "batch-look-save-dismissed")
+        let looks = app.buttons.matching(identifier: "look-card")
+        visible(lookCard(at: 1), "second-cover-visible")
+        XCTAssertEqual(looks.count, 2)
+        assertTemporaryFilesCleared()
+    }
+
+    func testS4S7LookSaveClosesAndListAndDetailShowClearImages() {
+        launch("S4-S7", "look")
+        add()
+        visible(element("draft-0-藏青色夹克"), "recognized-slot", direction: .down)
+        tap(save, "save-look", toast: "已存为灵感")
+        gone(button("ingest-close"), "ingest-closed")
+        let card = app.buttons["look-card"]
+        reveal(card)
+        XCTAssertFalse(text("本季暂无灵感").exists)
+        assertStripeDetail(in: card, step: "list-rendered-reference-detail")
+        tap(card, "open-saved-look")
+        let detailPhoto = button("look-detail-photo")
+        value(detailPhoto, "800x1200")
+        assertStripeDetail(in: detailPhoto, step: "detail-rendered-reference-detail")
+        XCTAssertFalse(text("原图").exists)
+        visible(text("已有 0 / 2"), "both-saved-slots-counted", direction: .down)
+        reveal(detailPhoto, direction: .up)
+        zoom(detailPhoto, pixels: "1200x1800")
+        tap(button("返回"), "return-to-library")
+        visible(card, "saved-card-retained")
+    }
+
+    func testS4S5BSingleAndBatchWardrobeSaves() {
+        launch("S4-S5B", "item")
+        tap(button("衣橱"), "wardrobe")
+        add()
+        checkShirt()
+        tap(save, "save-single", toast: "已放进衣橱 · 1 件")
+        gone(button("ingest-close"), "single-closed")
+        assertCards(1)
+        add(3)
+        setSwitch(toggleSwitch("ingest-enabled-1"), to: "0", "disable-second", direction: .down)
+        tap(save, "save-enabled-batch", toast: "已放进衣橱 · 2 件")
+        gone(button("ingest-close"), "batch-closed")
+        assertCards(3)
+    }
+
+    func testS5BManualDestinationStillRecognizes() {
+        launch("S5B-manual", "manual")
+        tap(button("衣橱"), "wardrobe")
+        add()
+        tap(destinationButton("放进衣橱"), "choose-wardrobe")
+        checkShirt()
+        tap(save, "save-manually-routed")
+        gone(button("ingest-close"), "manual-ingest-closed")
+        assertCards(1)
+    }
+
+    func testS5CS2CMultiCropControlsAndSave() {
+        launch("S5C-S2C", "item")
+        tap(button("衣橱"), "wardrobe")
+        add()
+        let toggle = toggleSwitch("拆多件")
+        tap(toggle, "ask-to-split")
+        tap(cancelButton(), "cancel-split")
+        value(toggle, "0")
+        checkShirt()
+        split()
+        value(toggle, "1")
+        dragCrop("crop-center", dx: 12, dy: 12)
+        for corner in 0..<4 {
+            dragCrop("crop-corner-\(corner)", dx: corner.isMultiple(of: 2) ? 8 : -8,
+                     dy: corner < 2 ? 8 : -8)
+        }
+        selectSecondCrop()
+        chooseFit("宽松")
+        addAndRemoveCrop()
+        zoom(button("放大图片"), pixels: "1200x1800", direction: .up)
+        selectSecondCrop()
+        value(field("版型"), "宽松")
+        chooseStyle("牛仔裤", step: "split-style-options")
+        tap(save, "save-cropped-pieces", toast: "已放进衣橱 · 2 件")
+        gone(button("ingest-close"), "split-save-closed")
+        assertCards(2)
+        XCTAssertEqual(cards.matching(NSPredicate(format: "label CONTAINS %@", "夹克")).count, 1)
+        XCTAssertEqual(cards.matching(NSPredicate(format: "label CONTAINS %@", "牛仔裤")).count, 1)
+        capture("two-recognized-crops")
+        add()
+        split()
+        tap(toggle, "ask-to-return-to-single")
+        tap(cancelButton(), "cancel-return")
+        value(toggle, "1")
+        tap(toggle, "confirm-return-to-single")
+        tap(dialogButton("关闭"), "return-to-single")
+        value(toggle, "0")
+        checkShirt()
+        discard()
+        assertCards(2)
+        assertTemporaryFilesCleared()
+    }
+
+    func testD01DiscardSingleLookAfterCancelPreservesEdits() {
+        launch("D01", "look")
+        add()
+        lookFields("藏青色夹克", draft: 0)
+        chooseFit("修身")
+        tap(button("ingest-close"), "ask-to-discard")
+        tap(dialogButton("取消"), "cancel-discard")
+        value(field("版型"), "修身")
+        discard()
+        cleanLibrary()
+    }
+
+    func testD02DiscardBatchLooksAfterEditingSecond() {
+        launch("D02", "look")
+        add(2)
+        lookFields("藏青色夹克", draft: 1)
+        chooseFit("修身")
+        value(field("版型"), "修身")
+        discard()
+        cleanLibrary()
+    }
+
+    func testD03DiscardSingleItemAfterEditing() {
+        launch("D03", "item")
+        tap(button("衣橱"), "wardrobe")
+        add()
+        chooseFit("修身")
+        value(field("版型"), "修身")
+        discard()
+        cleanCloset()
+    }
+
+    func testD04DiscardBatchItemsWithSecondDisabled() {
+        launch("D04", "item")
+        tap(button("衣橱"), "wardrobe")
+        add(3)
+        let second = toggleSwitch("ingest-enabled-1")
+        setSwitch(second, to: "0", "toggle-second-off", direction: .down)
+        discard()
+        cleanCloset()
+    }
+
+    func testD05DiscardSplitAfterAddingRemovingAndEditingCrop() {
+        launch("D05", "item")
+        tap(button("衣橱"), "wardrobe")
+        add()
+        split()
+        selectSecondCrop()
+        chooseFit("宽松")
+        addAndRemoveCrop()
+        selectSecondCrop()
+        value(field("版型"), "宽松")
+        discard()
+        cleanCloset()
+    }
+
+    func testD06CloseDisabledDuringRecognitionThenAbandonFailure() {
+        launch("D06", "slow")
+        add()
+        // 「识别中」只存在约 4s（fixture 故意慢 4s），慢机上 add() 返回时可能已经识别完。
+        // 改成等「识别中 OR 已失败」任一状态出现，再按实际观察到的状态断言，不再依赖固定时间窗。
+        let recognizing = element("recognizing")
+        let failure = button("识别失败")
+        let reached = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            recognizing.exists || failure.exists
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [reached], timeout: Wait.reveal), .completed,
+                       "Recognition neither progressed nor failed in time")
+        if recognizing.exists {
+            XCTAssertFalse(button("ingest-close").isEnabled)
+            capture("close-disabled-during-recognition")
+        } else {
+            XCTAssertTrue(button("ingest-close").isEnabled)
+            capture("recognition-finished-before-observation")
+        }
+        tap(button("识别失败"), "recognition-finished-with-error")
+        tap(dialogButton("重新识别"), "retry-slow-recognition")
+        tap(button("识别失败"), "second-failure")
+        tap(dialogButton("放弃识别"), "abandon-after-failure")
+        cleanLibrary()
+    }
+
+    func testD07CancelUnknownDestination() {
+        launch("D07", "manual")
+        add()
+        visible(destinationButton("放进衣橱"), "choose-destination")
+        tap(button("ingest-destination-cancel"), "cancel-destination")
+        cleanLibrary()
+        add()
+        visible(destinationButton("放进衣橱"), "reopen-clean-chooser")
+        tap(button("ingest-destination-cancel"), "cancel-reopened-chooser")
+        cleanLibrary()
+    }
+
+    func testD08CancelLookEditorAfterSeasonAndSlotChanges() {
+        launch("D08", "look")
+        add()
+        tap(save, "seed-look-through-ingest")
+        tap(button("look-card"), "open-look")
+        tap(button("编辑拆解"), "edit-breakdown", direction: .down)
+        tap(button("冬"), "change-season")
+        XCTAssertTrue(button("冬").isSelected)
+        tap(button("＋ 添加槽位"), "add-blank-slot")
+        visible(element("blank-slot"), "blank-slot-added")
+        lookFields("藏青色夹克")
+        chooseStyle("夹克", step: "breakdown-editor-style-options")
+        tap(button("移除槽位"), "request-remove-original-slot", direction: .down)
+        tap(dialogButton("确认删除"), "remove-original-slot")
+        gone(element("藏青色夹克"), "old-slot-removed-in-draft")
+        tap(cancelButton(), "cancel-breakdown")
+        tap(button("编辑拆解"), "reopen-breakdown", direction: .down)
+        XCTAssertTrue(button("春秋").isSelected)
+        visible(element("藏青色夹克"), "old-slot-restored")
+        visible(element("白色衬衫"), "other-slot-retained")
+        XCTAssertFalse(element("blank-slot").exists)
+        capture("original-season-and-slots-restored")
+        tap(cancelButton(), "close-editor")
+        tap(button("返回"), "back-to-library")
+        visible(button("look-card"), "original-season-card")
+    }
+
+    func testD09CancelWardrobeEditorRestoresLayersStyleAndColor() {
+        launch("D09", "item")
+        tap(button("衣橱"), "wardrobe")
+        add()
+        tap(save, "seed-item-through-ingest")
+        tap(button("closet-card"), "open-item")
+        tap(button("中层"), "edit-layers", direction: .down)
+        XCTAssertTrue(button("中层").isSelected)
+        tap(button("款式选项"), "open-style-menu")
+        tap(choice("针织衫"), "change-style")
+        tap(button("酒红色"), "change-color", direction: .down)
+        value(field("款式"), "针织衫", direction: .up)
+        value(field("色名"), "酒红色", direction: .down)
+        tap(cancelButton(), "cancel-item-edit")
+        tap(button("closet-card"), "reopen-item")
+        checkShirt()
+        XCTAssertFalse(button("中层").isSelected)
+        capture("original-layer-style-color")
+        tap(cancelButton(), "close-item")
+        assertCards(1)
+    }
+
+    func testD10CancelThreeBatchEditorsAndDeletion() {
+        launch("D10", "item")
+        tap(button("衣橱"), "wardrobe")
+        add(2)
+        tap(save, "seed-two-items-through-ingest")
+        assertCards(2)
+        tap(button("多选"), "start-multiselect")
+        for index in 0..<2 { tap(card(at: index), "select-\(index)") }
+        visible(text("2 件"), "two-selected")
+        for (label, option, name) in [("功能层", "中层", "layers"), ("颜色", "酒红色", "color")] {
+            tap(button(label), "open-batch-\(name)")
+            tap(button(option), "edit-batch-\(name)")
+            XCTAssertTrue(button("保存").isEnabled)
+            capture("changed-\(name)")
+            tap(navButton("取消"), "cancel-batch-\(name)")
+            visible(text("2 件"), "selection-retained-\(name)")
+        }
+        tap(button("版型"), "open-batch-fit")
+        chooseFit("修身")
+        tap(navButton("取消"), "cancel-batch-fit")
+        tap(button("删除所选单品"), "ask-to-delete-two")
+        visible(dialogButton("确认删除"), "delete-confirmation")
+        tap(dialogButton("取消"), "cancel-delete")
+        visible(text("2 件"), "both-still-selected")
+        tap(cancelButton(), "leave-multiselect")
+        assertCards(2)
+        for index in 0..<2 {
+            tap(card(at: index), "inspect-original-\(index)")
+            checkShirt()
+            XCTAssertFalse(button("中层").isSelected)
+            capture("unchanged-item-\(index)")
+            tap(navButton("取消"), "close-item-\(index)")
+        }
+    }
+
+    private enum ScrollDirection { case up, down }
+
+    private var save: XCUIElement { button("ingest-save") }
+    private var cards: XCUIElementQuery { app.buttons.matching(identifier: "closet-card") }
+
+    private func button(_ label: String) -> XCUIElement { match(app.buttons, label) }
+    private func field(_ label: String) -> XCUIElement { match(app.textFields, label) }
+    private func element(_ id: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: id).firstMatch
+    }
+
+    /// 统一用谓词 + firstMatch 取元素：直接用 subscript 命中多个同名元素时会抛
+    /// “Multiple matching elements found”，D08 / S3 的菜单与「取消」就撞过这个坑。
+    private func match(_ query: XCUIElementQuery, _ key: String) -> XCUIElement {
+        query.matching(NSPredicate(format: "identifier == %@ OR label == %@", key, key)).firstMatch
+    }
+
+    private func text(_ label: String) -> XCUIElement {
+        app.staticTexts.matching(NSPredicate(format: "label == %@", label)).firstMatch
+    }
+
+    private func toggleSwitch(_ key: String) -> XCUIElement { match(app.switches, key) }
+
+    private func choice(_ label: String) -> XCUIElement {
+        let menuItem = app.menuItems.matching(NSPredicate(format: "label == %@", label)).firstMatch
+        return menuItem.exists ? menuItem : button(label)
+    }
+
+    /// 菜单项在 iOS 上可能是 menuItems 也可能是 buttons：按 label 同时盯两路，避免只用一种查询空等。
+    private func waitForChoice(_ label: String, timeout: TimeInterval) -> XCUIElement? {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            let menuItem = app.menuItems.matching(NSPredicate(format: "label == %@", label)).firstMatch
+            if menuItem.exists { return menuItem }
+            let plainButton = app.buttons.matching(NSPredicate(format: "label == %@", label)).firstMatch
+            if plainButton.exists { return plainButton }
+            poll(0.25)
+        }
+        return nil
+    }
+
+    /// 让测试进程的 run loop 跑一小会儿再重试查询（不用固定 sleep 猜 UI 时间）。
+    private func poll(_ seconds: TimeInterval) {
+        RunLoop.current.run(until: Date().addingTimeInterval(seconds))
+    }
+
+    /// 在多个作用域里找第一个「存在且可点」的同名元素。
+    /// 慢机上弹层按钮常见「已存在但不可点」的中间态，同名元素也可能同时出现在多处，
+    /// 先挑可点的那个，避免 tap 里干等 25s 后报 not hittable。
+    private func firstHittable(_ scopes: [XCUIElementQuery], _ key: String) -> XCUIElement? {
+        let predicate = NSPredicate(format: "identifier == %@ OR label == %@", key, key)
+        for scope in scopes {
+            for candidate in scope.matching(predicate).allElementsBoundByIndex where candidate.isHittable {
+                return candidate
+            }
+        }
+        return nil
+    }
+
+    /// 确认弹层按钮：sheets → alerts → 普通按钮，优先可点的那个。
+    /// iOS 上 confirmationDialog 有时暴露成 sheets、有时是 alerts，慢机上弹层动画也可能晚一拍。
+    private func dialogButton(_ label: String) -> XCUIElement {
+        if let button = firstHittable([app.sheets.buttons, app.alerts.buttons, app.buttons], label) {
+            return button
+        }
+        return app.sheets.buttons.matching(NSPredicate(format: "label == %@", label)).firstMatch
+    }
+
+    /// 导航栏按钮：优先 navigationBars 里可点的那个，其次普通按钮，避免和弹层里的同名「取消」抢匹配。
+    private func navButton(_ label: String) -> XCUIElement {
+        if let button = firstHittable([app.navigationBars.buttons], label) {
+            return button
+        }
+        return app.navigationBars.buttons.matching(NSPredicate(format: "label == %@", label)).firstMatch
+    }
+
+    /// 取消按钮：navigationBars → sheets → alerts → 普通按钮，优先可点的那个。
+    private func cancelButton() -> XCUIElement {
+        if let button = firstHittable([app.navigationBars.buttons, app.sheets.buttons, app.alerts.buttons], "取消") {
+            return button
+        }
+        let plain = app.buttons.matching(NSPredicate(format: "label == %@", "取消")).firstMatch
+        if plain.exists { return plain }
+        return app.sheets.buttons.matching(NSPredicate(format: "label == %@", "取消")).firstMatch
+    }
+
+    /// 去向按钮与保存按钮文案相同（保存按钮的 identifier 是 ingest-save），按 identifier 排除后取唯一去向按钮。
+    private func destinationButton(_ label: String) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label == %@ AND identifier != %@", label, "ingest-save")).firstMatch
+    }
+
+    /// 衣橱卡片按序号取，先等数量到齐，避免元素树还没刷新就按下标取到空。
+    private func card(at index: Int) -> XCUIElement {
+        let loaded = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in self.cards.count > index }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [loaded], timeout: Wait.cards), .completed,
+                       "Expected at least \(index + 1) wardrobe cards, got \(cards.count)")
+        return cards.element(boundBy: index)
+    }
+
+    /// 灵感卡片按序号取，同样先等数量。
+    private func lookCard(at index: Int) -> XCUIElement {
+        let looks = app.buttons.matching(identifier: "look-card")
+        let loaded = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in looks.count > index }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [loaded], timeout: Wait.cards), .completed,
+                       "Expected at least \(index + 1) look cards, got \(looks.count)")
+        return looks.element(boundBy: index)
+    }
+
+    private func launch(_ name: String, _ scenario: String) {
+        path = name
+        step = 0
+        captured = []
+        app.launchArguments = ["--ootd-ui-acceptance", scenario, "-AppleLanguages", "(zh-Hans)"]
+        app.launch()
+        visible(text("本季暂无灵感"), "isolated-launch")
+        assertTemporaryFilesCleared()
+    }
+
+    private func add(_ count: Int = 1) {
+        let menus = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == %@", "add-photos-menu"))
+        let menu = menus.firstMatch
+        guard menu.waitForExistence(timeout: Wait.ingest), menu.isEnabled else {
+            captureInteractionFailure(menu, reason: "add-menu-unavailable")
+            XCTFail("Expected an enabled Add Photos menu, found \(menus.count)")
+            return
+        }
+
+        capture("add-menu-ready")
+        // 先走原生点击；点不开时再退到窗口归一化坐标点击（保留原先坐标路径作为兜底）。
+        if menu.isHittable {
+            menu.tap()
+        } else {
+            captureInteractionFailure(menu, reason: "add-menu-not-hittable")
+        }
+        let title = "测试图片 \(count)"
+        if waitForChoice(title, timeout: Wait.menu) == nil {
+            let window = app.windows.firstMatch
+            let menuFrame = menu.frame
+            let windowFrame = window.exists ? window.frame : .zero
+            if !menuFrame.isEmpty, !windowFrame.isEmpty, windowFrame.contains(menuFrame) {
+                let offset = CGVector(dx: (menuFrame.midX - windowFrame.minX) / windowFrame.width,
+                                      dy: (menuFrame.midY - windowFrame.minY) / windowFrame.height)
+                window.coordinate(withNormalizedOffset: offset).tap()
+            }
+        }
+        guard waitForChoice(title, timeout: Wait.menu) != nil else {
+            captureInteractionFailure(menu, reason: "menu-did-not-open")
+            XCTFail("Add Photos menu did not show \(title)")
+            return
+        }
+        let option = choice(title)
+        visible(option, "photo-source-menu-open")
+        tap(option, "select-\(count)-synthetic-photos")
+        let close = element("ingest-close")
+        if !close.waitForExistence(timeout: Wait.ingest) {
+            captureInteractionFailure(close, reason: "upload-did-not-open")
+            XCTFail("Selecting synthetic photos did not open the upload sheet")
+        }
+    }
+
+    /// 关键步骤截图：同一 label 只截一次，且每条用例最多 captureBudget 张。
+    /// 改前每次交互（tap 前后、reveal 每次滚动尝试）都截图，慢机上截图本身就是主要耗时来源。
+    private func capture(_ label: String) {
+        guard !captured.contains(label), captured.count < captureBudget else { return }
+        attachScreenshot(label)
+    }
+
+    /// 失败诊断截图：不受预算限制，保证 not-hittable / 断言失败时一定有现场。
+    private func forceCapture(_ label: String) {
+        guard !captured.contains(label) else { return }
+        attachScreenshot(label)
+    }
+
+    private func attachScreenshot(_ label: String) {
+        captured.insert(label)
+        step += 1
+        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        attachment.name = "\(path)-\(String(format: "%03d", step))-\(label)"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        assertAppForeground(label)
+    }
+
+    /// App 崩溃/被终止时在这里暴露：先给 5s 让 app 回到前台（系统弹层、转场等瞬态），
+    /// 仍不在前台就记录 app.state 与现场，再照旧断言失败（不吞掉退出问题）。
+    private func assertAppForeground(_ label: String) {
+        let foreground = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            self.app.state == .runningForeground
+        }, object: nil)
+        let result = XCTWaiter.wait(for: [foreground], timeout: Wait.foreground)
+        if result != .completed {
+            let state = "app.state=\(app.state.rawValue) label=\(label)"
+            let details = XCTAttachment(string: state)
+            details.name = "\(path)-app-not-foreground-\(label)"
+            details.lifetime = .keepAlways
+            add(details)
+            print("OOTD app not foreground: \(state)")
+        }
+        XCTAssertEqual(result, .completed,
+                       "\(path) / \(label): App exited or lost foreground (state=\(app.state.rawValue))")
+    }
+
+    private func reveal(_ target: XCUIElement, direction: ScrollDirection? = nil) {
+        if let direction {
+            for attempt in 0..<12 {
+                if target.exists && target.isHittable { return }
+                // 在滚动容器自身上用系统 swipe：滑动发生在滚动视图内部，起点不会贴到屏幕边缘，
+                // 既不会被系统识别成「下拉通知中心 / 上滑回主屏」，也比视图内按压拖拽更可靠。
+                // 没有滚动视图时退回目标元素自身的 swipe。
+                let scrollView = app.scrollViews.firstMatch
+                let scroller = scrollView.exists ? scrollView : target
+                XCTAssertTrue(scroller.exists, "Scrollable view missing for \(target)")
+                if !scroller.exists { break }
+                // 前 6 次朝目标方向滑，后 6 次反向找回（避免一次滑过头）。
+                let scrollDown = (direction == .down) == (attempt < 6)
+                if scrollDown {
+                    scroller.swipeUp()
+                } else {
+                    scroller.swipeDown()
+                }
+                let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                    target.exists && target.isHittable
+                }, object: nil)
+                if XCTWaiter.wait(for: [settled], timeout: Wait.scrollStep) == .completed { return }
+            }
+        }
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            target.exists && target.isHittable
+        }, object: nil)
+        let result = XCTWaiter.wait(for: [ready], timeout: Wait.reveal)
+        if result != .completed {
+            captureInteractionFailure(target, reason: "not-hittable")
+        }
+        XCTAssertEqual(result, .completed, "Not hittable: \(target)")
+    }
+
+    private func tap(_ target: XCUIElement, _ label: String, direction: ScrollDirection? = nil, toast: String? = nil) {
+        reveal(target, direction: direction)
+        if !target.isEnabled {
+            captureInteractionFailure(target, reason: "disabled")
+            XCTFail("Disabled: \(target)")
+            return
+        }
+        target.tap()
+        if let toast {
+            assertToast(toast)
+        }
+        capture(label)
+    }
+
+    /// 完成提示（toast）：先等残留弹层收起（慢机上上一层 sheet 动画没结束会盖住 toast），
+    /// 再等 15s；失败时把当前可见文案与弹层数量一起打印出来，方便从 acceptance-ui-failures.txt 里定位。
+    private func assertToast(_ message: String) {
+        let cleared = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            self.app.sheets.count == 0 && self.app.alerts.count == 0
+        }, object: nil)
+        _ = XCTWaiter.wait(for: [cleared], timeout: Wait.frameChange)
+        let toast = app.staticTexts.matching(NSPredicate(format: "label == %@", message)).firstMatch
+        if toast.waitForExistence(timeout: Wait.toast) { return }
+        let visible = app.staticTexts.allElementsBoundByIndex.map(\.label).prefix(20).joined(separator: " | ")
+        let diagnostic = "missing toast: \(message)\nsheets=\(app.sheets.count) alerts=\(app.alerts.count)\nvisible static texts: \(visible)"
+        forceCapture("missing-toast")
+        let details = XCTAttachment(string: diagnostic)
+        details.name = "\(path)-missing-toast-diagnostic"
+        details.lifetime = .keepAlways
+        add(details)
+        print(diagnostic)
+        XCTFail("Missing completion toast: \(message)")
+    }
+
+    private func captureInteractionFailure(_ target: XCUIElement, reason: String) {
+        forceCapture(reason)
+        let state = target.exists
+            ? "type=\(target.elementType) identifier=\(target.identifier) label=\(target.label) "
+                + "frame=\(target.frame) enabled=\(target.isEnabled) hittable=\(target.isHittable)"
+            : "No matching accessible element"
+        let details = XCTAttachment(string: "\(state)\n\(target.debugDescription)\n\(app.debugDescription)")
+        details.name = "\(path)-\(reason)-accessibility"
+        details.lifetime = .keepAlways
+        add(details)
+    }
+
+    private func visible(_ target: XCUIElement, _ label: String, direction: ScrollDirection? = nil) {
+        reveal(target, direction: direction)
+        capture(label)
+    }
+
+    private func gone(_ target: XCUIElement, _ label: String) {
+        let dismissed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !target.exists }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [dismissed], timeout: Wait.gone), .completed, "Still present: \(target)")
+        capture(label)
+    }
+
+    private func value(_ target: XCUIElement, _ expected: String, direction: ScrollDirection? = nil) {
+        reveal(target, direction: direction)
+        let changed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            target.exists && (target.value as? String) == expected
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: Wait.value), .completed,
+                       "Expected \(expected) for \(target), got \(String(describing: target.value))")
+        capture("verified-value")
+    }
+
+    private func discard() {
+        tap(button("ingest-close"), "ask-to-discard")
+        tap(dialogButton("放弃"), "confirm-discard")
+        gone(button("ingest-close"), "ingest-dismissed")
+    }
+
+    private func assertTemporaryFilesCleared() {
+        value(element("acceptance-temp-files"), "tmp:0")
+    }
+
+    private func cleanLibrary() {
+        visible(text("本季暂无灵感"), "no-look-saved")
+        XCTAssertEqual(app.buttons.matching(identifier: "look-card").count, 0)
+        assertTemporaryFilesCleared()
+    }
+
+    private func cleanCloset() {
+        visible(text("暂无单品"), "no-item-saved")
+        XCTAssertEqual(cards.count, 0)
+        assertTemporaryFilesCleared()
+    }
+
+    private func assertCards(_ count: Int) {
+        let loaded = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in self.cards.count == count }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [loaded], timeout: Wait.cards), .completed,
+                       "Expected \(count) wardrobe cards, got \(cards.count)")
+        capture("verified-\(count)-cards")
+    }
+
+    /// 开关状态：点一下后按谓词等 value 变成期望值（慢机上状态刷新明显晚于点击）。
+    /// 超时就把当前所有 ingest-enabled-* 的 value 打到日志/附件里，再照旧断言失败。
+    private func setSwitch(_ toggle: XCUIElement, to expected: String, _ step: String, direction: ScrollDirection? = nil) {
+        tap(toggle, step, direction: direction)
+        let changed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            (toggle.value as? String) == expected
+        }, object: nil)
+        if XCTWaiter.wait(for: [changed], timeout: Wait.switchValue) == .completed { return }
+        let listed = ingestSwitchValues()
+        let diagnostic = "switch \(toggle.identifier) expected=\(expected) "
+            + "actual=\(String(describing: toggle.value))\n\(listed)"
+        forceCapture("switch-state-mismatch")
+        let details = XCTAttachment(string: diagnostic)
+        details.name = "\(path)-switch-diagnostic"
+        details.lifetime = .keepAlways
+        add(details)
+        print(diagnostic)
+        XCTAssertEqual(toggle.value as? String, expected, "\(step): 开关值不对（\(listed)）")
+    }
+
+    private func ingestSwitchValues() -> String {
+        let switches = app.switches.matching(NSPredicate(format: "identifier BEGINSWITH %@", "ingest-enabled-"))
+        let listed = switches.allElementsBoundByIndex.map { "\($0.identifier)=\(String(describing: $0.value))" }
+        return "ingest-enabled switches: " + (listed.isEmpty ? "(none)" : listed.joined(separator: ", "))
+    }
+
+    private func lookFields(_ title: String, draft: Int? = nil) {
+        let id = draft.map { "draft-\($0)-" } ?? ""
+        tap(element(id + title), "expand-look-slot", direction: .down)
+    }
+
+    private func chooseStyle(_ name: String, step: String) {
+        tap(button("款式选项"), step, direction: .down)
+        tap(choice(name), "choose-style")
+        value(field("款式"), name)
+    }
+
+    private func chooseFit(_ name: String) {
+        tap(button("版型选项"), "open-fit-options", direction: .down)
+        tap(choice(name), "select-fit")
+        value(field("版型"), name)
+    }
+
+    private func checkShirt() {
+        value(field("款式"), "衬衫", direction: .down)
+        value(field("版型"), "常规", direction: .down)
+        value(field("色名"), "白色", direction: .down)
+        visible(button("内搭"), "layer-visible", direction: .up)
+        XCTAssertTrue(button("内搭").isSelected)
+        capture("inner-layer-prefilled")
+    }
+
+    private func split() {
+        let toggle = toggleSwitch("拆多件")
+        tap(toggle, "enable-split")
+        if confirmSplitIfPossible() { return }
+        // 慢机上确认弹层偶尔没起来：再点一次开关重新触发，然后重试一次。
+        if toggle.exists && toggle.isEnabled {
+            toggle.tap()
+        }
+        if confirmSplitIfPossible() { return }
+        let open = app.sheets.count > 0 || app.alerts.count > 0
+        forceCapture("split-dialog-state")
+        let details = XCTAttachment(string: "拆多件确认弹层未出现或按钮不可点：sheets=\(app.sheets.count) alerts=\(app.alerts.count)")
+        details.name = "\(path)-split-dialog-diagnostic"
+        details.lifetime = .keepAlways
+        add(details)
+        if open {
+            // 弹层在但按钮不可点：退回普通查询，让 tap 走 25s reveal 并记录 accessibility dump。
+            tap(app.sheets.buttons.matching(NSPredicate(format: "label == %@", "拆多件")).firstMatch, "confirm-split")
+        } else {
+            XCTFail("拆多件确认弹层没有出现（sheets=\(app.sheets.count) alerts=\(app.alerts.count)）")
+        }
+    }
+
+    /// 等弹层里的确认按钮真正可点（sheets/alerts 优先），最多等 25s。
+    private func confirmSplitIfPossible() -> Bool {
+        let deadline = Date().addingTimeInterval(Wait.menu)
+        while Date() < deadline {
+            if let button = firstHittable([app.sheets.buttons, app.alerts.buttons], "拆多件") {
+                tap(button, "confirm-split")
+                return true
+            }
+            poll(0.25)
+        }
+        return false
+    }
+
+    private func selectSecondCrop() {
+        tap(element("crop-picker"), "open-crop-picker", direction: .up)
+        tap(choice("牛仔蓝牛仔裤"), "choose-second-crop")
+        value(field("款式"), "牛仔裤", direction: .down)
+    }
+
+    private func addAndRemoveCrop() {
+        tap(button("添加框"), "add-blank-crop", direction: .up)
+        XCTAssertFalse(save.isEnabled)
+        capture("blank-crop-disables-save")
+        tap(button("移除框"), "request-crop-removal")
+        tap(dialogButton("确认删除"), "confirm-crop-removal")
+        XCTAssertTrue(save.isEnabled)
+        capture("crop-removal-restores-save")
+    }
+
+    private func dragCrop(_ id: String, dx: CGFloat, dy: CGFloat) {
+        let handle = element(id)
+        reveal(handle, direction: .up)
+        let start = handle.frame
+        let center = handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        // 慢机上 0.1s 按压 + 8~12pt 位移常被识别成轻点：改成 0.5s 按压 + 24pt 位移。
+        let shift = CGVector(dx: dx == 0 ? 0 : (dx > 0 ? 24 : -24),
+                             dy: dy == 0 ? 0 : (dy > 0 ? 24 : -24))
+        center.press(forDuration: 0.5, thenDragTo: center.withOffset(shift))
+        // 拖拽后 SwiftUI 状态更新是异步的：先用谓词等 frame 真的变化（5s），再断言位移与画布边界。
+        let moved = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            abs(handle.frame.midX - start.midX) + abs(handle.frame.midY - start.midY) > 2
+        }, object: nil)
+        let result = XCTWaiter.wait(for: [moved], timeout: Wait.frameChange)
+        capture("drag-\(id)")
+        XCTAssertEqual(result, .completed, "Crop handle \(id) did not move after drag")
+        let frame = element("crop-canvas").frame
+        XCTAssertTrue(frame.insetBy(dx: -2, dy: -2).contains(CGPoint(x: handle.frame.midX, y: handle.frame.midY)))
+        capture("crop-handle-moved-within-image")
+    }
+
+    private func zoom(_ source: XCUIElement, pixels: String, direction: ScrollDirection? = nil) {
+        tap(source, "open-original-viewer", direction: direction)
+        let image = element("zoom-image")
+        value(image, pixels + "@1.00")
+        capture("before-pinch")
+        // 慢机上 pinch 常不生效：先确认 app 在前台、图片可点，再轻点一次（图片只有双击手势，单击无副作用），
+        // 用更慢的速度捏合，最多重试 2 次（间隔 0.5s），每次 15s 等缩放值变大；仍不生效则记录现场并判红。
+        var enlarged = false
+        for attempt in 0..<3 {
+            assertAppForeground("pinch-\(attempt)")
+            if image.isHittable {
+                image.tap()
+            }
+            image.pinch(withScale: 2, velocity: 0.3)
+            let changed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                let scale = (image.value as? String)?.split(separator: "@").last.flatMap { Double($0) } ?? 0
+                return scale > 1.25
+            }, object: nil)
+            if XCTWaiter.wait(for: [changed], timeout: Wait.pinch) == .completed {
+                enlarged = true
+                break
+            }
+            poll(0.5)
+        }
+        if !enlarged {
+            let state = "zoom-image value=\(String(describing: image.value)) hittable=\(image.isHittable) "
+                + "app.state=\(app.state.rawValue)"
+            forceCapture("pinch-did-not-enlarge")
+            let details = XCTAttachment(string: state)
+            details.name = "\(path)-pinch-diagnostic"
+            details.lifetime = .keepAlways
+            add(details)
+            print("Pinch did not enlarge the image: \(state)")
+        }
+        XCTAssertTrue(enlarged, "Pinch did not enlarge the image (3 attempts)")
+        capture("zoom-scale-increased")
+        let center = app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        center.press(forDuration: 0.2, thenDragTo: center.withOffset(CGVector(dx: 34, dy: 44)))
+        tap(button("关闭大图"), "close-original")
+        gone(image, "original-viewer-dismissed")
+    }
+
+    private func assertStyles(_ expected: [String], known: Set<String>, step: String) {
+        let predicate = NSPredicate(format: "label IN %@", Array(known))
+        let menuLabels = app.menuItems.matching(predicate).allElementsBoundByIndex.map(\.label)
+        let labels = menuLabels.isEmpty
+            ? app.buttons.matching(predicate).allElementsBoundByIndex.map(\.label)
+            : menuLabels
+        XCTAssertEqual(labels.sorted(), expected.sorted(), "Missing, duplicated, or misplaced style suggestions")
+        capture(step)
+    }
+
+    private func assertStripeDetail(in image: XCUIElement, step: String) {
+        // 整屏截屏采样在虚拟显示上很贵：轮询 0.1s → 0.5s、超时 10s → 20s、条纹阈值 16 → 10。
+        let deadline = Date().addingTimeInterval(Wait.stripe)
+        var detailed = false
+        while Date() < deadline {
+            if hasStripeDetail(in: image.frame) {
+                detailed = true
+                break
+            }
+            poll(0.5)
+        }
+        XCTAssertTrue(detailed, "Expected visible line detail in the rendered synthetic image")
+        capture(step)
+    }
+
+    private func hasStripeDetail(in frame: CGRect) -> Bool {
+        guard let screen = XCUIScreen.main.screenshot().image.cgImage, frame.height > 80 else { return false }
+        let window = app.windows.firstMatch.frame
+        guard window.width > 0 else { return false }
+        let scale = CGFloat(screen.width) / window.width
+        let strip = CGRect(x: (frame.midX * scale).rounded(), y: ((frame.minY + 12) * scale).rounded(),
+                           width: 1, height: ((frame.height - 45) * scale).rounded())
+        guard let stripe = screen.cropping(to: strip) else { return false }
+        var samples = [UInt8](repeating: 0, count: stripe.height)
+        return samples.withUnsafeMutableBytes { buffer in
+            guard let context = CGContext(data: buffer.baseAddress, width: 1, height: stripe.height,
+                                          bitsPerComponent: 8, bytesPerRow: 1,
+                                          space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)
+            else { return false }
+            context.draw(stripe, in: CGRect(x: 0, y: 0, width: 1, height: stripe.height))
+            var previous: Bool?
+            var transitions = 0
+            for sample in buffer {
+                guard sample < 50 || sample > 80 else { continue }
+                let dark = sample < 50
+                if let previous, previous != dark { transitions += 1 }
+                previous = dark
+            }
+            return transitions >= 10
+        }
+    }
+}

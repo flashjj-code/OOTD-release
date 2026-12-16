@@ -1,0 +1,290 @@
+# OOTD iOS 2.2.1 · Codemagic 模拟器验收 + 无签名安装包
+#
+# 为什么用 Codemagic：GitHub 线上打包因计费停用，这里用个人账号每月免费额度
+# （mac_mini_m2，Apple silicon M2 Mac mini）跑模拟器验收并产出无签名 ipa。
+#
+# 步骤与 .github/workflows/ios-ipa.yml 逐项对齐：
+#   xcodegen 生成工程 → 单元测试（OOTDTests）→ 界面逐键验收（OOTDUITests）
+#   → 无签名 2.2.1 ipa → 汇总产物。
+# 全程不需要任何密钥、令牌或签名证书（CODE_SIGNING_ALLOWED=NO 等无签名打包），
+# 也不配置 publishing，所有产物只留在 Codemagic 构建页。
+workflows:
+  ootd-ios-simulator:
+    name: OOTD 2.2.1 模拟器验收与无签名 ipa
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    working_directory: ios
+    environment:
+      # 与 GitHub workflows 的 macos-15（Xcode 16 大版本）对齐；
+      # 16.4 是 Codemagic 现役 macOS 镜像里 Xcode 16 线的最高版本，自带 iOS 18.5 / iPhone 16 模拟器。
+      xcode: 16.4
+      vars:
+        XCODE_PROJECT: OOTD.xcodeproj
+        XCODE_SCHEME: OOTD
+        DERIVED_DATA: build/DerivedData
+    cache:
+      cache_paths:
+        - $HOME/Library/Caches/Homebrew
+    triggering:
+      events:
+        - push
+      branch_patterns:
+        - pattern: fix/ootd-v2-2-1
+          include: true
+          source: true
+      cancel_previous_builds: true
+    scripts:
+      - name: 安装 xcodegen（镜像未预装）
+        script: |
+          set -euo pipefail
+          export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+          export HOMEBREW_NO_AUTO_UPDATE=1
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+
+      - name: 用 xcodegen 生成 Xcode 工程
+        script: |
+          set -euo pipefail
+          export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+          xcodegen generate
+          xcodebuild -list -project "$XCODE_PROJECT"
+
+      - name: 选择可用 iPhone 模拟器
+        script: |
+          set -euo pipefail
+          mkdir -p build
+          device=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devices = [d for runtime, rows in json.load(sys.stdin)["devices"].items()
+                     if ".iOS-" in runtime and int(runtime.split(".iOS-")[1].split("-")[0]) >= 17
+                     for d in rows if d["name"].startswith("iPhone")]
+          print(next((d for d in devices if d["name"] == "iPhone 16"), devices[-1])["udid"])')
+          test -n "$device"
+          echo "$device" > build/sim-device
+          echo "本次使用的模拟器 UDID：$device"
+
+      - name: 编译测试包（一次编译，单元测试与界面验收复用）
+        script: |
+          set -euo pipefail
+          device=$(cat build/sim-device)
+          xcodebuild build-for-testing -project "$XCODE_PROJECT" -scheme "$XCODE_SCHEME" \
+            -configuration Debug \
+            -destination "platform=iOS Simulator,id=$device" \
+            -derivedDataPath "$DERIVED_DATA" 2>&1 | tee build/build-for-testing.log
+
+      - name: 运行单元测试 OOTDTests（含 6 屏真图）
+        # 失败不中断流程：继续跑界面验收并导出截图，最后由「汇总产物并统一把关」步骤统一判红。
+        # 不要用 set -u：Codemagic 的步骤包装脚本会复用同名变量，首次构建曾在步骤结尾报
+        # `status: unbound variable` 把整步打红（其实单元测试全绿）。本步骤固定 exit 0。
+        ignore_failure: true
+        script: |
+          set -o pipefail
+          device=$(cat build/sim-device)
+          rm -rf build/unit-tests.xcresult build/unit-tests.xcresult.zip
+          mkdir -p build/sim-shots
+          export SIM_SHOTS_DIR="$CM_BUILD_DIR/ios/build/sim-shots"
+          test_rc=0
+          xcodebuild test-without-building -project "$XCODE_PROJECT" -scheme "$XCODE_SCHEME" \
+            -configuration Debug -only-testing:OOTDTests -parallel-testing-enabled NO \
+            -destination "platform=iOS Simulator,id=$device" \
+            -derivedDataPath "$DERIVED_DATA" \
+            -resultBundlePath build/unit-tests.xcresult 2>&1 | tee build/unit-tests.log || test_rc=$?
+          printf '%s\n' "${test_rc:-1}" > build/unit-tests.status
+          if [ -d build/unit-tests.xcresult ]; then
+            ditto -c -k --keepParent build/unit-tests.xcresult build/unit-tests.xcresult.zip || true
+          fi
+          echo "单元测试退出码：${test_rc:-1}；真图：$(find build/sim-shots -name '*.png' | wc -l | tr -d ' ') 张"
+          exit 0
+
+      - name: 运行界面逐键验收 OOTDUITests（22 条，采集截图 + 失败摘要）
+        # 同样失败不中断，且固定 exit 0（不用 set -u，不用裸 status 变量）。
+        # 无论成败都导出验收截图、xcresult.zip 和 acceptance-ui-failures.txt。
+        ignore_failure: true
+        script: |
+          set -o pipefail
+          device=$(cat build/sim-device)
+          rm -rf build/acceptance-ui.xcresult build/acceptance-ui.xcresult.zip \
+                 build/acceptance-attachments build/acceptance-shots \
+                 build/acceptance-ui-failures.txt
+          test_rc=0
+          xcodebuild test-without-building -project "$XCODE_PROJECT" -scheme "$XCODE_SCHEME" \
+            -configuration Debug -only-testing:OOTDUITests -parallel-testing-enabled NO \
+            -destination "platform=iOS Simulator,id=$device" \
+            -derivedDataPath "$DERIVED_DATA" \
+            -resultBundlePath build/acceptance-ui.xcresult 2>&1 | tee build/acceptance-ui.log || test_rc=$?
+          printf '%s\n' "${test_rc:-1}" > build/acceptance-ui.status
+          if [ -d build/acceptance-ui.xcresult ]; then
+            xcrun xcresulttool export attachments --path build/acceptance-ui.xcresult \
+              --output-path build/acceptance-attachments || true
+            python3 scripts/export-acceptance-shots.py \
+              build/acceptance-attachments build/acceptance-shots || true
+            ditto -c -k --keepParent build/acceptance-ui.xcresult build/acceptance-ui.xcresult.zip || true
+          fi
+          {
+            echo "# 界面逐键验收失败摘要（xcodebuild 退出码 ${test_rc:-1}）"
+            echo
+            echo "## 失败用例（去重）"
+            grep -E "Test Case .* failed \(" build/acceptance-ui.log | sed -E "s/.*Test Case '([^']*)'.*/\1/" | sort -u || true
+            echo
+            echo "## error / 断言失败原始行"
+            grep -nE "\.swift:[0-9]+: error|Assertion|error: " build/acceptance-ui.log || true
+            echo
+            echo "## not hittable / 元素查找失败"
+            grep -nE "Not hittable|not hittable|Failed to find|Multiple matching|Unable to find" build/acceptance-ui.log || true
+          } > build/acceptance-ui-failures.txt 2>&1
+          echo "界面验收退出码：${test_rc:-1}；验收截图：$(find build/acceptance-shots -name '*.png' | wc -l | tr -d ' ') 张"
+          echo "失败摘要行数：$(wc -l < build/acceptance-ui-failures.txt | tr -d ' ')"
+          exit 0
+
+      - name: 收集模拟器崩溃日志摘要（OOTD 的 .ips / .crash）
+        # 无条件执行并用 || true 兜底：没有崩溃报告也不影响构建。
+        # 关键字段与 faulting thread 前 15 帧打印到构建日志，所有 OOTD 崩溃报告拷贝进 artifacts。
+        script: |
+          set -o pipefail
+          reports="$HOME/Library/Logs/DiagnosticReports"
+          mkdir -p build/crash-logs
+          {
+            echo "# OOTD 模拟器崩溃日志摘要"
+            echo "- 目录: $reports"
+            total=0
+            if [ -d "$reports" ]; then
+              total=$(ls -1 "$reports" 2>/dev/null | grep -Eic 'OOTD.*\.(ips|crash)$' || true)
+              total=${total:-0}
+              # 整个目录里 OOTD 的崩溃报告全部拷贝进 artifacts
+              ls -1 "$reports" 2>/dev/null | grep -Ei 'OOTD.*\.(ips|crash)$' | while IFS= read -r name; do
+                cp "$reports/$name" build/crash-logs/ 2>/dev/null || true
+              done
+              # 最近 10 个（按修改时间倒序）逐个打印关键字段与 faulting thread 前 15 帧
+              ls -1t "$reports" 2>/dev/null | grep -Ei 'OOTD.*\.(ips|crash)$' | head -10 | while IFS= read -r name; do
+                full="$reports/$name"
+                echo
+                echo "===== $name ====="
+                python3 - "$full" <<'PY'
+          import json, sys
+          path = sys.argv[1]
+          lines = open(path, encoding="utf-8", errors="replace").read().splitlines()
+          try:
+              header = json.loads(lines[0])
+          except Exception:
+              header = {}
+          body = "\n".join(lines[1:]) if len(lines) > 1 else ""
+          try:
+              payload = json.loads(body)
+          except Exception:
+              payload = {}
+          if not payload:
+              sys.exit(3)  # 不是可解析的 .ips，交给 shell 做前 120 行 grep 兜底
+          print("文件:", path.rsplit("/", 1)[-1])
+          print("进程:", header.get("app_name") or payload.get("procName") or "OOTD",
+                "| bug_type:", header.get("bug_type") or payload.get("bug_type"))
+          print("时间:", header.get("timestamp") or payload.get("captureTime"))
+          print("exception:", json.dumps(payload.get("exception") or {}, ensure_ascii=False)[:500])
+          print("termination:", json.dumps(payload.get("termination") or {}, ensure_ascii=False)[:500])
+          threads = payload.get("threads") or []
+          faulting = payload.get("faultingThread")
+          if not isinstance(faulting, int):
+              faulting = next((i for i, t in enumerate(threads) if t.get("triggered")), None)
+          print("crashedThread:", payload.get("crashedThread"), "| faultingThread:", faulting)
+          if isinstance(faulting, int) and 0 <= faulting < len(threads):
+              thread = threads[faulting]
+              print("faulting thread name/queue:", thread.get("name"), thread.get("queue"))
+              for frame in (thread.get("frames") or [])[:15]:
+                  print("  frame:", frame.get("symbol") or frame.get("symbolName") or frame.get("imageName"),
+                        frame.get("imageOffset"), frame.get("symbolLocation"))
+          else:
+              for line in lines[:120]:
+                  if any(k in line for k in ("exception", "termination", "crashedThread", "faultingThread", "frame")):
+                      print("  ", line.strip()[:200])
+          PY
+                if [ $? -ne 0 ]; then
+                  echo "（JSON 解析失败，退回前 120 行关键字段 grep）"
+                  head -120 "$full" | grep -inE 'exception|termination|crashedThread|faultingThread|frame' || true
+                fi
+              done
+            else
+              echo "- 目录不存在（本机没有生成崩溃报告）"
+            fi
+            echo
+            echo "OOTD crash reports: ${total:-0}"
+            echo "- 已拷贝 $(ls -1 build/crash-logs 2>/dev/null | wc -l | tr -d ' ') 个文件到 build/crash-logs/"
+          } 2>&1 | tee build/crash-logs-summary.txt || true
+
+      - name: 编译无签名 2.2.1 真机包并打 ipa
+        script: |
+          set -euo pipefail
+          rm -rf Payload verify_ipa OOTD-v2.2.1-unsigned.ipa
+          xcodebuild build -project "$XCODE_PROJECT" -scheme "$XCODE_SCHEME" -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
+            ARCHS=arm64 CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            2>&1 | tee build/release-build.log
+          mkdir Payload
+          ditto build/Build/Products/Release-iphoneos/OOTD.app Payload/OOTD.app
+          zip -qry OOTD-v2.2.1-unsigned.ipa Payload
+          rm -rf verify_ipa
+          unzip -t OOTD-v2.2.1-unsigned.ipa
+          unzip -q OOTD-v2.2.1-unsigned.ipa -d verify_ipa
+          app=verify_ipa/Payload/OOTD.app
+          (
+            set -e
+            plutil -lint "$app/Info.plist"
+            test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = com.jimmy.ootd
+            test "$(plutil -extract CFBundleExecutable raw "$app/Info.plist")" = OOTD
+            test "$(plutil -extract CFBundleShortVersionString raw "$app/Info.plist")" = 2.2.1
+            test "$(plutil -extract NSPhotoLibraryAddUsageDescription raw "$app/Info.plist")" = "用于将搭配平铺图保存到系统相册"
+            test -f "$app/NotoSerifSC-Regular.otf"
+            test -x "$app/OOTD"
+            lipo -archs "$app/OOTD" | grep -qw arm64
+            test ! -d "$app/PlugIns"
+            echo "ipa 校验通过：com.jimmy.ootd 2.2.1 / arm64 / 无签名 / 无 PlugIns"
+          ) 2>&1 | tee build/ipa-verify.log
+
+      - name: 汇总产物并统一把关
+        script: |
+          set -eo pipefail
+          unit=$(cat build/unit-tests.status 2>/dev/null || true)
+          ui=$(cat build/acceptance-ui.status 2>/dev/null || true)
+          unit=${unit:-1}
+          ui=${ui:-1}
+          acceptance=$(find build/acceptance-shots -name '*.png' 2>/dev/null | wc -l | tr -d ' ')
+          sim=$(find build/sim-shots -name '*.png' 2>/dev/null | wc -l | tr -d ' ')
+          acceptance=${acceptance:-0}
+          sim=${sim:-0}
+          case "$acceptance" in ''|*[!0-9]*) acceptance=0 ;; esac
+          case "$sim" in ''|*[!0-9]*) sim=0 ;; esac
+          {
+            echo "# OOTD 2.2.1 模拟器验收"
+            echo "- commit: ${CM_COMMIT:-unknown}"
+            echo "- xcode: $(xcodebuild -version | tr '\n' ' ')"
+            echo "- 模拟器 UDID: $(cat build/sim-device)"
+            echo "- 单元测试 OOTDTests 退出码: $unit"
+            echo "- 界面验收 OOTDUITests 退出码: $ui"
+            echo "- 验收截图: $acceptance 张"
+            echo "- 单元测试 6 屏真图: $sim 张"
+            echo "- 无签名 ipa: OOTD-v2.2.1-unsigned.ipa"
+          } | tee build/summary.log
+          if [ -f build/acceptance-ui-failures.txt ]; then
+            echo "--- 界面验收失败摘要（最多 80 行，完整内容见 acceptance-ui-failures.txt） ---"
+            head -80 build/acceptance-ui-failures.txt || true
+          fi
+          fail=0
+          if [ "$unit" != "0" ]; then echo "FAIL: 单元测试退出码 $unit"; fail=1; fi
+          if [ "$ui" != "0" ]; then echo "FAIL: 界面验收退出码 $ui"; fail=1; fi
+          if [ "$acceptance" -eq 0 ]; then echo "FAIL: 没有导出任何验收截图"; fail=1; fi
+          if [ ! -f OOTD-v2.2.1-unsigned.ipa ]; then echo "FAIL: 无签名 ipa 缺失"; fail=1; fi
+          if [ "$fail" -ne 0 ]; then
+            echo "判定失败：以上 FAIL 项需要处理"
+            exit 1
+          fi
+          echo "判定通过：单元测试与 22 条界面验收全绿，2.2.1 无签名 ipa 已产出"
+    artifacts:
+      - ios/OOTD-v2.2.1-unsigned.ipa
+      - ios/build/acceptance-shots/**/*.png
+      - ios/build/sim-shots/*.png
+      - ios/build/unit-tests.xcresult.zip
+      - ios/build/acceptance-ui.xcresult.zip
+      - ios/build/acceptance-ui-failures.txt
+      - ios/build/crash-logs/*
+      - ios/build/crash-logs-summary.txt
+      - ios/build/*.log

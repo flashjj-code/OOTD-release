@@ -1,0 +1,39 @@
+{
+  "name": "ootd",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "24.x"
+  },
+  "scripts": {
+    "build": "tsc && tsc -p web && node scripts/models.mjs && vite build web",
+    "test": "node scripts/models.mjs && tsx --test server/tests/*.test.ts",
+    "start": "node dist/src/index.js",
+    "backup": "node dist/src/db/backup-cli.js"
+  },
+  "dependencies": {
+    "@hono/node-server": "^1.19",
+    "@imgly/background-removal-node": "^1",
+    "better-sqlite3": "^12",
+    "culori": "^4",
+    "heic-convert": "^2",
+    "hono": "^4",
+    "qrcode-generator": "^2.0.4",
+    "react": "^18",
+    "react-dom": "^18",
+    "sharp": "^0.34",
+    "zod": "^3"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^7",
+    "@types/culori": "*",
+    "@types/heic-convert": "*",
+    "@types/node": "^24",
+    "@types/react": "^18",
+    "@types/react-dom": "^18",
+    "prettier": "^3",
+    "tsx": "^4",
+    "typescript": "^5",
+    "vite": "^7"
+  }
+}

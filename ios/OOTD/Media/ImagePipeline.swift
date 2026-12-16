@@ -1,0 +1,273 @@
+import Foundation
+import UIKit
+import ImageIO
+import CoreGraphics
+import UniformTypeIdentifiers
+
+/// 照片处理管线：把相册/相机图片统一压成三档 JPEG，并按方向归正后的像素坐标做裁切。
+///
+/// - 解码统一走 `ImageIO` 的缩略图接口：`kCGImageSourceCreateThumbnailFromImageAlways`
+///   + `kCGImageSourceCreateThumbnailWithTransform` + `kCGImageSourceThumbnailMaxPixelSize`，
+///   顺带把 EXIF 方向归正，避免整张大图进内存。
+/// - 三档产物写进 `Media/tmp`，由 `MediaStore.finalize(prepared:)` 搬进正式目录。
+/// - 本类型不接管线程调度：要落盘的三档写入都与 `MediaStore` 一样标 `@MainActor`，
+///   纯计算与解码方法保持非隔离，方便调用方放进后台任务。
+enum ImagePipeline {
+
+    /// 三档长边与质量，与契约第 2 节一致。
+    private static let tiers: [(name: String, edge: Int, quality: CGFloat)] = [
+        ("original", 1800, 0.85),
+        ("preview", 1200, 0.82),
+        ("thumb", 320, 0.78),
+    ]
+
+    /// 裁切结果允许的最小边长（像素）。
+    private static let minimumCropEdge: Double = 16
+
+    /// 解码时的长边上限，防止超大图整张进内存（三档最大 1800，留余量给裁切）。
+    private static let decodeLimit = 2400
+
+    /// 与裁切框一起流动的三档 JPEG 数据。
+    private struct TierData {
+        var original: Data
+        var preview: Data
+        var thumb: Data
+    }
+
+    // MARK: - 入库前的三档
+
+    /// 直接用 `UIImage`（截图、已解码的图）准备三档。
+    @MainActor
+    static func prepare(image: UIImage, store: MediaStore) throws -> PreparedPhoto {
+        let data = try uprightJPEGData(image)
+        return try prepare(data: data, store: store)
+    }
+
+    /// 图片字节（相册导出的 JPEG/HEIC/PNG）准备三档。
+    @MainActor
+    static func prepare(data: Data, store: MediaStore) throws -> PreparedPhoto {
+        let id = UUID().uuidString.lowercased()
+        let tier = try tierJPEGs(from: data)
+        let original = try store.writeTempJPEG(tier.original, prefix: id + "-original")
+        let preview = try store.writeTempJPEG(tier.preview, prefix: id + "-preview")
+        let thumb = try store.writeTempJPEG(tier.thumb, prefix: id + "-thumb")
+        return PreparedPhoto(id: id, originalURL: original, previewURL: preview, thumbURL: thumb)
+    }
+
+    /// 文件 URL 准备三档（相册选择器给的就是文件 URL）。
+    @MainActor
+    static func prepare(url: URL, store: MediaStore) throws -> PreparedPhoto {
+        let data: Data
+        do {
+            data = try Data(contentsOf: url, options: .mappedIfSafe)
+        } catch {
+            throw AppFailure.invalid
+        }
+        return try prepare(data: data, store: store)
+    }
+
+    // MARK: - 裁切
+
+    /// 按契约签名裁切：`bbox` 为 `[x, y, w, h]`，取值 0..1，原点在左上。
+    ///
+    /// 契约里这个方法不带 `store`，三档临时文件写到系统临时目录；
+    /// 把三个 URL 包进 `PreparedPhoto` 交给 `MediaStore.finalize(prepared:)` 即可入库，
+    /// 需要落在 `Media/tmp` 时用带 `store` 的重载。
+    static func crop(originalURL: URL, bbox: [Double]) throws -> CroppedPhoto {
+        let tier = try croppedTierJPEGs(originalURL: originalURL, bbox: bbox)
+        let prefix = "OOTDCrop-" + UUID().uuidString.lowercased()
+        let original = try write(tier.original, name: prefix + "-original")
+        let preview = try write(tier.preview, name: prefix + "-preview")
+        let thumb = try write(tier.thumb, name: prefix + "-thumb")
+        return CroppedPhoto(originalURL: original, previewURL: preview, thumbURL: thumb)
+    }
+
+    /// 与契约版语义相同，但三档直接写进 `store.tmpRoot`，返回的 URL 可直接交给
+    /// `MediaStore.finalize(prepared:)`（用新的 id 包一层 `PreparedPhoto` 即可）。
+    @MainActor
+    static func crop(originalURL: URL, bbox: [Double], store: MediaStore) throws -> CroppedPhoto {
+        let tier = try croppedTierJPEGs(originalURL: originalURL, bbox: bbox)
+        let prefix = UUID().uuidString.lowercased()
+        let original = try store.writeTempJPEG(tier.original, prefix: prefix + "-original")
+        let preview = try store.writeTempJPEG(tier.preview, prefix: prefix + "-preview")
+        let thumb = try store.writeTempJPEG(tier.thumb, prefix: prefix + "-thumb")
+        return CroppedPhoto(originalURL: original, previewURL: preview, thumbURL: thumb)
+    }
+
+    // MARK: - 单张降采样（识图前用）
+
+    /// 把文件降采样到长边不超过 `edge` 的 JPEG，方向已归正。
+    static func downsampledJPEG(url: URL, edge: Int, quality: CGFloat) throws -> Data {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else {
+            throw AppFailure.invalid
+        }
+        return try thumbnailJPEG(source: source, edge: edge, quality: quality)
+    }
+
+    /// 把手里的字节降采样到长边不超过 `edge` 的 JPEG，方向已归正。
+    static func downsampledJPEG(data: Data, edge: Int = 1024, quality: CGFloat = 0.8) throws -> Data {
+        let sourceOptions: [CFString: Any] = [kCGImageSourceShouldCache: false]
+        guard let source = CGImageSourceCreateWithData(data as CFData, sourceOptions as CFDictionary) else {
+            throw AppFailure.invalid
+        }
+        return try thumbnailJPEG(source: source, edge: edge, quality: quality)
+    }
+
+    // MARK: - 内部：UIImage 归正
+
+    /// 把 `UIImage` 的方向与尺寸先归一：画进不透明上下文，长边不超过 original 档。
+    private static func uprightJPEGData(_ image: UIImage) throws -> Data {
+        let size = image.size
+        guard size.width >= 1, size.height >= 1 else { throw AppFailure.invalid }
+        let longSide = max(size.width, size.height)
+        let limit = CGFloat(tiers[0].edge)
+        let factor = longSide > limit ? limit / longSide : 1
+        let target = CGSize(width: max(1, (size.width * factor).rounded()),
+                            height: max(1, (size.height * factor).rounded()))
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = 1
+        format.opaque = true
+        let rendered: UIImage = autoreleasepool {
+            UIGraphicsImageRenderer(size: target, format: format).image { _ in
+                image.draw(in: CGRect(origin: .zero, size: target))
+            }
+        }
+        guard let cgImage = rendered.cgImage, let data = encodeJPEG(cgImage, quality: 0.95) else {
+            throw AppFailure.invalid
+        }
+        return data
+    }
+
+    // MARK: - 内部：解码与三档
+
+    /// 从字节解出带方向归正的 CGImage，长边按 `decodeLimit` 收口。
+    private static func decodedImage(data: Data, longEdge: Int) throws -> CGImage {
+        let sourceOptions: [CFString: Any] = [kCGImageSourceShouldCache: true]
+        guard let source = CGImageSourceCreateWithData(data as CFData, sourceOptions as CFDictionary) else {
+            throw AppFailure.invalid
+        }
+        return try thumbnail(source: source, edge: longEdge)
+    }
+
+    /// 缩略图接口解一张，方向已按 EXIF 归正。
+    private static func thumbnail(source: CGImageSource, edge: Int) throws -> CGImage {
+        let limit = max(16, edge)
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: limit,
+            kCGImageSourceShouldCacheImmediately: true,
+        ]
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+            throw AppFailure.invalid
+        }
+        return image
+    }
+
+    /// 缩略一张并编码成 JPEG。
+    private static func thumbnailJPEG(source: CGImageSource, edge: Int, quality: CGFloat) throws -> Data {
+        try autoreleasepool { () throws -> Data in
+            let image = try thumbnail(source: source, edge: edge)
+            guard let jpeg = encodeJPEG(image, quality: quality) else { throw AppFailure.invalid }
+            return jpeg
+        }
+    }
+
+    /// 同一份字节产出三档 JPEG 数据（不落盘，隔离性与线程无关）。
+    private static func tierJPEGs(from data: Data) throws -> TierData {
+        try autoreleasepool { () throws -> TierData in
+            let sourceOptions: [CFString: Any] = [kCGImageSourceShouldCache: true]
+            guard let source = CGImageSourceCreateWithData(data as CFData, sourceOptions as CFDictionary) else {
+                throw AppFailure.invalid
+            }
+            var collected: [String: Data] = [:]
+            for tier in tiers {
+                let image = try thumbnail(source: source, edge: tier.edge)
+                guard let jpeg = encodeJPEG(image, quality: tier.quality) else { throw AppFailure.invalid }
+                collected[tier.name] = jpeg
+            }
+            guard let original = collected["original"],
+                  let preview = collected["preview"],
+                  let thumb = collected["thumb"] else {
+                throw AppFailure.invalid
+            }
+            return TierData(original: original, preview: preview, thumb: thumb)
+        }
+    }
+
+    /// 裁切后重新产出三档数据：先裁出整块像素再逐档缩放。
+    private static func croppedTierJPEGs(originalURL: URL, bbox: [Double]) throws -> TierData {
+        let unit = try clampUnitBox(bbox)
+        let data: Data
+        do {
+            data = try Data(contentsOf: originalURL, options: .mappedIfSafe)
+        } catch {
+            throw AppFailure.invalid
+        }
+        return try autoreleasepool { () throws -> TierData in
+            let image = try decodedImage(data: data, longEdge: decodeLimit)
+            let rect = try cropRect(unit: unit, pixelWidth: image.width, pixelHeight: image.height)
+            guard let piece = image.cropping(to: rect),
+                  let pieceData = encodeJPEG(piece, quality: 0.95) else {
+                throw AppFailure.invalid
+            }
+            return try tierJPEGs(from: pieceData)
+        }
+    }
+
+    // MARK: - 内部：裁切框
+
+    /// 与编辑器 `CropBox.clamp` 同一语义：起点压回 0...0.95，边长至少 0.05 且不出画布。
+    private static func clampUnitBox(_ bbox: [Double]) throws -> [Double] {
+        guard bbox.count == 4, bbox.allSatisfy({ $0.isFinite }) else { throw AppFailure.invalid }
+        let x = min(0.95, max(0, bbox[0]))
+        let y = min(0.95, max(0, bbox[1]))
+        let width = min(1 - x, max(0.05, bbox[2]))
+        let height = min(1 - y, max(0.05, bbox[3]))
+        return [x, y, width, height]
+    }
+
+    /// 把归一化裁切框换算成像素矩形：全部取整、夹在边界内，且边长不小于 16 像素。
+    private static func cropRect(unit: [Double], pixelWidth: Int, pixelHeight: Int) throws -> CGRect {
+        guard pixelWidth > 0, pixelHeight > 0 else { throw AppFailure.invalid }
+        let width = Double(pixelWidth)
+        let height = Double(pixelHeight)
+        let left = min(max(0, (unit[0] * width).rounded()), width - 1)
+        let top = min(max(0, (unit[1] * height).rounded()), height - 1)
+        let maxWidth = width - left
+        let maxHeight = height - top
+        let cropWidth = min(max(1, (unit[2] * width).rounded()), maxWidth)
+        let cropHeight = min(max(1, (unit[3] * height).rounded()), maxHeight)
+        guard cropWidth >= minimumCropEdge, cropHeight >= minimumCropEdge else {
+            throw AppFailure.invalid
+        }
+        return CGRect(x: left, y: top, width: cropWidth, height: cropHeight)
+    }
+
+    // MARK: - 内部：编码与落盘
+
+    /// 用 `ImageIO` 编 JPEG，质量可控。
+    private static func encodeJPEG(_ image: CGImage, quality: CGFloat) -> Data? {
+        let buffer = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(
+            buffer as CFMutableData,
+            UTType.jpeg.identifier as CFString,
+            1,
+            nil
+        ) else { return nil }
+        let options: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: quality]
+        CGImageDestinationAddImage(destination, image, options as CFDictionary)
+        guard CGImageDestinationFinalize(destination), buffer.length > 0 else { return nil }
+        return buffer as Data
+    }
+
+    private static func write(_ data: Data, name: String) throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(name + ".jpg")
+        do {
+            try data.write(to: url, options: .atomic)
+        } catch {
+            throw AppFailure.invalid
+        }
+        return url
+    }
+}

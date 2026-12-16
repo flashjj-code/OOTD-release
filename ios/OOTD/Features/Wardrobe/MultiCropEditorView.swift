@@ -1,0 +1,127 @@
+import SwiftUI
+
+enum CropBox {
+    static func clamp(_ input: [Double]) -> [Double] {
+        guard input.count == 4 else { return [0.1,0.1,0.8,0.8] }
+        let x = min(0.95,max(0,input[0]))
+        let y = min(0.95,max(0,input[1]))
+        return [x,y,min(1-x,max(0.05,input[2])),min(1-y,max(0.05,input[3]))]
+    }
+    static func move(_ start: [Double], corner: Int, dx: Double, dy: Double) -> [Double] {
+        var b = clamp(start)
+        let right = b[0]+b[2], bottom = b[1]+b[3]
+        if corner == 4 {
+            b[0] = min(1-b[2],b[0]+dx)
+            b[1] = min(1-b[3],b[1]+dy)
+        } else {
+            if corner % 2 == 0 {
+                b[0] = max(0,min(right-0.05,b[0]+dx))
+                b[2] = right-b[0]
+            } else { b[2] += dx }
+            if corner < 2 {
+                b[1] = max(0,min(bottom-0.05,b[1]+dy))
+                b[3] = bottom-b[1]
+            } else { b[3] += dy }
+        }
+        return clamp(b)
+    }
+}
+
+struct CropOverlayView: View {
+    @Binding var piece: Garment
+    @Binding var dragging: Bool
+    let size: CGSize
+    @State private var start: [Double]?
+    var body: some View {
+        let b = CropBox.clamp(piece.bbox ?? [])
+        let w = size.width * CGFloat(b[2]), h = size.height * CGFloat(b[3])
+        let x = size.width * CGFloat(b[0]), y = size.height * CGFloat(b[1])
+        ZStack(alignment:.topLeading) {
+            Rectangle().fill(.white.opacity(0.08)).overlay(Rectangle().stroke(.white,lineWidth:2))
+                .frame(width:w,height:h).contentShape(Rectangle())
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("裁切框").accessibilityIdentifier("crop-center")
+                .highPriorityGesture(drag(4)).position(x:x+w/2,y:y+h/2)
+            ForEach(0..<4,id:\.self) { corner in
+                Circle().fill(.white).frame(width:12,height:12)
+                    .overlay(Circle().strokeBorder(Color.ink.opacity(0.35),lineWidth:0.5))
+                    .frame(width:44,height:44).contentShape(Rectangle())
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("裁切角 \(corner + 1)").accessibilityIdentifier("crop-corner-\(corner)")
+                    .highPriorityGesture(drag(corner))
+                    .position(x:x+(corner % 2 == 1 ? w : 0),y:y+(corner >= 2 ? h : 0))
+            }
+        }
+    }
+    func drag(_ corner: Int) -> some Gesture {
+        DragGesture(minimumDistance:0,coordinateSpace:.named("cropCanvas"))
+            .onChanged { value in
+                if start == nil { start = CropBox.clamp(piece.bbox ?? []) }
+                dragging = true
+                piece.bbox = CropBox.move(start!,corner:corner,
+                    dx:Double(value.translation.width/max(1,size.width)),
+                    dy:Double(value.translation.height/max(1,size.height)))
+            }
+            .onEnded { _ in dragging = false; start = nil }
+    }
+}
+
+struct MultiCropEditorView: View {
+    @Binding var pieces: [Garment]
+    @Binding var dragging: Bool
+    let image: UIImage
+    let zoom: () -> Void
+    @State private var index = 0
+    var body: some View {
+        VStack {
+            Image(uiImage:image).resizable().scaledToFit()
+                .overlay {
+                    if pieces.indices.contains(index) {
+                        GeometryReader { proxy in
+                            CropOverlayView(piece:$pieces[index],dragging:$dragging,size:proxy.size)
+                        }.coordinateSpace(name:"cropCanvas")
+                    }
+                }
+                .frame(maxHeight: 360)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("crop-canvas")
+                .padding(22)
+            Button("放大图片", action: zoom)
+            HStack {
+                if pieces.indices.contains(index) {
+                    Menu {
+                        ForEach(pieces.indices,id:\.self) { i in
+                            Button { index = i } label: {
+                                if pieces[i].title.isEmpty {
+                                    Image(systemName:i == index ? "checkmark.square" : "square.dashed")
+                                        .accessibilityLabel("空白框 \(i + 1)")
+                                } else { Text(pieces[i].title) }
+                            }
+                        }
+                    } label: {
+                        HStack {
+                            if pieces[index].title.isEmpty { Image(systemName:"crop") }
+                            else { Text(pieces[index].title) }
+                            Image(systemName:"chevron.down")
+                        }.target()
+                    }.accessibilityIdentifier("crop-picker")
+                }
+                Spacer()
+                Button {
+                    var item = Garment.blank
+                    item.bbox = [0.1,0.1 + Double(pieces.count)*0.02,0.7,0.6]
+                    pieces.append(item)
+                    index = pieces.count-1
+                } label: { Text("添加框").target() }.disabled(pieces.count >= 12)
+                if pieces.indices.contains(index) {
+                    DeleteButton(title:"移除框") {
+                        let old = index
+                        index = max(0,index-1)
+                        pieces.remove(at:old)
+                    }.id(index)
+                }
+            }
+            if pieces.indices.contains(index) { Fields(item:$pieces[index]).id(index) }
+        }.interactiveDismissDisabled()
+    }
+}
