@@ -736,7 +736,9 @@ struct AddPhotos: View {
     private enum Source: Equatable {
         case camera
         case library
+        #if DEBUG && targetEnvironment(simulator)
         case fixture(Int)
+        #endif
     }
 
     /// 菜单两项文案（B9：随页面去向变，真机可读）。
@@ -876,8 +878,10 @@ struct AddPhotos: View {
             camera = true
         case .library:
             library = true
+        #if DEBUG && targetEnvironment(simulator)
         case .fixture(let count):
             process([], image: nil, fixtureImages: AcceptanceFixture.photos(count))
+        #endif
         }
     }
 

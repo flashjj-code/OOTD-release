@@ -1773,7 +1773,7 @@ final class AcceptanceTests: XCTestCase {
     }
 
     /// U1/U2：点加号后连线元素 `add-photos-line` 出现、目标文案正确、形态为 line/highlight、
-    /// 并在约 2 秒后（≤ 2.5 秒窗口）消失。此窗口内不截图，避免截图耗吃掉 2 秒计时。
+    /// 并在约 2 秒后（≤ 2.5 秒窗口）消失。连线窗口内补拍一张屏幕截图附件（U1/U2-add-line-visible）作为真实可见证据；仍保留消失耗时断言。
     private func assertAddLine(_ expectedLabel: String) {
         let line = element("add-photos-line")
         let observed = waitUntil(2.0) { line.exists }
@@ -1788,6 +1788,12 @@ final class AcceptanceTests: XCTestCase {
         XCTAssertEqual(label, expectedLabel, "连线目标文案应为 \(expectedLabel)")
         XCTAssertTrue(["line", "highlight"].contains(value), "连线形态应为 line 或 highlight，实际 \(value)")
         print("[ADD-LINE] label=\(label) value=\(value)")
+        // 总监/前端核验要求：U1/U2 需有真实可见证据（透明占位不算）；在连线窗口内补一张屏幕截图附件，随后仍按原时序等它消失（≤2.6s）。
+        let lineShot = XCUIScreen.main.screenshot()
+        let lineAtt = XCTAttachment(screenshot: lineShot)
+        lineAtt.name = expectedLabel == "将存入灵感库" ? "U1-add-line-visible" : "U2-add-line-visible"
+        lineAtt.lifetime = .keepAlways
+        add(lineAtt)
         let vanished = waitUntil(3.0) { !line.exists }
         let elapsed = Date().timeIntervalSince(observedAt)
         XCTAssertTrue(vanished, "add-photos-line 应在 2.5 秒内消失")
