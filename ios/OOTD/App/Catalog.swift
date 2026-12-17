@@ -35,6 +35,7 @@ final class Catalog: ObservableObject {
 
     private var timer: Task<Void, Never>?
     private var storeObserver: NSObjectProtocol?
+    private var addingLineTask: Task<Void, Never>?
     private let images = NSCache<NSString, UIImage>()
 
     /// 多选操作态：进入多选并已选中至少 1 件时为真。
@@ -62,6 +63,14 @@ final class Catalog: ObservableObject {
             self.reload()
             self.notify(isLook ? "已存为灵感" : "已放进衣橱 · \(count) 件")
         }
+        // 显式改去向（灵感页点「拆多件」）时的 toast 说明（B9）。
+        ingest.onToast = { [weak self] text in
+            self?.notify(text)
+        }
+        // 本机「多件平铺」提示未达启用门槛时为 nil：不做提示，只保留手动拆多件出口。
+        if LocalMultiFlatConfig.enabled {
+            ingest.multiFlatDetector = VisionMultiFlatDetector()
+        }
         // AI 写操作（App Intent）在主线程 post；前台 `Catalog` 收到后刷新。
         storeObserver = NotificationCenter.default.addObserver(forName: .ootdStoreChanged,
                                                                object: nil,
@@ -80,6 +89,37 @@ final class Catalog: ObservableObject {
             do { try await Task.sleep(for: .milliseconds(1800)) } catch { return }
             self?.toast = ""
         }
+    }
+
+    // MARK: - 加号去向与连线（B9）
+
+    /// 当前页面对应的入库去向：灵感库页 = 灵感库，衣橱页 = 衣橱。
+    var addDestination: IngestDestination { tab == 1 ? .wardrobe : .look }
+
+    /// 打开入库 sheet：先锁定本次去向，并立刻收掉连线。
+    func beginIngest() {
+        clearAddingDestination()
+        ingest.begin(destination: addDestination)
+        showingIngest = true
+    }
+
+    /// 点加号：置位连线/高亮，约 2 秒后自动清零（Menu 无展开/收起回调）。
+    func flashAddingDestination() {
+        let destination = tab == 1 ? 1 : 0
+        addingDestination = destination
+        addingLineTask?.cancel()
+        addingLineTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            guard let self, self.addingDestination == destination else { return }
+            self.addingDestination = nil
+        }
+    }
+
+    /// 离开底栏/打开入库 sheet 时立即收线。
+    func clearAddingDestination() {
+        addingLineTask?.cancel()
+        addingLineTask = nil
+        if addingDestination != nil { addingDestination = nil }
     }
 
     // MARK: - 启动与刷新
@@ -516,7 +556,14 @@ struct Album: View {
             .allowsHitTesting(book.tab == 0)
             .accessibilityHidden(book.tab != 0)
             NavigationStack(path: $book.closetRoute) {
-                Closet().navigationDestination(for: String.self) { LookDetail(id: $0) }
+                Closet().navigationDestination(for: String.self) { route in
+                    // 最近删除页与现有详情页一致：压栈进入，底栏/加号随 closetRoute 非空隐藏。
+                    if route == TrashView.route {
+                        TrashView()
+                    } else {
+                        LookDetail(id: route)
+                    }
+                }
             }
             .opacity(book.tab == 1 ? 1 : 0)
             .allowsHitTesting(book.tab == 1)
@@ -528,14 +575,29 @@ struct Album: View {
             if book.route.isEmpty && book.closetRoute.isEmpty && !book.isBatchEditing {
                 HStack(alignment: .top, spacing: 0) {
                     tab("灵感库", 0)
+                        .anchorPreference(key: AddPhotosAnchorKey.self, value: .bounds) { [.tab(0): $0] }
                         .acceptanceTemporaryFiles(book.media)
                     AddPhotos()
                     tab("衣橱", 1)
+                        .anchorPreference(key: AddPhotosAnchorKey.self, value: .bounds) { [.tab(1): $0] }
                 }
                 .padding(.top, 10)
                 .padding(.bottom, 4)
                 .background(Color.paper)
                 .overlay(alignment: .top) { Hairline(inset: 26) }
+                .overlayPreferenceValue(AddPhotosAnchorKey.self) { anchors in
+                    GeometryReader { proxy in
+                        if let destination = book.addingDestination {
+                            // 锚点取不到时仍保留可访问元素（只退化不画线），验收只看元素与去向。
+                            AddingLine(start: anchors[.plus].map { CGPoint(x: proxy[$0].midX, y: proxy[$0].maxY) },
+                                       end: anchors[.tab(destination)].map { CGPoint(x: proxy[$0].midX, y: proxy[$0].minY - 2) },
+                                       label: destination == 1 ? "将存入衣橱" : "将存入灵感库")
+                                .id(destination)
+                                .transition(.opacity)
+                        }
+                    }
+                    .animation(.easeOut(duration: 0.22), value: book.addingDestination)
+                }
             }
         }
         .overlay(alignment: .top) {
@@ -560,12 +622,85 @@ struct Album: View {
             if phase == .active { book.cutouts.resumePending() }
         }
         .onChange(of: book.tab) {
+            book.clearAddingDestination()
             if book.tab == 0 { book.refreshLooks() }
             if book.tab == 1 { book.refreshWardrobe() }
         }
+        .onChange(of: book.route) { book.clearAddingDestination() }
+        .onChange(of: book.closetRoute) { book.clearAddingDestination() }
+        .onChange(of: book.isBatchEditing) { book.clearAddingDestination() }
     }
 
     func tab(_ title: String, _ index: Int) -> some View {
+        BottomTab(title: title, index: index, book: book)
+    }
+}
+
+// MARK: - 底栏加号连线（B9）
+
+/// 底栏里参与连线的位置：加号与两个标签。
+enum AddPhotosAnchor: Hashable {
+    case plus
+    case tab(Int)
+}
+
+struct AddPhotosAnchorKey: PreferenceKey {
+    static let defaultValue: [AddPhotosAnchor: Anchor<CGRect>] = [:]
+
+    static func reduce(value: inout [AddPhotosAnchor: Anchor<CGRect>],
+                       nextValue: () -> [AddPhotosAnchor: Anchor<CGRect>]) {
+        value.merge(nextValue()) { _, latest in latest }
+    }
+}
+
+/// 加号 → 目标标签的 0.5pt 墨色连线：0.18s 画入。
+///
+/// 线本身也是可访问元素（`add-photos-line`）；系统开了「减少动态效果」时不画线，
+/// 同一个标识符改用 `accessibilityValue = highlight` 表达「目标标签闪一下」。
+private struct AddingLine: View {
+    let start: CGPoint?
+    let end: CGPoint?
+    let label: String
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var drawn = false
+
+    var body: some View {
+        ZStack {
+            if !reduceMotion, let start, let end {
+                Path { path in
+                    path.move(to: start)
+                    path.addLine(to: end)
+                }
+                .trim(from: 0, to: drawn ? 1 : 0)
+                .stroke(Color.ink, style: StrokeStyle(lineWidth: 0.5, lineCap: .round))
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .allowsHitTesting(false)
+        .accessibilityElement(children: .ignore)
+        .accessibilityIdentifier("add-photos-line")
+        .accessibilityLabel(label)
+        .accessibilityValue(reduceMotion ? "highlight" : "line")
+        .onAppear {
+            drawn = false
+            withAnimation(.easeOut(duration: 0.18)) { drawn = true }
+        }
+    }
+}
+
+/// 底栏标签：指向目标时 28% 墨色 → 全墨；减少动态效果时改为闪一下。
+private struct BottomTab: View {
+    let title: String
+    let index: Int
+    @ObservedObject var book: Catalog
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var blinking = false
+
+    private var pointing: Bool { book.addingDestination == index }
+
+    var body: some View {
         Button {
             if book.tab == index && index == 0 { book.route = [] }
             if book.tab == index && index == 1 { book.closetRoute = [] }
@@ -573,12 +708,29 @@ struct Album: View {
         } label: {
             VStack(spacing: 5) {
                 Text(title).font(Magazine.serif(15)).tracking(0.9)
-                    .foregroundStyle(book.tab == index ? Color.ink : Color.ink.opacity(0.28))
+                    .foregroundStyle(book.tab == index || pointing ? Color.ink : Color.ink.opacity(0.28))
+                    .opacity(blinking ? 0.35 : 1)
                 Circle().fill(book.tab == index ? Color.ink : Color.clear).frame(width: 3, height: 3)
             }
             .frame(maxWidth: .infinity, minHeight: 44)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .onChange(of: pointing) {
+            guard reduceMotion, pointing else { return }
+            flash()
+        }
+    }
+
+    /// 减少动态效果：不画线，目标标签闪两下。
+    private func flash() {
+        Task { @MainActor in
+            for _ in 0..<2 {
+                withAnimation(.easeInOut(duration: 0.12)) { blinking = true }
+                try? await Task.sleep(for: .milliseconds(140))
+                withAnimation(.easeInOut(duration: 0.12)) { blinking = false }
+                try? await Task.sleep(for: .milliseconds(90))
+            }
+        }
     }
 }

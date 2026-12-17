@@ -7,8 +7,8 @@ struct Closet: View {
     @EnvironmentObject var book: Catalog
     @State private var filter: ClothingGroup?
     @State private var editor: EditTarget?
-    @State private var deleting = false
     @State private var failure = ""
+    @State private var cover: FullScreen?
 
     struct EditTarget: Identifiable {
         let id = UUID()
@@ -16,12 +16,36 @@ struct Closet: View {
         var section = ""
     }
 
+    /// 确认清单弹层载荷：多选入口把已选单品与衣橱快照一次算好，避免删除后行数据变化。
+    struct ConfirmState: Identifiable {
+        let id = UUID()
+        let rows: [DeleteConfirmRow]
+        let items: [WardrobeItem]
+        let source: TrashSource
+    }
+
+    /// 两个全屏入口共用一个 `fullScreenCover(item:)`（多选确认清单 / 拍合照删多件），
+    /// 避免同一视图挂多个 fullScreenCover 时的呈现竞争。
+    enum FullScreen: Identifiable {
+        case confirm(ConfirmState)
+        case photo
+
+        var id: String {
+            switch self {
+            case .confirm(let state): return state.id.uuidString
+            case .photo: return "photo-delete"
+            }
+        }
+    }
+
     var body: some View {
         VStack(spacing: 12) {
-            HStack {
+            HStack(spacing: 12) {
                 Text("衣橱").font(Magazine.serif(34)).tracking(1.2).foregroundStyle(Color.ink)
-                Spacer()
+                Spacer(minLength: 4)
                 if book.closetSegment == "全部" {
+                    trashEntry
+                    photoEntry
                     Button { book.closetSelecting.toggle(); book.closetSelection.removeAll() } label: {
                         Text(book.closetSelecting ? "取消" : "多选")
                             .font(Magazine.sans(11)).tracking(1.4).foregroundStyle(Color.ink)
@@ -64,9 +88,85 @@ struct Closet: View {
         // 这样这条 inset 就是唯一的底部安全区占用者，不会被双 Tab 底栏盖住。
         .safeAreaInset(edge: .bottom, spacing: 0) { if book.isBatchEditing { tools } }
         .paperPage()
+        .task {
+            // P1 第 2 轮：回收站查询/清理改为 throws；失败不能静默当空，衣橱页给可见提示（进入最近删除页会再试并展示错误态）。
+            do {
+                _ = try book.purgeExpiredTrashIfNeeded()
+            } catch {
+                failure = "最近删除暂时打不开"
+            }
+        }
         .sheet(item: $editor) { target in
             ItemEditor(item: target.item, section: target.section, ids: Array(book.closetSelection)) { finish() }
         }
+        .fullScreenCover(item: $cover) { destination in
+            switch destination {
+            case .confirm(let state):
+                DeleteConfirmSheet(rows: state.rows,
+                                   source: state.source,
+                                   items: state.items,
+                                   onCancel: { cover = nil },
+                                   onDeleted: { count in
+                                       cover = nil
+                                       finish()
+                                       book.notify("已移出衣橱 · \(count) 件")
+                                   })
+                    .environmentObject(book)
+            case .photo:
+                PhotoDeleteFlow { count in
+                    cover = nil
+                    finish()
+                    book.notify("已移出衣橱 · \(count) 件")
+                }
+                .environmentObject(book)
+            }
+        }
+    }
+
+    // MARK: - 全部页入口
+
+    /// 「全部」页右上角：最近删除（状态 = 回收站件数，与「多选」并列）。
+    private var trashEntry: some View {
+        // P1 第 2 轮：`trashCount()` 改为 throws；读不到件数时仍保留入口（不静默当 0 件展示），
+        // 进入后由 TrashView 展示「最近删除暂时打不开」错误态与重试。
+        let count = try? book.trashCount()
+        let title: String = {
+            guard let count, count > 0 else { return "最近删除" }
+            return "最近删除 \(count)"
+        }()
+        return Button {
+            book.closetSelecting = false
+            book.closetSelection.removeAll()
+            failure = ""
+            book.closetRoute = [TrashView.route]
+        } label: {
+            Text(title)
+                .font(Magazine.sans(11)).tracking(1.2).foregroundStyle(Color.ink)
+                .lineLimit(1).minimumScaleFactor(0.8)
+                .target()
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("closet-trash-entry")
+        .accessibilityLabel("最近删除")
+        .accessibilityValue(count.map(String.init) ?? "")
+    }
+
+    /// 「全部」页右上角：拍合照删多件入口（与「多选」「最近删除」并列；多选操作栏相机图标同一动作）。
+    private var photoEntry: some View {
+        Button {
+            book.closetSelecting = false
+            book.closetSelection.removeAll()
+            failure = ""
+            cover = .photo
+        } label: {
+            Text("拍合照删多件")
+                .font(Magazine.sans(11)).tracking(1.2).foregroundStyle(Color.ink)
+                .lineLimit(1).minimumScaleFactor(0.8)
+                .target()
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("closet-photo-delete")
+        .accessibilityLabel("拍合照删多件")
     }
 
     @ViewBuilder var allItems: some View {
@@ -156,8 +256,18 @@ struct Closet: View {
                         Text(key).font(Magazine.sans(11)).tracking(0.8).foregroundStyle(Color.ink).target()
                     }
                 }
-                // 显式垃圾桶删除入口：红色、44×44 热区，点一下仍走二次确认。
-                Button(role: .destructive) { deleting = true } label: {
+                // 拍合照删多件：多选操作栏里、红色垃圾桶左边的相机图标（规格 B3；与顶部文字入口同一动作）。
+                Button { failure = ""; cover = .photo } label: {
+                    Image(systemName: "camera")
+                        .font(.system(size: 16, weight: .regular))
+                        .foregroundStyle(Color.ink)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("拍合照删多件")
+                .accessibilityIdentifier("closet-photo-delete-toolbar")
+                // 红色垃圾桶：不再用系统 confirmationDialog，改为打开确认清单页（DeleteConfirmSheet）。
+                Button(role: .destructive) { openDeleteConfirm() } label: {
                     Image(systemName: "trash")
                         .font(.system(size: 16, weight: .regular))
                         .foregroundStyle(Color.red)
@@ -169,19 +279,18 @@ struct Closet: View {
             }
             .padding(.bottom, 6)
         }.background(Color.paper)
-        .confirmationDialog("删除所选 \(book.closetSelection.count) 件单品？", isPresented: $deleting, titleVisibility: .visible) {
-            Button("确认删除", role: .destructive) {
-                let ids = Array(book.closetSelection)
-                do {
-                    try book.deleteItems(ids)
-                    finish()
-                    book.notify("已移出衣橱")
-                } catch {
-                    failure = message(error)
-                }
-            }
-            Button("取消", role: .cancel) {}
+    }
+
+    /// 多选入口 → 确认清单：1 行 = 1 个已选衣橱单品（默认全选）。
+    func openDeleteConfirm() {
+        failure = ""
+        let items = book.store.wardrobeItems()
+        let rows = DeleteConfirmBuilder.multiSelect(ids: Array(book.closetSelection), items: items)
+        guard !rows.isEmpty else {
+            failure = "所选单品已不在衣橱"
+            return
         }
+        cover = .confirm(ConfirmState(rows: rows, items: items, source: .app))
     }
 
     func finish() {

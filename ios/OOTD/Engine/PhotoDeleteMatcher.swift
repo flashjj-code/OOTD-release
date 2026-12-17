@@ -1,0 +1,178 @@
+import Foundation
+
+/// 款式名与识别件的相近关系（拍合照删多件匹配用；只影响加分，不决定能否入围）。
+enum PhotoDeleteStyleRelation: String, Equatable, Sendable {
+    case exact
+    case close
+    case none
+
+    var rank: Int {
+        switch self {
+        case .exact: return 2
+        case .close: return 1
+        case .none: return 0
+        }
+    }
+}
+
+/// 一个识别件在衣橱里的候选。
+struct PhotoDeleteCandidate: Equatable, Sendable {
+    let itemId: String
+    let score: Int
+    /// 是否最高分；得分并列时所有并列最高分候选都为 true。
+    let isTop: Bool
+    let styleRelation: PhotoDeleteStyleRelation
+    let fitMatched: Bool
+}
+
+/// 一个识别件的匹配结果。
+struct PhotoDeleteMatch: Equatable, Sendable {
+    /// 识别件在 `recognizeMulti` 结果里的下标。
+    let pieceIndex: Int
+    /// 全部入围候选（层兼容且同色系）：分数降序；同分按衣橱单品 id 升序（确定性排序）。
+    let candidates: [PhotoDeleteCandidate]
+
+    /// 最高分候选（唯一命中 1 个；并列最高分全部列出）。
+    var topCandidates: [PhotoDeleteCandidate] { candidates.filter(\.isTop) }
+    var topScore: Int? { candidates.first?.score }
+    /// 最高分是否并列。
+    var isTied: Bool { topCandidates.count > 1 }
+    var hasCandidates: Bool { !candidates.isEmpty }
+    /// 唯一最高分才默认勾选；并列最高分或无候选为 nil。
+    var defaultItemId: String? { topCandidates.count == 1 ? topCandidates[0].itemId : nil }
+
+    static func empty(pieceIndex: Int) -> PhotoDeleteMatch {
+        PhotoDeleteMatch(pieceIndex: pieceIndex, candidates: [])
+    }
+}
+
+/// 拍合照删多件的匹配规则（纯函数，可单测）。规格 B3：
+/// 1. **层兼容为必须**：与 `SimilarityEngine.layersMatch` 同口径（层有交集；只有配饰层时按配饰部位细分）；
+/// 2. 入围候选 = 层兼容且同色系（`ColorEngine.group` 相同），即「其次同层同色系」；
+/// 3. 入围后依次加分：款式名相同/相近（exact/close）+ 版型相同；
+/// 4. 得分并列（含最高分）即「并列候选」：全部列为候选，唯一最高分才默认勾选；同分按衣橱单品 id 升序稳定排序。
+enum PhotoDeleteMatcher {
+    /// 入围候选（层兼容 + 同色系）基础分。
+    static let colorScore = 40
+    /// 款式名完全相同加分。
+    static let exactStyleScore = 30
+    /// 款式名相近加分（互相包含或共享 2 字片段）。
+    static let closeStyleScore = 20
+    /// 版型相同加分。
+    static let fitScore = 10
+
+    /// 批量匹配 `recognizeMulti` 的结果；输出顺序与识别件顺序一一对应（含无候选的识别件）。
+    static func match(pieces: [RecognizedPiece], items: [WardrobeItem]) -> [PhotoDeleteMatch] {
+        pieces.enumerated().map { index, piece in
+            match(piece: piece, items: items, pieceIndex: index)
+        }
+    }
+
+    /// 单个识别件匹配：只返回层兼容且同色系的候选，按分数降序稳定排序。
+    static func match(piece: RecognizedPiece, items: [WardrobeItem], pieceIndex: Int = 0) -> PhotoDeleteMatch {
+        let layers = EngineLayers.normalize(piece.layers)
+        guard !layers.isEmpty else { return .empty(pieceIndex: pieceIndex) }
+        let pieceSubject = SimilaritySubject(id: "piece-\(pieceIndex)",
+                                             styleType: normalizedStyle(piece.styleType),
+                                             fit: normalizedFit(piece.fit),
+                                             layers: layers,
+                                             color: normalizedColor(name: piece.colorName, hex: piece.colorHex))
+        var scored = [PhotoDeleteCandidate]()
+        for item in items {
+            let subject = SimilaritySubject(item: item)
+            guard SimilarityEngine.layersMatch(pieceSubject, subject) else { continue }
+            guard pieceSubject.colorGroup == subject.colorGroup else { continue }
+            let relation = styleRelation(piece.styleType, item.styleType)
+            let fitMatched = fitMatches(piece.fit, item.fit)
+            var score = colorScore
+            switch relation {
+            case .exact: score += exactStyleScore
+            case .close: score += closeStyleScore
+            case .none: break
+            }
+            if fitMatched { score += fitScore }
+            scored.append(PhotoDeleteCandidate(itemId: item.id,
+                                               score: score,
+                                               isTop: false,
+                                               styleRelation: relation,
+                                               fitMatched: fitMatched))
+        }
+        guard let top = scored.map(\.score).max() else {
+            return .empty(pieceIndex: pieceIndex)
+        }
+        // 稳定排序：分数降序 → 款式关系（exact > close > none）→ 版型相同 → 衣橱单品 id 升序。
+        // 同分不依赖衣橱抓取顺序或 Array.sort 的稳定性，并列候选（如黑大衣 A/B）始终按 id 输出。
+        let ordered = scored.sorted { lhs, rhs in
+            if lhs.score != rhs.score { return lhs.score > rhs.score }
+            if lhs.styleRelation.rank != rhs.styleRelation.rank {
+                return lhs.styleRelation.rank > rhs.styleRelation.rank
+            }
+            if lhs.fitMatched != rhs.fitMatched { return lhs.fitMatched }
+            return lhs.itemId < rhs.itemId
+        }
+        let candidates = ordered.map { value -> PhotoDeleteCandidate in
+            PhotoDeleteCandidate(itemId: value.itemId,
+                                 score: value.score,
+                                 isTop: value.score == top,
+                                 styleRelation: value.styleRelation,
+                                 fitMatched: value.fitMatched)
+        }
+        return PhotoDeleteMatch(pieceIndex: pieceIndex, candidates: candidates)
+    }
+
+    // MARK: - 规则细节（纯函数，供单测）
+
+    /// 款式名关系：完全相同 → exact；互相包含或共享任一 2 字片段 → close；否则 none。
+    static func styleRelation(_ recognized: String, _ item: String) -> PhotoDeleteStyleRelation {
+        let a = normalizedStyle(recognized)
+        let b = normalizedStyle(item)
+        guard !a.isEmpty, !b.isEmpty else { return .none }
+        if a == b { return .exact }
+        if a.contains(b) || b.contains(a) { return .close }
+        if sharesBigram(a, b) { return .close }
+        return .none
+    }
+
+    private static func normalizedStyle(_ value: String) -> String {
+        value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    private static func normalizedFit(_ value: String) -> String {
+        value.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func fitMatches(_ recognized: String, _ item: String) -> Bool {
+        let a = normalizedFit(recognized)
+        let b = normalizedFit(item)
+        guard !a.isEmpty, !b.isEmpty else { return false }
+        return a == b
+    }
+
+    private static func sharesBigram(_ a: String, _ b: String) -> Bool {
+        let left = bigrams(a)
+        guard !left.isEmpty else { return false }
+        return !left.isDisjoint(with: bigrams(b))
+    }
+
+    private static func bigrams(_ text: String) -> Set<String> {
+        let characters = Array(text)
+        guard characters.count >= 2 else { return [] }
+        var result = Set<String>()
+        result.reserveCapacity(characters.count - 1)
+        for index in 0..<(characters.count - 1) {
+            result.insert(String(characters[index...index + 1]))
+        }
+        return result
+    }
+
+    /// 识别件颜色按 `ColorEngine.color(name:hex:)` 归一；非法输入回退最近预设色，保证匹配不崩。
+    private static func normalizedColor(name: String, hex: String) -> ColorValue {
+        if let value = try? ColorEngine.color(name: name, hex: hex) {
+            return value
+        }
+        let valid = hex.range(of: #"^#[a-fA-F0-9]{6}$"#, options: .regularExpression) != nil
+        let safeHex = valid ? hex : "#808080"
+        let near = ColorEngine.nearest(hex: safeHex)
+        return ColorValue(colorName: name, colorHex: safeHex, mappedPresetColor: near.d <= 22 ? near.name : nil)
+    }
+}

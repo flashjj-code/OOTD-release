@@ -29,12 +29,16 @@ struct VisionProviderPreset: Identifiable, Equatable, Sendable {
 }
 
 /// 发给模型的固定提示词：只要 JSON，层与色名限定在本地枚举里。
-private enum VisionPrompt {
+///
+/// 非 private：B9 的提示词口径由 `DestinationTests` 直接断言（改文案必须同步规格）。
+enum VisionPrompt {
     private static let layerList = EngineLayers.all.joined(separator: ",")
     private static let colorList = ColorEngine.orderedPalette.map { $0.name }.joined(separator: ",")
 
-    static let classify = "仅返回 JSON {\"kind\":\"look\"|\"item\"|\"unknown\"}。" +
-        "全身或半身成套穿搭为 look，单件衣物平铺、挂拍或实拍为 item，混合图或不确定为 unknown。"
+    /// B9：多件平铺/合照单独一类，衣橱页据此直接进拆多件；拿不准仍归 `unknown`。
+    static let classify = "仅返回 JSON {\"kind\":\"look\"|\"item\"|\"multi\"|\"unknown\"}。" +
+        "有人物穿着的全身或半身成套穿搭为 look；没有人物的单件衣物平铺、挂拍或实拍为 item；" +
+        "没有人物的多件衣物平铺或合照为 multi；混合图或拿不准为 unknown。"
 
     static let single = "只输出服饰 JSON {\"layers\":[],\"style_type\":\"\",\"fit\":\"\"," +
         "\"color_name\":\"\",\"color_hex\":\"#rrggbb\"}。功能层只能用 " + layerList +

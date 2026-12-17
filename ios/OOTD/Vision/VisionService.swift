@@ -1,9 +1,12 @@
 import Foundation
 
 /// 一张照片的粗分类，`unknown` 与旧后端兜底值一致。
+///
+/// V2.3 B9 增加 `multi`：没有人物的多件衣物平铺或合照。衣橱页单张图靠它决定初始是否直接进拆多件。
 enum ClassifyKind: String, Equatable, Sendable {
     case look
     case item
+    case multi
     case unknown
 }
 

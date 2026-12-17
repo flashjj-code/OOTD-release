@@ -495,23 +495,28 @@ final class TrashTests: XCTestCase {
             XCTAssertEqual(settings.season, "winter")
             XCTAssertEqual(settings.tripSeason, "summer")
             XCTAssertTrue(try store.trashItems().isEmpty)
-
-            // 3. 迁移后回收站可用。
-            try store.deleteItems(ids: ["v1-item"], source: TrashSource.ai.rawValue)
-            XCTAssertEqual(try store.trashItems().map(\.id), ["v1-item"])
-            XCTAssertThrowsError(try store.restoreTrashItem(id: "nonexistent"))
-            _ = try store.restoreTrashItem(id: "v1-item")
-            XCTAssertEqual(store.wardrobeItems().map(\.id), ["v1-item"])
         }
 
-        // 4. 同一库再打开一次（不重复迁移）：单品/槽位/设置/图片路径仍一致。
+        // 3. 同一库再打开一次（不重复迁移）：单品/槽位/设置/图片路径仍一致。
+        //    注意顺序：删除会把手动槽位重置成 auto 且找回不恢复（B3），所以先核对槽位，
+        //    再在这个重开的库上走「迁移后回收站可用」。
         let reopened = try LocalStore.persistent(media: media)
         XCTAssertEqual(reopened.wardrobeItems().map(\.id), ["v1-item"])
         XCTAssertEqual(reopened.item(id: "v1-item")?.cutoutImagePath, "Media/cutouts/v1-item.png")
+        XCTAssertEqual(reopened.allLooks().first?.slots.first?.overrideModeRaw, "manual")
         XCTAssertEqual(reopened.allLooks().first?.slots.first?.overrideItemId, "v1-item")
         XCTAssertEqual(reopened.settings().season, "winter")
         XCTAssertEqual(reopened.settings().tripSeason, "summer")
         XCTAssertTrue(try reopened.trashItems().isEmpty)
+
+        // 4. 迁移后回收站可用：删除进回收站 → 找回；找回只恢复单品本身，手动槽位保持 auto。
+        try reopened.deleteItems(ids: ["v1-item"], source: TrashSource.ai.rawValue)
+        XCTAssertEqual(try reopened.trashItems().map(\.id), ["v1-item"])
+        XCTAssertThrowsError(try reopened.restoreTrashItem(id: "nonexistent"))
+        _ = try reopened.restoreTrashItem(id: "v1-item")
+        XCTAssertEqual(reopened.wardrobeItems().map(\.id), ["v1-item"])
+        XCTAssertEqual(reopened.allLooks().first?.slots.first?.overrideModeRaw, "auto")
+        XCTAssertNil(reopened.allLooks().first?.slots.first?.overrideItemId)
     }
 
     /// 盲审建议 4：迁移后的库用 V2 结构再打开一次（不应重复跑迁移、不报错、数据仍在）。

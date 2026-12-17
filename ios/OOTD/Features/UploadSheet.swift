@@ -24,6 +24,24 @@ private struct Camera: UIViewControllerRepresentable {
     func updateUIViewController(_ controller: UIImagePickerController, context: Context) {}
 }
 
+/// 入库去向：只由当前页面决定（灵感页 → 灵感库，衣橱页 → 衣橱）。
+///
+/// 唯一例外是用户在 sheet 里显式点「拆多件」：那时保存路径改到衣橱并有 toast 说明（B9）。
+enum IngestDestination: String, Equatable, Sendable {
+    case look
+    case wardrobe
+
+    /// 入库 sheet 顶部的小标题。
+    var title: String { self == .look ? "存进灵感库" : "存进衣橱" }
+}
+
+/// 「拆多件」开关的来源形态：关掉开关时回到来源，不能一律掉回单品（灵感页来的要回灵感表单）。
+enum SplitOrigin: String, Equatable, Sendable {
+    case look
+    case quick
+    case single
+}
+
 /// 本地入库流水线：拍照/相册 → 方向归正三档 JPEG → 公网或本机识图 → 表单 → 落本地库 + 抠图队列。
 @MainActor
 final class Ingest: ObservableObject {
@@ -38,29 +56,46 @@ final class Ingest: ObservableObject {
         var season: String
     }
 
+    /// 识图未开启时的提示：**不算识别失败**，直接进手动表单、不弹窗（B9 第 6 点）。
+    static let manualHint = "识图未开启，请在设置里开启识图"
+
     let store: LocalStore
     let media: MediaStore
     let keychain: KeychainStore
     let settingsProvider: @MainActor () -> LocalSettings
     var onSaved: (@MainActor (Int, Bool) -> Void)?
+    /// 显式改去向时的 toast（例如灵感页点「拆多件」→「将存进衣橱」）。
+    var onToast: (@MainActor (String) -> Void)?
+    /// 本机「无人物的多件平铺」检测器：nil = 未启用（不做提示，只保留手动拆多件出口）。
+    var multiFlatDetector: LocalMultiFlatDetector?
 
     @Published var preparing = false
     @Published var saving = false
     @Published var mode = ""
     @Published var drafts = [Draft]()
     @Published var image: UIImage?
-    @Published var choose = false
     @Published var notice = ""
     @Published var failures = 0
-    /// 识别链路的失败态：非空代表识图失败可「重新识别」，连续失败可「放弃识别」。
+    /// 识别失败态：识图服务存在，但请求失败/超时，或 `classify == .unknown`、`recognizeLook == nil`。
+    @Published var recognitionFailed = false
+    /// 头部文案：失败时为 `识别失败`，识图未开启时为提示语（非失败态，不弹窗）。
     @Published var recognitionProblem = ""
     @Published var recognitionAttempts = 0
     @Published private(set) var splitRecognitionFailed = false
+    /// 页面锁定的去向（灵感库 / 衣橱），由 `begin(destination:)` 设置。
+    @Published private(set) var destination: IngestDestination = .wardrobe
+    /// 打开拆多件时记下的来源形态；关掉开关时回到它。
+    @Published private(set) var splitOrigin: SplitOrigin?
+    /// 本机提示条（灵感页入库时判断「像是多件平铺」）。
+    @Published var splitHint = false
 
     private(set) var prepared = [PreparedPhoto]()
 
     /// 测试注入：生产默认走 VisionFactory；单测用 mock 覆盖云端识图结果。
     var serviceOverride: VisionService?
+
+    /// 保存去哪：拆多件（multi）一定进衣橱，其余跟随页面去向。
+    var savesToWardrobe: Bool { destination == .wardrobe || mode == "multi" }
 
     /// 测试取首张待处理图的只读入口。
     func firstPreparedPhoto() -> PreparedPhoto? {
@@ -95,16 +130,28 @@ final class Ingest: ObservableObject {
         }
     }
 
+    /// 新一次入库：清掉上一次的草稿与状态，并锁定本次去向（加号菜单打开 sheet 前调用）。
+    func begin(destination: IngestDestination) {
+        reset()
+        self.destination = destination
+    }
+
+    // MARK: - 入口
+
+    /// 选图/拍照之后：按页面去向走识别，不再用 classify 决定去向。
     func prepare(_ picks: [PhotosPickerItem], camera: UIImage?, fixtureImages: [Data] = []) async {
         guard !preparing, drafts.isEmpty else { return }
         preparing = true
         notice = ""
         failures = 0
+        recognitionFailed = false
         recognitionProblem = ""
         recognitionAttempts = 0
-        if makeService() == nil {
-            recognitionProblem = "识图未开启，请在设置里开启识图"
-        }
+        splitRecognitionFailed = false
+        splitOrigin = nil
+        splitHint = false
+        image = nil
+        if makeService() == nil { recognitionProblem = Self.manualHint }
         var result = [PreparedPhoto]()
         if let camera {
             do {
@@ -137,39 +184,203 @@ final class Ingest: ObservableObject {
             return
         }
         prepared = result
-        let kind = await classify(result)
+        await recognizeDestination()
         preparing = false
-        if kind == .unknown {
-            if recognitionProblem.isEmpty {
-                recognitionAttempts += 1
-                recognitionProblem = "识别失败"
-            }
-            choose = true
-        } else {
-            recognitionProblem = ""
-            await start(looks: kind == .look)
-        }
     }
 
-    /// 自动分类失败后：再试一次识别；两次都失败可放弃识别回到入口，也可以手动选去向。
+    /// 识别失败后重试：按同一去向重跑（衣橱页单张重新 classify，灵感页重新 recognizeLook）。
     func retryRecognition() async {
         guard !preparing, !prepared.isEmpty, drafts.isEmpty else { return }
-        choose = false
         preparing = true
-        let kind = await classify(prepared)
+        recognitionFailed = false
+        recognitionProblem = makeService() == nil ? Self.manualHint : ""
+        notice = ""
+        splitRecognitionFailed = false
+        await recognizeDestination()
         preparing = false
-        if kind == .unknown {
-            recognitionAttempts += 1
-            recognitionProblem = "识别失败"
-            choose = true
+    }
+
+    /// 放弃识别：不再重试，直接进手动表单（灵感表单 / 单品表单），可手动保存。
+    func abandonRecognition() {
+        guard !preparing, !prepared.isEmpty else { return }
+        recognitionFailed = false
+        recognitionProblem = ""
+        recognitionAttempts = 0
+        notice = ""
+        splitRecognitionFailed = false
+        splitOrigin = nil
+        buildManualDrafts()
+    }
+
+    /// 统一入口（旧调用点与单测沿用）：`looks` 为真建灵感表单，否则建单品表单。
+    func start(looks: Bool) async {
+        guard !preparing, drafts.isEmpty, !prepared.isEmpty else { return }
+        preparing = true
+        defer { preparing = false }
+        notice = ""
+        recognitionFailed = false
+        recognitionProblem = ""
+        recognitionAttempts = 0
+        splitRecognitionFailed = false
+        if looks {
+            await startLook(service: makeService())
         } else {
-            recognitionProblem = ""
-            await start(looks: kind == .look)
+            await startItems(service: makeService())
         }
     }
 
-    func abandonRecognition() {
-        reset()
+    // MARK: - 识别分派
+
+    /// 按去向识别：灵感页只 `recognizeLook`；衣橱页单张先 `classify`（multi → 拆多件，item/look → 单品），
+    /// 多张每张一件（现状）。`service == nil`（识图未开启）不分类、不报失败，直接进手动表单。
+    private func recognizeDestination() async {
+        let service = makeService()
+        switch destination {
+        case .look:
+            await startLook(service: service)
+        case .wardrobe:
+            if prepared.count > 1 {
+                await startItems(service: service)
+                return
+            }
+            guard let service else {
+                await startItems(service: nil)
+                return
+            }
+            switch await classify(prepared) {
+            case .multi:
+                await startMulti(service: service)
+            case .unknown:
+                markFailure()
+            case .item, .look:
+                await startItems(service: service)
+            }
+        }
+    }
+
+    /// 识别失败：头部显示 `识别失败`，弹「重新识别 / 放弃识别」；不清空已备好的照片，重试要用。
+    private func markFailure() {
+        recognitionFailed = true
+        recognitionProblem = "识别失败"
+        recognitionAttempts += 1
+        drafts = []
+        image = nil
+    }
+
+    /// 灵感表单：`recognizeLook` 返回 nil 视为识别失败；识图未开启只给空表单，不弹窗。
+    private func startLook(service: VisionService?) async {
+        mode = "look"
+        splitOrigin = nil
+        image = nil
+        guard let service else {
+            recognitionProblem = Self.manualHint
+            buildManualDrafts(looks: true)
+            return
+        }
+        recognitionProblem = ""
+        let settings = settingsProvider()
+        var rows = [Draft]()
+        for (position, photo) in prepared.enumerated() {
+            var draft = Draft(id: photo.id, prepared: photo, position: position, season: settings.season)
+            let data = try? ImagePipeline.downsampledJPEG(url: photo.previewURL, edge: 1024, quality: 0.8)
+            guard let data, let look = await service.recognizeLook(imageData: data) else {
+                markFailure()
+                return
+            }
+            draft.slots = look.slots.map { Self.slot($0) }
+            if let season = look.season, seasons.contains(season) { draft.season = season }
+            rows.append(draft)
+        }
+        drafts = rows
+        await detectSplitHint()
+    }
+
+    /// 单品表单：多张时每张一件；`recognizeSingle` 返回 nil 只留空表单，不算识别失败。
+    private func startItems(service: VisionService?) async {
+        mode = prepared.count == 1 ? "quick" : "single"
+        splitOrigin = nil
+        image = nil
+        guard let service else {
+            recognitionProblem = Self.manualHint
+            buildManualDrafts(looks: false)
+            return
+        }
+        recognitionProblem = ""
+        let settings = settingsProvider()
+        var rows = [Draft]()
+        for (position, photo) in prepared.enumerated() {
+            var draft = Draft(id: photo.id, prepared: photo, position: position, season: settings.season)
+            let data = try? ImagePipeline.downsampledJPEG(url: photo.previewURL, edge: 1024, quality: 0.8)
+            if let data, let garment = await service.recognizeSingle(imageData: data) {
+                draft.item = Self.garment(garment)
+            }
+            rows.append(draft)
+        }
+        drafts = rows
+        loadQuickImage()
+    }
+
+    /// 衣橱页 `classify == .multi`：直接进拆多件预览（保存即进衣橱）。
+    private func startMulti(service: VisionService) async {
+        mode = "multi"
+        splitOrigin = nil
+        recognitionProblem = ""
+        splitRecognitionFailed = false
+        let settings = settingsProvider()
+        drafts = prepared.enumerated().map { position, photo in
+            Draft(id: photo.id, prepared: photo, position: position, season: settings.season)
+        }
+        await recognize("multi", service: service)
+    }
+
+    /// 识图未开启、或用户放弃识别：直接建手动表单（灵感表单 / 单品表单），可保存。
+    /// `looks` 为 nil 时按页面去向决定表单形态（灵感页 → 灵感表单，衣橱页 → 单品表单）。
+    private func buildManualDrafts(looks: Bool? = nil) {
+        let settings = settingsProvider()
+        splitHint = false
+        image = nil
+        if looks ?? (destination == .look) {
+            mode = "look"
+            drafts = prepared.enumerated().map { position, photo in
+                var draft = Draft(id: photo.id, prepared: photo, position: position, season: settings.season)
+                draft.slots = [Self.blankSlot()]
+                return draft
+            }
+        } else if prepared.count == 1 {
+            mode = "quick"
+            drafts = [Draft(id: prepared[0].id, prepared: prepared[0], position: 0, season: settings.season)]
+            loadQuickImage()
+        } else {
+            mode = "single"
+            drafts = prepared.enumerated().map { position, photo in
+                Draft(id: photo.id, prepared: photo, position: position, season: settings.season)
+            }
+        }
+    }
+
+    private func loadQuickImage() {
+        guard mode == "quick",
+              let data = try? ImagePipeline.downsampledJPEG(url: prepared[0].previewURL, edge: 1200, quality: 0.82) else { return }
+        image = UIImage(data: data)
+    }
+
+    /// 灵感页本机提示：检测器（可注入）说「无人物的多件平铺」时亮提示条；不自动改去向。
+    private func detectSplitHint() async {
+        guard destination == .look, mode == "look", prepared.count == 1,
+              let detector = multiFlatDetector,
+              let data = try? ImagePipeline.downsampledJPEG(url: prepared[0].previewURL, edge: 1024, quality: 0.8)
+        else { return }
+        splitHint = await detector.isMultiFlat(imageData: data)
+    }
+
+    func dismissSplitHint() {
+        splitHint = false
+    }
+
+    /// 提示条上的「拆多件」：等同用户手动打开拆多件（去向变衣橱，有 toast 说明）。
+    func acceptSplitHint() async {
+        splitHint = false
+        await toggleSplit()
     }
 
     /// 统一入口：移除灵感槽位后同步“入库”状态，最后一个槽位移除时该行不再入库。
@@ -197,98 +408,40 @@ final class Ingest: ObservableObject {
         return seen ?? .unknown
     }
 
-    func start(looks: Bool) async {
-        guard !preparing, drafts.isEmpty, !prepared.isEmpty else { return }
-        choose = false
-        preparing = true
-        defer { preparing = false }
-        notice = ""
-        recognitionProblem = ""
-        let settings = settingsProvider()
-        let service = makeService()
-        if looks {
-            mode = "look"
-        } else if prepared.count == 1 {
-            mode = "quick"
-        } else {
-            mode = "single"
-        }
-        guard let service else {
-            recognitionProblem = "识图未开启，请在设置里开启识图"
-            var rows = [Draft]()
-            for (position, photo) in prepared.enumerated() {
-                var draft = Draft(id: photo.id, prepared: photo, position: position, season: settings.season)
-                if looks { draft.slots = [Self.blankSlot()] }
-                rows.append(draft)
-            }
-            if mode == "quick",
-               let data = try? ImagePipeline.downsampledJPEG(url: prepared[0].previewURL, edge: 1200, quality: 0.82) {
-                image = UIImage(data: data)
-            }
-            drafts = rows
-            return
-        }
-        var rows = [Draft]()
-        for (position, photo) in prepared.enumerated() {
-            var draft = Draft(id: photo.id, prepared: photo, position: position, season: settings.season)
-            let data = try? ImagePipeline.downsampledJPEG(url: photo.previewURL, edge: 1024, quality: 0.8)
-            switch mode {
-            case "look":
-                if let data, let look = await service.recognizeLook(imageData: data) {
-                    draft.slots = look.slots.map { slot in
-                        Garment(localKey: UUID().uuidString.lowercased(),
-                                id: nil,
-                                layer: slot.layer,
-                                layers: [slot.layer],
-                                style_type: slot.styleType,
-                                fit: slot.fit,
-                                color_name: slot.colorName,
-                                color_hex: slot.colorHex,
-                                bbox: nil,
-                                cutout_image_path: nil,
-                                preview_image_path: nil,
-                                thumb_image_path: nil,
-                                cutout_status: nil,
-                                slot_id: nil)
-                    }
-                    if let season = look.season, seasons.contains(season) { draft.season = season }
-                } else {
-                    draft.slots = [Self.blankSlot()]
-                }
-            case "quick", "single":
-                if let data, let garment = await service.recognizeSingle(imageData: data) {
-                    draft.item = Self.garment(garment)
-                }
-            default:
-                break
-            }
-            rows.append(draft)
-        }
-        if mode == "quick", let data = try? ImagePipeline.downsampledJPEG(url: prepared[0].previewURL, edge: 1200, quality: 0.82) {
-            image = UIImage(data: data)
-        }
-        drafts = rows
-    }
-
+    /// 拆多件开关（灵感页、衣橱页单张都可用）：开 → multi + 多件识别；关 → 回到 `splitOrigin`。
     func toggleSplit() async {
-        guard !preparing, mode == "quick" || mode == "single" || mode == "multi" else { return }
-        let service = makeService()
-        guard let service else {
-            notice = "识图未开启，请在设置里开启识图"
+        guard !preparing else { return }
+        guard ["look", "quick", "single", "multi"].contains(mode) else { return }
+        if mode == "multi" {
+            let origin = splitOrigin ?? (prepared.count == 1 ? .quick : .single)
+            preparing = true
+            defer { preparing = false }
+            splitOrigin = nil
+            splitHint = false
+            notice = ""
+            splitRecognitionFailed = false
+            image = nil
+            if origin == .look {
+                await startLook(service: makeService())
+            } else {
+                await startItems(service: makeService())
+            }
+            onToast?(origin == .look ? "将存为灵感" : "将存进衣橱")
+            return
+        }
+        guard prepared.count == 1, let service = makeService() else {
+            if makeService() == nil { notice = Self.manualHint }
             return
         }
         preparing = true
         defer { preparing = false }
+        splitOrigin = SplitOrigin(rawValue: mode)
+        splitHint = false
         notice = ""
         splitRecognitionFailed = false
-        if mode == "multi" {
-            mode = prepared.count == 1 ? "quick" : "single"
-            image = nil
-            await recognize(mode, service: service)
-        } else if prepared.count == 1 {
-            mode = "multi"
-            await recognize(mode, service: service)
-        }
+        mode = "multi"
+        await recognize("multi", service: service)
+        onToast?("将存进衣橱")
     }
 
     func retrySplitRecognition() async {
@@ -341,7 +494,10 @@ final class Ingest: ObservableObject {
         saving = true
         notice = ""
         recognitionProblem = ""
+        recognitionFailed = false
         splitRecognitionFailed = false
+        splitHint = false
+        splitOrigin = nil
         let isLook = mode == "look"
         defer { saving = false }
         var saved = 0
@@ -459,12 +615,14 @@ final class Ingest: ObservableObject {
         drafts = []
         image = nil
         mode = ""
-        choose = false
         notice = ""
         failures = 0
+        recognitionFailed = false
         recognitionProblem = ""
         recognitionAttempts = 0
         splitRecognitionFailed = false
+        splitOrigin = nil
+        splitHint = false
         prepared = []
     }
 
@@ -489,6 +647,23 @@ final class Ingest: ObservableObject {
                 id: nil,
                 layer: nil,
                 layers: value.layers,
+                style_type: value.styleType,
+                fit: value.fit,
+                color_name: value.colorName,
+                color_hex: value.colorHex,
+                bbox: nil,
+                cutout_image_path: nil,
+                preview_image_path: nil,
+                thumb_image_path: nil,
+                cutout_status: nil,
+                slot_id: nil)
+    }
+
+    private static func slot(_ value: RecognizedSlot) -> Garment {
+        Garment(localKey: UUID().uuidString.lowercased(),
+                id: nil,
+                layer: value.layer,
+                layers: [value.layer],
                 style_type: value.styleType,
                 fit: value.fit,
                 color_name: value.colorName,
@@ -542,13 +717,35 @@ struct AddPhotos: View {
     @State private var captured: UIImage?
     @State private var busy = false
 
+    /// 菜单两项文案（B9：随页面去向变，真机可读）。
+    struct MenuTitles: Equatable {
+        let camera: String
+        let library: String
+    }
+
+    /// 纯函数：菜单文案只由去向决定，`DestinationTests` 直接断言，不依赖界面。
+    static func menuTitles(for destination: IngestDestination) -> MenuTitles {
+        switch destination {
+        case .look:
+            return MenuTitles(camera: "拍照存灵感", library: "从相册选灵感")
+        case .wardrobe:
+            return MenuTitles(camera: "拍单品", library: "从相册选单品")
+        }
+    }
+
+    /// 验收模式的菜单文案（沿用现状：只给「测试图片 N」）。
+    static func acceptanceTitles(count: Int = 3) -> [String] {
+        guard count > 0 else { return [] }
+        return (1...count).map { "测试图片 \($0)" }
+    }
+
     var body: some View {
         Menu {
             #if DEBUG && targetEnvironment(simulator)
             if AcceptanceFixture.scenario != nil {
-                ForEach(1...3, id: \.self) { count in
-                    Button("测试图片 \(count)") {
-                        process([], image: nil, fixtureImages: AcceptanceFixture.photos(count))
+                ForEach(Array(Self.acceptanceTitles().enumerated()), id: \.offset) { row in
+                    Button(row.element) {
+                        process([], image: nil, fixtureImages: AcceptanceFixture.photos(row.offset + 1))
                     }
                 }
             } else {
@@ -558,17 +755,33 @@ struct AddPhotos: View {
             sourceActions
             #endif
         } label: {
-            if busy {
-                ProgressView().target()
-            } else {
-                Image(systemName: "plus").font(.system(size: 15, weight: .light)).foregroundStyle(Color.ink)
-                    .frame(width: 34, height: 34)
-                    .overlay(Circle().strokeBorder(Color.hairlineStrong, lineWidth: 1))
-                    .target()
+            ZStack {
+                if busy {
+                    ProgressView().target()
+                } else {
+                    Image(systemName: "plus").font(.system(size: 15, weight: .light)).foregroundStyle(Color.ink)
+                        .frame(width: 34, height: 34)
+                        .overlay(Circle().strokeBorder(Color.hairlineStrong, lineWidth: 1))
+                        .target()
+                }
+            }
+            // 去向提示的退化形态（手势被吞/减少动态效果）：加号底部的小箭头指向目标标签。
+            .overlay(alignment: .bottom) {
+                if let destination = book.addingDestination {
+                    Image(systemName: destination == 0 ? "chevron.left" : "chevron.right")
+                        .font(.system(size: 8, weight: .light))
+                        .foregroundStyle(Color.ink)
+                        .offset(y: 6)
+                        .accessibilityHidden(true)
+                }
             }
         }
         .accessibilityLabel("添加照片")
         .accessibilityIdentifier("add-photos-menu")
+        // 取加号位置给底栏连线用（B9 第 3 点）。
+        .anchorPreference(key: AddPhotosAnchorKey.self, value: .bounds) { [.plus: $0] }
+        // SwiftUI 的 Menu 没有展开/收起回调：点 label 时同步置位，由 Catalog 的定时任务清零。
+        .simultaneousGesture(TapGesture().onEnded { book.flashAddingDestination() })
         .disabled(busy || book.ingest.preparing)
         .photosPicker(isPresented: $library, selection: $selection, maxSelectionCount: 20,
                       selectionBehavior: .ordered, matching: .images)
@@ -587,7 +800,9 @@ struct AddPhotos: View {
     }
 
     @ViewBuilder private var sourceActions: some View {
-        Button("拍照") {
+        let titles = Self.menuTitles(for: book.addDestination)
+        let identifier = book.addDestination == .look ? "add-photos-menu-inspiration" : "add-photos-menu-wardrobe"
+        Button(titles.camera) {
             Task {
                 guard UIImagePickerController.isSourceTypeAvailable(.camera),
                       await AVCaptureDevice.requestAccess(for: .video) else {
@@ -597,12 +812,14 @@ struct AddPhotos: View {
                 camera = true
             }
         }
-        Button("相册") { library = true }
+        .accessibilityIdentifier(identifier)
+        Button(titles.library) { library = true }
+            .accessibilityIdentifier(identifier)
     }
 
     func process(_ picks: [PhotosPickerItem], image: UIImage?, fixtureImages: [Data] = []) {
         busy = true
-        book.showingIngest = true
+        book.beginIngest()
         Task {
             await book.ingest.prepare(picks, camera: image, fixtureImages: fixtureImages)
             busy = false
@@ -677,7 +894,7 @@ struct UploadSheet: View {
                 .disabled(ingest.preparing)
                 if !ingest.drafts.isEmpty {
                     Button { Task { await ingest.save() } } label: {
-                        Text(ingest.mode == "look" ? "存为灵感" : "放进衣橱")
+                        Text(ingest.savesToWardrobe ? "放进衣橱" : "存为灵感")
                             .font(Magazine.sans(12)).tracking(2.4).foregroundStyle(Color.paper)
                             .frame(maxWidth: .infinity).padding(.vertical, 15).background(Color.ink)
                     }
@@ -706,19 +923,19 @@ struct UploadSheet: View {
                 case .discard:
                     Button("放弃", role: .destructive) { close() }
                 case .retry:
+                    // 失败即给两个出口（B9 第 2 点）：重新识别，或放弃识别进手动表单。
                     Button("重新识别") { Task { await ingest.retryRecognition() } }
-                    if ingest.recognitionAttempts >= 2 {
-                        Button("放弃识别", role: .destructive) {
-                            ingest.abandonRecognition()
-                            book.showingIngest = false
-                        }
-                    }
+                    Button("放弃识别", role: .destructive) { ingest.abandonRecognition() }
                 case .split:
                     Button(ingest.mode == "multi" ? "关闭" : "拆多件", role: .destructive) {
                         Task { await ingest.toggleSplit() }
                     }
                 }
                 Button("取消", role: .cancel) {}
+            }
+            .onChange(of: ingest.recognitionFailed) {
+                guard ingest.recognitionFailed else { return }
+                confirmation = .retry
             }
             .fullScreenCover(item: $zoomPhoto) { payload in
                 PreviewZoomPhoto(payload: payload)
@@ -729,9 +946,28 @@ struct UploadSheet: View {
     }
 
     var header: some View {
-        VStack {
+        VStack(spacing: 6) {
+            Text(ingest.savesToWardrobe ? "存进衣橱" : "存进灵感库")
+                .font(Magazine.serif(12)).tracking(1.4)
+                .foregroundStyle(Color.captionInk)
+                .frame(maxWidth: .infinity)
+                .accessibilityIdentifier("ingest-destination")
             if ingest.preparing { ProgressView().accessibilityIdentifier("recognizing") }
-            if ingest.mode != "look" && !ingest.drafts.isEmpty {
+            if ingest.splitHint {
+                HStack(spacing: 10) {
+                    Text("这像是多件平铺合照，要拆多件存进衣橱吗？").note()
+                    Button("拆多件") { Task { await ingest.acceptSplitHint() } }
+                        .accessibilityIdentifier("ingest-split-action")
+                    Button { ingest.dismissSplitHint() } label: {
+                        Image(systemName: "xmark").font(.system(size: 11, weight: .light))
+                            .frame(width: 28, height: 28)
+                    }
+                    .accessibilityLabel("忽略提示")
+                }
+                .frame(maxWidth: .infinity)
+                .accessibilityIdentifier("ingest-split-hint")
+            }
+            if !ingest.drafts.isEmpty && (ingest.mode != "look" || ingest.prepared.count == 1) {
                 Toggle("拆多件", isOn: Binding(get: { ingest.mode == "multi" }, set: { _ in confirmation = .split }))
                     .target()
                     .disabled(ingest.preparing || ingest.saving || (ingest.mode != "multi" && ingest.prepared.count > 1))
@@ -747,7 +983,7 @@ struct UploadSheet: View {
                     }
                 }
             } else if !ingest.recognitionProblem.isEmpty {
-                if ingest.choose && ingest.recognitionAttempts > 0 {
+                if ingest.recognitionFailed {
                     Button { confirmation = .retry } label: {
                         Text(ingest.recognitionProblem).note().target()
                     }
@@ -757,15 +993,6 @@ struct UploadSheet: View {
                 }
             } else if ingest.failures > 0 && ingest.drafts.isEmpty && !ingest.preparing {
                 Text("重试").note()
-            }
-            if ingest.choose {
-                HStack {
-                    Button("存为灵感") { Task { await ingest.start(looks: true) } }
-                    Button("放进衣橱") { Task { await ingest.start(looks: false) } }
-                    Button("取消") { close() }
-                        .accessibilityIdentifier("ingest-destination-cancel")
-                }
-                .disabled(ingest.preparing)
             }
         }
     }

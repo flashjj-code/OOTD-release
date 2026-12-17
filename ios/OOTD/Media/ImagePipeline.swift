@@ -181,8 +181,11 @@ enum ImagePipeline {
         try autoreleasepool { () throws -> TierData in
             let upright = try decodedImage(data: data, longEdge: decodeLimit)
             // B8：在生成三档之前调用 BorderTrimmer.trim；不缩放、不补边。
-            let trimmed = BorderTrimmer.trim(upright).image
-            return try tierJPEGs(from: trimmed)
+            let trimmed = BorderTrimmer.trim(upright)
+            // 质量经理 B8 建议 S1：没裁的图保持原路径（ImageIO 缩略图，保留源图色彩空间/画质——Display P3 不被压成 sRGB）；
+            // 只有真的裁了边的图才走同一边界重出三档。
+            guard trimmed.didTrim else { return try tierJPEGs(from: data) }
+            return try tierJPEGs(from: trimmed.image)
         }
     }
 
@@ -214,8 +217,16 @@ enum ImagePipeline {
         let factor = CGFloat(longEdge) / CGFloat(longSide)
         let targetWidth = max(1, Int((CGFloat(width) * factor).rounded()))
         let targetHeight = max(1, Int((CGFloat(height) * factor).rounded()))
-        guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
-              let context = CGContext(data: nil,
+        // 质量经理 B8 建议 S1：缩放重绘时沿用源图色彩空间（RGB 类；如 Display P3），缺失/非 RGB 才回退 sRGB。
+        let colorSpace: CGColorSpace
+        if let existing = image.colorSpace, existing.model == .rgb {
+            colorSpace = existing
+        } else if let srgb = CGColorSpace(name: CGColorSpace.sRGB) {
+            colorSpace = srgb
+        } else {
+            throw AppFailure.invalid
+        }
+        guard let context = CGContext(data: nil,
                                       width: targetWidth,
                                       height: targetHeight,
                                       bitsPerComponent: 8,

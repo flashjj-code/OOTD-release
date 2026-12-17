@@ -42,25 +42,25 @@ final class V221Tests: XCTestCase {
                    ])
     }
 
-    /// 识别失败（重复失败到可放弃）：真实 prepare 入口 → 重试仍失败 → choose 恢复 → 放弃清空。
+    /// 识别失败（重复失败到可放弃）：真实 prepare 入口 → 重试仍失败 → 放弃识别进手动表单。
     @MainActor
     func testRecognitionFailureRetryAndAbandon() async throws {
         let book = try makeBook()
         let ingest = book.ingest
         ingest.serviceOverride = MockVision(kind: .unknown, garment: nil)
-        ingest.choose = false
         await ingest.prepare([], camera: fakeCameraImage())
         XCTAssertEqual(ingest.recognitionAttempts, 1)
         XCTAssertEqual(ingest.recognitionProblem, "识别失败")
-        XCTAssertTrue(ingest.choose, "首次失败应保留手动选择去向")
+        XCTAssertTrue(ingest.recognitionFailed, "首次失败应进入识别失败态")
         await ingest.retryRecognition()
         XCTAssertEqual(ingest.recognitionAttempts, 2)
         XCTAssertEqual(ingest.recognitionProblem, "识别失败")
-        XCTAssertTrue(ingest.choose, "重试失败仍恢复手动选择去向")
+        XCTAssertTrue(ingest.recognitionFailed, "重试失败仍在识别失败态")
         ingest.abandonRecognition()
-        XCTAssertTrue(ingest.prepared.isEmpty)
-        XCTAssertTrue(ingest.drafts.isEmpty)
+        XCTAssertFalse(ingest.recognitionFailed)
         XCTAssertEqual(ingest.recognitionProblem, "")
+        XCTAssertEqual(ingest.drafts.count, 1, "放弃识别后进手动表单")
+        XCTAssertEqual(ingest.mode, "quick")
     }
 
     /// 识图未开启：恢复旧能力，look 给 blankSlot，单品留空字段，仍可手动保存。
@@ -71,18 +71,18 @@ final class V221Tests: XCTestCase {
         await ingest.prepare([], camera: fakeCameraImage())
         XCTAssertEqual(ingest.recognitionProblem, "识图未开启，请在设置里开启识图",
                        "prepare 阶段就能发现识图未开，不用等到识别失败")
-        ingest.reset()
+        // 灵感页去向：识图未开启直接给空灵感表单（一个未填的槽位）。
+        ingest.begin(destination: .look)
         await ingest.prepare([], camera: fakeCameraImage())
-        await ingest.start(looks: true)
         XCTAssertEqual(ingest.recognitionProblem, "识图未开启，请在设置里开启识图")
         XCTAssertEqual(ingest.mode, "look")
         XCTAssertEqual(ingest.drafts.count, 1)
         XCTAssertEqual(ingest.drafts[0].slots.count, 1)
         XCTAssertFalse(ingest.drafts[0].slots[0].valid, "blankSlot 应保持未填完整")
 
-        ingest.reset()
+        // 衣橱页去向：识图未开启直接给空单品表单。
+        ingest.begin(destination: .wardrobe)
         await ingest.prepare([], camera: fakeCameraImage())
-        await ingest.start(looks: false)
         XCTAssertEqual(ingest.recognitionProblem, "识图未开启，请在设置里开启识图")
         XCTAssertEqual(ingest.mode, "quick")
         XCTAssertEqual(ingest.drafts.count, 1)
@@ -152,8 +152,8 @@ final class V221Tests: XCTestCase {
     func testRemoveLastLookSlotDisablesRowAndKeepsUnsavedState() async throws {
         let book = try makeBook()
         let ingest = book.ingest
+        ingest.begin(destination: .look)
         await ingest.prepare([], camera: fakeCameraImage())
-        await ingest.start(looks: true)
         var slot = Garment.blank
         slot.localKey = "slot-1"
         slot.layers = nil
@@ -182,7 +182,6 @@ final class V221Tests: XCTestCase {
         book.showingIngest = true
         let ingest = book.ingest
         await ingest.prepare([], camera: fakeCameraImage())
-        ingest.choose = false
         ingest.mode = "quick"
         var item = Garment.blank
         item.layers = ["inner"]
@@ -207,8 +206,9 @@ final class V221Tests: XCTestCase {
         let book = try makeBook()
         book.showingIngest = true
         let ingest = book.ingest
+        ingest.begin(destination: .look)
         await ingest.prepare([], camera: fakeCameraImage())
-        await ingest.start(looks: true)
+        XCTAssertEqual(ingest.mode, "look")
         var slot = Garment.blank
         slot.localKey = "slot-save"
         slot.layers = nil
@@ -222,12 +222,12 @@ final class V221Tests: XCTestCase {
         XCTAssertFalse(book.showingIngest)
         XCTAssertEqual(book.store.allLooks().count, 1)
 
-        ingest.abandonRecognition()
+        ingest.reset()
         XCTAssertTrue(ingest.drafts.isEmpty)
         XCTAssertTrue(ingest.prepared.isEmpty)
-        await ingest.prepare([], camera: fakeCameraImage())
+        ingest.begin(destination: .wardrobe)
         ingest.serviceOverride = mock
-        await ingest.retryRecognition()
+        await ingest.prepare([], camera: fakeCameraImage())
         XCTAssertEqual(ingest.mode, "quick")
         ingest.serviceOverride = splitMock
         await ingest.toggleSplit()
