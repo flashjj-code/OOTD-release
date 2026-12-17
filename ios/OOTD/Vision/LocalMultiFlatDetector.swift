@@ -22,7 +22,7 @@ enum LocalMultiFlatConfig {
 ///
 /// - 人体检测：`VNDetectHumanRectanglesRequest`（全身/半身都算），命中即判「不是多件平铺」。
 /// - 前景实例：`VNGenerateForegroundInstanceMaskRequest`（iOS 17+），逐实例生成掩码求包围盒，
-///   把互不重叠（留 2% 间隙）的包围盒聚成簇，最大簇 ≥ 2 才算多件平铺。
+///   把相交（留 2% 间隙）的包围盒并成簇，**独立簇 ≥ 2** 才算多件平铺（不是数一个簇里的框数）。
 struct VisionMultiFlatDetector: LocalMultiFlatDetector {
     func isMultiFlat(imageData: Data) async -> Bool {
         guard let image = UIImage(data: imageData), let cgImage = image.cgImage else { return false }
@@ -53,7 +53,7 @@ struct VisionMultiFlatDetector: LocalMultiFlatDetector {
             boxes.append(box)
             if boxes.count >= 12 { break }
         }
-        return separatedCluster(boxes) >= 2
+        return MultiFlatGeometry.isMultiFlat(boxes)
     }
 
     /// 单实例掩码（单通道，32 位浮点或 8 位）→ 归一化包围盒；整张掩码都空时给 nil。
@@ -93,28 +93,51 @@ struct VisionMultiFlatDetector: LocalMultiFlatDetector {
                       height: CGFloat(maxY - minY + 1) / CGFloat(height))
     }
 
-    /// 最大「互不重叠」簇的实例数：两两相交（含 2% 间隙）的框算同一簇。
-    private static func separatedCluster(_ boxes: [CGRect]) -> Int {
+}
+
+/// 前景实例框的簇分析（可单测的纯函数）。
+///
+/// 复审 ②：判定看的是**独立簇的个数**，不是「最大簇里装了几个框」——
+/// 两件衣服叠在一起仍然只是一团，不能因为那团里有 2 个框就判成多件平铺。
+/// 相交（含 2% 间隙）的框合并成同一簇；≥ 2 个互不相连的簇才算「多件平铺」。
+enum MultiFlatGeometry {
+    /// 两个框之间允许的贴合间隙（相对图宽/高的比例）。
+    static let gap: CGFloat = 0.02
+
+    /// 合并相交框后剩下的独立簇个数；空输入为 0，单框为 1。
+    static func independentClusterCount(_ boxes: [CGRect]) -> Int {
         guard !boxes.isEmpty else { return 0 }
-        var clusters = [[CGRect]]()
-        for box in boxes {
-            var merged = [box]
-            var remaining = [[CGRect]]()
-            for cluster in clusters {
-                if cluster.contains(where: { overlaps($0, box) }) {
-                    merged.append(contentsOf: cluster)
-                } else {
-                    remaining.append(cluster)
-                }
+        var parent = Array(boxes.indices)
+
+        func find(_ index: Int) -> Int {
+            var current = index
+            while parent[current] != current {
+                parent[current] = parent[parent[current]]
+                current = parent[current]
             }
-            remaining.append(merged)
-            clusters = remaining
+            return current
         }
-        return clusters.map(\.count).max() ?? 0
+
+        func union(_ lhs: Int, _ rhs: Int) {
+            let left = find(lhs), right = find(rhs)
+            if left != right { parent[right] = left }
+        }
+
+        for lhs in boxes.indices {
+            for rhs in boxes.indices where rhs > lhs && touches(boxes[lhs], boxes[rhs]) {
+                union(lhs, rhs)
+            }
+        }
+        return Set(boxes.indices.map(find)).count
     }
 
-    private static func overlaps(_ a: CGRect, _ b: CGRect) -> Bool {
-        let gap: CGFloat = 0.02
-        return a.insetBy(dx: -gap, dy: -gap).intersects(b)
+    /// B9 判定：至少有 2 个相互分离的前景实例。
+    static func isMultiFlat(_ boxes: [CGRect]) -> Bool {
+        independentClusterCount(boxes) >= 2
+    }
+
+    /// 两个框相交或间隙 ≤ `gap` 时算同一簇。
+    static func touches(_ lhs: CGRect, _ rhs: CGRect) -> Bool {
+        lhs.insetBy(dx: -gap, dy: -gap).intersects(rhs)
     }
 }

@@ -21,6 +21,8 @@ struct PhotoDeleteCandidate: Equatable, Sendable {
     let score: Int
     /// 是否最高分；得分并列时所有并列最高分候选都为 true。
     let isTop: Bool
+    /// 是否与识别件同色系（同色系优先加分；异色候选为低置信，永不默认勾选）。
+    let colorMatched: Bool
     let styleRelation: PhotoDeleteStyleRelation
     let fitMatched: Bool
 }
@@ -29,7 +31,7 @@ struct PhotoDeleteCandidate: Equatable, Sendable {
 struct PhotoDeleteMatch: Equatable, Sendable {
     /// 识别件在 `recognizeMulti` 结果里的下标。
     let pieceIndex: Int
-    /// 全部入围候选（层兼容且同色系）：分数降序；同分按衣橱单品 id 升序（确定性排序）。
+    /// 全部入围候选（层兼容；同色系优先高分，异色为低置信候选）：分数降序；同分按衣橱单品 id 升序（确定性排序）。
     let candidates: [PhotoDeleteCandidate]
 
     /// 最高分候选（唯一命中 1 个；并列最高分全部列出）。
@@ -38,8 +40,15 @@ struct PhotoDeleteMatch: Equatable, Sendable {
     /// 最高分是否并列。
     var isTied: Bool { topCandidates.count > 1 }
     var hasCandidates: Bool { !candidates.isEmpty }
-    /// 唯一最高分才默认勾选；并列最高分或无候选为 nil。
-    var defaultItemId: String? { topCandidates.count == 1 ? topCandidates[0].itemId : nil }
+    /// 最高分候选全部是异色（低置信：不得默认勾选/不得被全选选中，只能用户明确点选）。
+    var isLowConfidence: Bool {
+        hasCandidates && topCandidates.allSatisfy { !$0.colorMatched }
+    }
+    /// 唯一最高分且同色才默认勾选；并列最高分、异色低置信或无候选为 nil。
+    var defaultItemId: String? {
+        guard topCandidates.count == 1, let first = topCandidates.first, first.colorMatched else { return nil }
+        return first.itemId
+    }
 
     static func empty(pieceIndex: Int) -> PhotoDeleteMatch {
         PhotoDeleteMatch(pieceIndex: pieceIndex, candidates: [])
@@ -48,12 +57,13 @@ struct PhotoDeleteMatch: Equatable, Sendable {
 
 /// 拍合照删多件的匹配规则（纯函数，可单测）。规格 B3：
 /// 1. **层兼容为必须**：与 `SimilarityEngine.layersMatch` 同口径（层有交集；只有配饰层时按配饰部位细分）；
-/// 2. 入围候选 = 层兼容且同色系（`ColorEngine.group` 相同），即「其次同层同色系」；
-/// 3. 入围后依次加分：款式名相同/相近（exact/close）+ 版型相同；
-/// 4. 得分并列（含最高分）即「并列候选」：全部列为候选，唯一最高分才默认勾选；同分按衣橱单品 id 升序稳定排序。
+/// 2. **同色系优先**：同色系候选加 `colorScore`（最高权重），任何同色候选都排在异色候选之前；
+/// 3. 异色候选只作为低置信候选保留（仍可手动点选），**不得默认勾选、不得被全选选中**；
+/// 4. 同色基础上依次加分：款式名相同/相近（exact/close）+ 版型相同；
+/// 5. 得分并列（含最高分）即「并列候选」：全部列为候选，必须明确点选；同分按衣橱单品 id 升序稳定排序。
 enum PhotoDeleteMatcher {
-    /// 入围候选（层兼容 + 同色系）基础分。
-    static let colorScore = 40
+    /// 同色系加分（最高权重：同色系基础分 > 异色候选的最高分 closeStyleScore + fitScore）。
+    static let colorScore = 60
     /// 款式名完全相同加分。
     static let exactStyleScore = 30
     /// 款式名相近加分（互相包含或共享 2 字片段）。
@@ -68,7 +78,7 @@ enum PhotoDeleteMatcher {
         }
     }
 
-    /// 单个识别件匹配：只返回层兼容且同色系的候选，按分数降序稳定排序。
+    /// 单个识别件匹配：层兼容为必须；同色系加高分、异色低分；按分数降序稳定排序。
     static func match(piece: RecognizedPiece, items: [WardrobeItem], pieceIndex: Int = 0) -> PhotoDeleteMatch {
         let layers = EngineLayers.normalize(piece.layers)
         guard !layers.isEmpty else { return .empty(pieceIndex: pieceIndex) }
@@ -81,10 +91,11 @@ enum PhotoDeleteMatcher {
         for item in items {
             let subject = SimilaritySubject(item: item)
             guard SimilarityEngine.layersMatch(pieceSubject, subject) else { continue }
-            guard pieceSubject.colorGroup == subject.colorGroup else { continue }
+            let colorMatched = pieceSubject.colorGroup == subject.colorGroup
             let relation = styleRelation(piece.styleType, item.styleType)
             let fitMatched = fitMatches(piece.fit, item.fit)
-            var score = colorScore
+            var score = 0
+            if colorMatched { score += colorScore }
             switch relation {
             case .exact: score += exactStyleScore
             case .close: score += closeStyleScore
@@ -94,16 +105,18 @@ enum PhotoDeleteMatcher {
             scored.append(PhotoDeleteCandidate(itemId: item.id,
                                                score: score,
                                                isTop: false,
+                                               colorMatched: colorMatched,
                                                styleRelation: relation,
                                                fitMatched: fitMatched))
         }
         guard let top = scored.map(\.score).max() else {
             return .empty(pieceIndex: pieceIndex)
         }
-        // 稳定排序：分数降序 → 款式关系（exact > close > none）→ 版型相同 → 衣橱单品 id 升序。
+        // 稳定排序：分数降序 → 同色优先 → 款式关系（exact > close > none）→ 版型相同 → 衣橱单品 id 升序。
         // 同分不依赖衣橱抓取顺序或 Array.sort 的稳定性，并列候选（如黑大衣 A/B）始终按 id 输出。
         let ordered = scored.sorted { lhs, rhs in
             if lhs.score != rhs.score { return lhs.score > rhs.score }
+            if lhs.colorMatched != rhs.colorMatched { return lhs.colorMatched }
             if lhs.styleRelation.rank != rhs.styleRelation.rank {
                 return lhs.styleRelation.rank > rhs.styleRelation.rank
             }
@@ -114,6 +127,7 @@ enum PhotoDeleteMatcher {
             PhotoDeleteCandidate(itemId: value.itemId,
                                  score: value.score,
                                  isTop: value.score == top,
+                                 colorMatched: value.colorMatched,
                                  styleRelation: value.styleRelation,
                                  fitMatched: value.fitMatched)
         }

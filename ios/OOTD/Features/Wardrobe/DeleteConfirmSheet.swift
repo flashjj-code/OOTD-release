@@ -16,7 +16,7 @@ struct DeleteConfirmSheet: View {
     /// 打开清单时的衣橱快照：删除后到弹层收起动画期间仍按快照渲染，避免行内容闪成「已不在衣橱」。
     let snapshotItems: [WardrobeItem]
     let onCancel: () -> Void
-    let onDeleted: (Int) -> Void
+    let onDeleted: (DeleteSubmitOutcome) -> Void
 
     @State private var selection: DeleteSelectionModel
     @State private var expanded = Set<String>()
@@ -28,7 +28,7 @@ struct DeleteConfirmSheet: View {
          thumbnails: [String: UIImage] = [:],
          items: [WardrobeItem] = [],
          onCancel: @escaping () -> Void,
-         onDeleted: @escaping (Int) -> Void) {
+         onDeleted: @escaping (DeleteSubmitOutcome) -> Void) {
         self.rows = rows
         self.source = source
         self.thumbnails = thumbnails
@@ -61,7 +61,8 @@ struct DeleteConfirmSheet: View {
 
     // MARK: - 派生数据
 
-    private var items: [WardrobeItem] { snapshotItems.isEmpty ? book.store.wardrobeItems() : snapshotItems }
+    /// 只用打开清单时的衣橱快照（读取失败已在 Closet/PhotoDeleteFlow 的 throws 读取处拦截，不再在这里静默回落空衣橱）。
+    private var items: [WardrobeItem] { snapshotItems }
 
     private var byId: [String: WardrobeItem] {
         Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -234,13 +235,19 @@ struct DeleteConfirmSheet: View {
                     .padding(.leading, 66)
             }
             if row.candidateIds.isEmpty {
-                Text("衣橱里没找到这件")
+                Text(DeleteListNotice.noCandidate)
                     .font(Magazine.sans(11)).tracking(0.5).foregroundStyle(Color.captionInk)
                     .accessibilityIdentifier("delete-confirm-missing-\(row.id)")
             } else {
-                if row.isTied && selectedId == nil {
-                    Text("并列候选，点选一件")
-                        .font(Magazine.sans(10)).tracking(0.5).foregroundStyle(deleteAccent.opacity(0.85))
+                if selectedId == nil {
+                    if row.isLowConfidence {
+                        Text(row.isTied ? "并列异色候选，请确认后点选" : "异色候选，请确认后点选")
+                            .font(Magazine.sans(10)).tracking(0.5).foregroundStyle(deleteAccent.opacity(0.85))
+                            .accessibilityIdentifier("delete-confirm-low-confidence-\(row.id)")
+                    } else if row.isTied {
+                        Text("并列候选，点选一件")
+                            .font(Magazine.sans(10)).tracking(0.5).foregroundStyle(deleteAccent.opacity(0.85))
+                    }
                 }
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
@@ -358,13 +365,14 @@ struct DeleteConfirmSheet: View {
                 Button {
                     selection.toggleAll()
                 } label: {
-                    Text(selection.allSelected ? "取消全选" : "全选")
+                    Text(selection.allActionableSelected ? "取消全选" : "全选")
                         .font(Magazine.sans(11)).tracking(1.0).foregroundStyle(Color.ink)
                         .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("delete-confirm-select-all")
-                .disabled(busy)
+                .disabled(!selection.hasActionableRows || busy)
+                .opacity(selection.hasActionableRows ? 1 : 0.35)
 
                 Button {
                     onCancel()
@@ -402,20 +410,20 @@ struct DeleteConfirmSheet: View {
         }
     }
 
+    /// 提交：按**实际移出件数**计数（`deleteItems` 忽略缺失 id 并返回实际数），
+    /// 移出件数≠勾选数时提示复核（不谎报 N 件）；读失败/冲突等抛出时显示错误、不关闭弹层。
     private func submit() {
         let ids = selection.selectedIds
         guard !ids.isEmpty, !busy else { return }
         busy = true
         failure = ""
         do {
-            try book.deleteItems(ids, source: source.rawValue)
+            let removed = try book.deleteItems(ids, source: source.rawValue)
             busy = false
-            onDeleted(ids.count)
+            onDeleted(DeleteSubmitOutcome(removed: removed, checked: ids.count))
         } catch {
             busy = false
-            // P1 第 2 轮：同 id 已在回收站时 deleteItems 抛 AppFailure.conflict（保留旧快照、不覆盖）；
-            // 重新同步衣橱/回收站状态，并把对应文案显示在清单底部，不关闭弹层。
-            book.reload()
+            // Catalog 已在失败时 reload 同步衣橱/回收站；把 message(error)（如 conflict「该单品已在最近删除里」）显示在底部。
             failure = message(error)
         }
     }
@@ -430,7 +438,7 @@ struct DeleteConfirmSheet: View {
     private func photoRowLabel(_ row: DeleteConfirmRow) -> String {
         guard let piece = row.piece else { return "识别件" }
         var parts = [piece.colorName + piece.styleType, piece.colorName, piece.fit, Self.layersLabel(piece.layers)]
-        if row.candidateIds.isEmpty { parts.append("衣橱里没找到这件") }
+        if row.candidateIds.isEmpty { parts.append(DeleteListNotice.noCandidate) }
         return parts.joined(separator: "，")
     }
 

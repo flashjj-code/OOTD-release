@@ -32,11 +32,8 @@ struct OOTDApp: App {
         WindowGroup {
             Album(book: book, settings: $settings)
                 .sheet(isPresented: $settings) {
-                    #if DEBUG && targetEnvironment(simulator)
-                    if AcceptanceFixture.scenario == nil { SettingsView().environmentObject(book) }
-                    #else
+                    // V2.3：验收模式也挂载设置页（U10 AI 开关；同时让服务商切换在验收模式可达）。
                     SettingsView().environmentObject(book)
-                    #endif
                 }
                 .environmentObject(book)
                 .tint(.ink)

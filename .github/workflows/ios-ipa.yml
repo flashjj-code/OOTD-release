@@ -40,10 +40,33 @@ jobs:
         run: |
           xcodebuild test -project OOTD.xcodeproj -scheme OOTD -only-testing:OOTDTests \
             -destination "platform=iOS Simulator,id=$SIM_DEVICE"
-      - name: 上传 6 屏模拟器真图
+      - name: 校验 8 屏真图断言
+        env:
+          SIM_SHOTS_DIR: ${{ github.workspace }}/ios/build/sim-shots
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, struct
+          expected = [
+              "01-looks", "02-look-detail", "03-wardrobe-all", "04-wardrobe-trip-result",
+              "05-wardrobe-needs", "06-wardrobe-declutter", "07-settings-ai", "08-trash",
+          ]
+          root = pathlib.Path(os.environ["SIM_SHOTS_DIR"])
+          actual = sorted(p.stem for p in root.glob("*.png"))
+          assert actual == expected, f"expected 8 screens {expected}, got {actual}"
+          for name in expected:
+              data = (root / f"{name}.png").read_bytes()
+              assert data[:8] == b"\x89PNG\r\n\x1a\n", f"{name}: not a PNG"
+              width, height = struct.unpack(">II", data[16:24])
+              assert (width, height) == (1170, 2532), f"{name}: {width}x{height} != 1170x2532"
+              # 07 设置页为纯文字/控件（无照片），PNG 体积天然较小：按 20KB 兜底，其余屏 40KB。
+              minimum = 20000 if name == "07-settings-ai" else 40000
+              assert len(data) > minimum, f"{name}: file too small ({len(data)} bytes)"
+          print("8 screens verified: " + ", ".join(expected))
+          PY
+      - name: 上传 8 屏模拟器真图
         uses: actions/upload-artifact@v4
         with:
-          name: ootd-v2-sim-shots
+          name: ootd-v23-sim-shots
           path: ios/build/sim-shots/*.png
           if-no-files-found: error
           retention-days: 14
@@ -63,6 +86,8 @@ jobs:
           plutil -lint "$app/Info.plist"
           test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = com.jimmy.ootd
           test "$(plutil -extract CFBundleExecutable raw "$app/Info.plist")" = OOTD
+          test "$(plutil -extract CFBundleShortVersionString raw "$app/Info.plist")" = "2.3.0"
+          test "$(plutil -extract CFBundleVersion raw "$app/Info.plist")" = "2"
           test "$(plutil -extract NSPhotoLibraryAddUsageDescription raw "$app/Info.plist")" = "用于将搭配平铺图保存到系统相册"
           test -f "$app/NotoSerifSC-Regular.otf"
           test -x "$app/OOTD"
@@ -73,7 +98,7 @@ jobs:
           name: OOTD-v2-unsigned
           path: ios/OOTD-v2-unsigned.ipa
           if-no-files-found: error
-      - name: 运行 V2.2.1 验收 XCUITest
+      - name: 运行 V2.3 验收 XCUITest
         id: acceptance
         if: ${{ !cancelled() && steps.simulator.outcome == 'success' }}
         env:
@@ -94,7 +119,7 @@ jobs:
         if: ${{ !cancelled() && steps.acceptance.outcome != 'skipped' }}
         uses: actions/upload-artifact@v4
         with:
-          name: ootd-v221-acceptance
+          name: ootd-v23-acceptance
           path: |
             ios/build/acceptance-shots/
             ios/build/acceptance-ui.xcresult/

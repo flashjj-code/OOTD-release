@@ -48,12 +48,18 @@ enum ImagePipeline {
     /// 原图与 preview/thumb 共用裁剪后的同一像素边界。
     @MainActor
     static func prepare(data: Data, store: MediaStore) throws -> PreparedPhoto {
+        try prepare(data: data, store: store, write: nil)
+    }
+
+    /// 可注入三档写入器的内部入口（单测模拟第二/第三档写失败）：
+    /// 任一档写入失败时必须删掉已写的前档临时文件（不返回断链路径、不留孤儿 tmp）。
+    @MainActor
+    static func prepare(data: Data,
+                        store: MediaStore,
+                        write: (@MainActor (Data, String) throws -> URL)?) throws -> PreparedPhoto {
         let id = UUID().uuidString.lowercased()
         let tier = try preparedTierJPEGs(from: data)
-        let original = try store.writeTempJPEG(tier.original, prefix: id + "-original")
-        let preview = try store.writeTempJPEG(tier.preview, prefix: id + "-preview")
-        let thumb = try store.writeTempJPEG(tier.thumb, prefix: id + "-thumb")
-        return PreparedPhoto(id: id, originalURL: original, previewURL: preview, thumbURL: thumb)
+        return try writeTempTiers(tier, id: id, store: store, write: write)
     }
 
     /// 文件 URL 准备三档（相册选择器给的就是文件 URL）。
@@ -78,22 +84,58 @@ enum ImagePipeline {
     static func crop(originalURL: URL, bbox: [Double]) throws -> CroppedPhoto {
         let tier = try croppedTierJPEGs(originalURL: originalURL, bbox: bbox)
         let prefix = "OOTDCrop-" + UUID().uuidString.lowercased()
-        let original = try write(tier.original, name: prefix + "-original")
-        let preview = try write(tier.preview, name: prefix + "-preview")
-        let thumb = try write(tier.thumb, name: prefix + "-thumb")
-        return CroppedPhoto(originalURL: original, previewURL: preview, thumbURL: thumb)
+        var written = [URL]()
+        do {
+            let original = try write(tier.original, name: prefix + "-original")
+            written.append(original)
+            let preview = try write(tier.preview, name: prefix + "-preview")
+            written.append(preview)
+            let thumb = try write(tier.thumb, name: prefix + "-thumb")
+            written.append(thumb)
+            return CroppedPhoto(originalURL: original, previewURL: preview, thumbURL: thumb)
+        } catch {
+            for url in written { try? FileManager.default.removeItem(at: url) }
+            throw error
+        }
     }
 
     /// 与契约版语义相同，但三档直接写进 `store.tmpRoot`，返回的 URL 可直接交给
     /// `MediaStore.finalize(prepared:)`（用新的 id 包一层 `PreparedPhoto` 即可）。
+    /// 任一档写失败同样清理已写的前档临时文件（④）。
     @MainActor
     static func crop(originalURL: URL, bbox: [Double], store: MediaStore) throws -> CroppedPhoto {
         let tier = try croppedTierJPEGs(originalURL: originalURL, bbox: bbox)
         let prefix = UUID().uuidString.lowercased()
-        let original = try store.writeTempJPEG(tier.original, prefix: prefix + "-original")
-        let preview = try store.writeTempJPEG(tier.preview, prefix: prefix + "-preview")
-        let thumb = try store.writeTempJPEG(tier.thumb, prefix: prefix + "-thumb")
-        return CroppedPhoto(originalURL: original, previewURL: preview, thumbURL: thumb)
+        let staged = try writeTempTiers(tier, id: prefix, store: store, write: nil)
+        return CroppedPhoto(originalURL: staged.originalURL, previewURL: staged.previewURL, thumbURL: staged.thumbURL)
+    }
+
+    // MARK: - 三档临时文件写入（失败清理前档）
+
+    /// 依次写 original → preview → thumb 三档临时文件；**任一档失败就删掉已写的前档临时文件**再抛出，
+    /// 绝不留下孤儿 tmp 或返回断链路径（④）。
+    /// `write` 可注入（`(Data, 档名)`，档名 = original/preview/thumb）；nil 时写 `store.tmpRoot`。
+    @MainActor
+    private static func writeTempTiers(_ tier: TierData,
+                                       id: String,
+                                       store: MediaStore,
+                                       write: (@MainActor (Data, String) throws -> URL)?) throws -> PreparedPhoto {
+        let writer: @MainActor (Data, String) throws -> URL = write ?? { data, suffix in
+            try store.writeTempJPEG(data, prefix: id + "-" + suffix)
+        }
+        var written = [URL]()
+        do {
+            let original = try writer(tier.original, "original")
+            written.append(original)
+            let preview = try writer(tier.preview, "preview")
+            written.append(preview)
+            let thumb = try writer(tier.thumb, "thumb")
+            written.append(thumb)
+            return PreparedPhoto(id: id, originalURL: original, previewURL: preview, thumbURL: thumb)
+        } catch {
+            for url in written { try? FileManager.default.removeItem(at: url) }
+            throw error
+        }
     }
 
     // MARK: - 单张降采样（识图前用）

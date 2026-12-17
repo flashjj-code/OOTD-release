@@ -27,7 +27,7 @@ final class VisionModeTests: XCTestCase {
         let store = KeychainStore(service: "com.jimmy.ootd.vision.tests")
         var settings = LocalSettings()
         settings.visionMode = "local"
-        settings.localServerAddress = "https://mock.demo.ts.net"
+        settings.localServerAddress = "https://mock.tail2400ba.ts.net"
         XCTAssertNotNil(VisionFactory.make(settings: settings, keychain: store))
         XCTAssertNotNil(LocalServerVisionClient(address: settings.localServerAddress))
         settings.localServerAddress = "http://192.168.1.2:13210"
@@ -189,7 +189,7 @@ final class VisionModeTests: XCTestCase {
         settings.visionProvider = "dashscope"
         settings.visionModel = "qwen-vl-plus"
         settings.visionMode = "local"
-        settings.localServerAddress = "https://mock.demo.ts.net"
+        settings.localServerAddress = "https://mock.tail2400ba.ts.net"
         store.saveSettings(settings)
         let rows = try store.context.fetch(FetchDescriptor<AppSettingEntity>())
         XCTAssertFalse(rows.isEmpty)

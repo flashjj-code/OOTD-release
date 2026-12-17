@@ -4,9 +4,11 @@ import UIKit
 import SwiftData
 @testable import OOTD
 
-/// 在模拟器内离屏渲染 OOTD 2.2 的 6 个页面，输出 390 x 844 @3x（1170 x 2532）真图。
+/// 在模拟器内离屏渲染 OOTD 2.3 的 8 个页面，输出 390 x 844 @3x（1170 x 2532）真图。
 /// 全程用 UIHostingController + UIGraphicsImageRenderer，不需要 Xcode 预览、不需要真机、不联网：
 /// 数据来自 `isStoredInMemoryOnly` 的 `LocalStore`，图片来自本地 `MediaStore` 现场生成的 JPEG。
+/// V2.3 新增 `07-settings-ai`（直接宿主 SettingsView，AI 助手区块随 P2 合入后出现在真图里）与
+/// `08-trash`（种子 2 件回收站数据 + TrashView）；`04-wardrobe-trip-result` 增加倾向行与「调整灵感」。
 final class ScreenshotTests: XCTestCase {
     private static let screen = CGSize(width: 390, height: 844)
     private static let names = [
@@ -16,10 +18,12 @@ final class ScreenshotTests: XCTestCase {
         "04-wardrobe-trip-result",
         "05-wardrobe-needs",
         "06-wardrobe-declutter",
+        "07-settings-ai",
+        "08-trash",
     ]
 
     @MainActor
-    func testSixScreens() async throws {
+    func testEightScreens() async throws {
         let folder = shotFolder()
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let book = try makeBook()
@@ -27,6 +31,19 @@ final class ScreenshotTests: XCTestCase {
         await settle(window, 2.0)
 
         for name in Self.names {
+            // 07/08 的宿主根视图与 Album 不同（直接宿主 SettingsView / TrashView），各自开一屏窗口截图。
+            if name == "07-settings-ai" || name == "08-trash" {
+                try prepareExtra(book, name)
+                let extra = try host(extraRoot(book, name))
+                await settle(extra, 1.8)
+                scrollToTop(in: extra)
+                await settle(extra, 0.8)
+                verify(book, name)
+                try capture(name, folder, extra)
+                extra.isHidden = true
+                extra.rootViewController = nil
+                continue
+            }
             try configure(book, name)
             await settle(window, 1.8)
             // 每屏都从顶部开始：上一屏的滚动残留会把本屏最顶部的内容（例如 04 屏的「可搭灵感」横条）顶出画面。
@@ -146,6 +163,8 @@ final class ScreenshotTests: XCTestCase {
             // 匹配灵感为空时「可搭灵感」横条按空态隐藏，04 屏就只剩平铺画布。
             XCTAssertFalse(book.tripPlan?.looks.isEmpty ?? true, "04 屏 mock 必须带匹配灵感")
             XCTAssertFalse(book.tripPlan?.items.isEmpty ?? true, "04 屏 mock 必须带打包单品")
+            XCTAssertEqual(book.tripPlan?.tendency, .minimal, "04 屏应带倾向行（极简）")
+            XCTAssertFalse(book.tripThemeOptions.isEmpty, "04 屏主题色色系行需要衣橱里实际有衣服的色系")
         case "05-wardrobe-needs":
             book.tab = 1
             book.closetSegment = "添置"
@@ -157,6 +176,33 @@ final class ScreenshotTests: XCTestCase {
             book.refreshWardrobe()
         }
         book.revision += 1
+    }
+
+    /// 07/08 的额外数据准备：`08-trash` 把两件单品软删进回收站（剩 3 天与 20 天各一件）。
+    @MainActor
+    private func prepareExtra(_ book: Catalog, _ name: String) throws {
+        guard name == "08-trash" else { return }
+        let now = Date()
+        try book.store.deleteItems(ids: ["item12"], source: TrashSource.app.rawValue,
+                                   now: now.addingTimeInterval(-27 * 86_400))
+        try book.store.deleteItems(ids: ["item13"], source: TrashSource.app.rawValue,
+                                   now: now.addingTimeInterval(-10 * 86_400))
+        book.reload()
+    }
+
+    /// 07/08 的宿主根视图：07 直接宿主设置页（AI 助手区块依赖 P2 合入的 SettingsView），08 宿主最近删除页。
+    @MainActor
+    @ViewBuilder
+    private func extraRoot(_ book: Catalog, _ name: String) -> some View {
+        if name == "07-settings-ai" {
+            SettingsView()
+                .environmentObject(book)
+        } else {
+            NavigationStack {
+                TrashView()
+                    .environmentObject(book)
+            }
+        }
     }
 
     @MainActor
@@ -217,6 +263,15 @@ final class ScreenshotTests: XCTestCase {
             XCTAssertTrue(book.isBatchEditing, "03 屏多选操作底栏的显示条件在渲染前不成立")
         case "04-wardrobe-trip-result":
             XCTAssertFalse(book.tripPlan?.looks.isEmpty ?? true, "04 屏「可搭灵感」数据在渲染前被清空")
+            XCTAssertEqual(book.tripPlan?.tendency, .minimal, "04 屏倾向行被重置")
+        case "07-settings-ai":
+            // 默认开关值来自 LocalSettings（查看开 / 改动关）；AI 区块本身依赖 P2 合入 SettingsView。
+            XCTAssertTrue(book.settings.aiReadEnabled, "AI 查看开关默认应为开")
+            XCTAssertFalse(book.settings.aiWriteEnabled, "AI 改动开关默认应为关")
+        case "08-trash":
+            let items = (try? book.trashItems()) ?? []
+            XCTAssertEqual(items.count, 2, "08 屏最近删除应有 2 件种子数据")
+            XCTAssertEqual(items.map { $0.daysLeft() }.sorted(), [3, 20], "08 屏应为剩 3 天与 20 天各一件")
         default:
             break
         }
@@ -232,21 +287,28 @@ final class ScreenshotTests: XCTestCase {
         XCTAssertEqual(width, 1170, name + " 宽度")
         XCTAssertEqual(height, 2532, name + " 高度")
         XCTAssertGreaterThan(inkVariance(image), 8, name + " 渲染成空白图")
-        XCTAssertGreaterThan(png.count, 40_000, name + " 文件过小")
+        // 07 设置页是纯文字/控件（无照片），PNG 体积天然小于图片屏：按 20KB 兜底，其余屏保持 40KB。
+        let minimumBytes = name == "07-settings-ai" ? 20_000 : 40_000
+        XCTAssertGreaterThan(png.count, minimumBytes, name + " 文件过小")
         print("sim-shot \(name) \(width)x\(height) \(png.count) bytes")
     }
 
     @MainActor
     private func host(_ book: Catalog) throws -> UIWindow {
+        try host(Album(book: book, settings: .constant(false)))
+    }
+
+    @MainActor
+    private func host<Content: View>(_ root: Content) throws -> UIWindow {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
         window.frame = CGRect(origin: .zero, size: Self.screen)
         window.overrideUserInterfaceStyle = .light
-        let root = Album(book: book, settings: .constant(false))
+        let themed = root
             .tint(Color.ink)
             .foregroundStyle(Color.ink)
             .preferredColorScheme(.light)
-        window.rootViewController = UIHostingController(rootView: root)
+        window.rootViewController = UIHostingController(rootView: themed)
         window.makeKeyAndVisible()
         window.layoutIfNeeded()
         return window

@@ -1,0 +1,110 @@
+import SwiftUI
+
+/// 底栏里参与连线的位置：加号与两个标签。
+enum AddPhotosAnchor: Hashable {
+    case plus
+    case tab(Int)
+}
+
+struct AddPhotosAnchorKey: PreferenceKey {
+    static let defaultValue: [AddPhotosAnchor: Anchor<CGRect>] = [:]
+
+    static func reduce(value: inout [AddPhotosAnchor: Anchor<CGRect>],
+                       nextValue: () -> [AddPhotosAnchor: Anchor<CGRect>]) {
+        value.merge(nextValue()) { _, latest in latest }
+    }
+}
+
+/// 加号 → 目标标签的 0.5pt 墨色连线：0.18s 画入，约 2 秒后由 `Catalog` 清零。
+///
+/// 形态口径（只有真画线报 `line`、缺锚点/减少动态效果报 `highlight`）在
+/// `IngestFlowRules.swift` 的 `AddPhotosLineState` 里，纯逻辑可被本机 harness 直跑。
+struct AddingLine: View {
+    let state: AddPhotosLineState
+    let start: CGPoint?
+    let end: CGPoint?
+
+    @State private var drawn = false
+
+    var body: some View {
+        ZStack {
+            if state.drawsLine, let start, let end {
+                Path { path in
+                    path.move(to: start)
+                    path.addLine(to: end)
+                }
+                .trim(from: 0, to: drawn ? 1 : 0)
+                .stroke(Color.ink, style: StrokeStyle(lineWidth: 0.5, lineCap: .round))
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .allowsHitTesting(false)
+        .accessibilityElement(children: .ignore)
+        .accessibilityIdentifier("add-photos-line")
+        .accessibilityLabel(state.label)
+        .accessibilityValue(state.accessibilityValue)
+        .onAppear {
+            drawn = false
+            withAnimation(.easeOut(duration: 0.18)) { drawn = true }
+        }
+    }
+}
+
+/// 底栏标签：指向目标时 28% 墨色 → 全墨，并在标签上方加一道墨色短线。
+///
+/// 当前页本身就是全墨的，所以「当前页目标」看的不是墨色深浅而是这道短线（复审 ③）；
+/// 减少动态效果时短线改为闪一下。
+struct BottomTab: View {
+    let title: String
+    let index: Int
+    @ObservedObject var book: Catalog
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var blinking = false
+
+    private var pointing: Bool { book.addingDestination == index }
+
+    var body: some View {
+        Button {
+            if book.tab == index && index == 0 { book.route = [] }
+            if book.tab == index && index == 1 { book.closetRoute = [] }
+            book.tab = index
+        } label: {
+            VStack(spacing: 5) {
+                Text(title).font(Magazine.serif(15)).tracking(0.9)
+                    .foregroundStyle(book.tab == index || pointing ? Color.ink : Color.ink.opacity(0.28))
+                    .opacity(blinking ? 0.35 : 1)
+                Circle().fill(book.tab == index ? Color.ink : Color.clear).frame(width: 3, height: 3)
+            }
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .contentShape(Rectangle())
+            .overlay(alignment: .top) {
+                // 当前页目标也要有可见反馈：指向时在标签上方压一道墨色短线。
+                if pointing {
+                    Rectangle().fill(Color.ink)
+                        .frame(width: 14, height: 1)
+                        .padding(.top, 2)
+                        .opacity(blinking ? 0.3 : 1)
+                        .accessibilityHidden(true)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .onChange(of: pointing) {
+            guard reduceMotion, pointing else { return }
+            flash()
+        }
+    }
+
+    /// 减少动态效果：不画线，目标标签闪两下。
+    private func flash() {
+        Task { @MainActor in
+            for _ in 0..<2 {
+                withAnimation(.easeInOut(duration: 0.12)) { blinking = true }
+                try? await Task.sleep(for: .milliseconds(140))
+                withAnimation(.easeInOut(duration: 0.12)) { blinking = false }
+                try? await Task.sleep(for: .milliseconds(90))
+            }
+        }
+    }
+}

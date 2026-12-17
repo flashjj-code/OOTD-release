@@ -2,8 +2,6 @@ import SwiftUI
 
 #if DEBUG && targetEnvironment(simulator)
 import UIKit
-import ImageIO
-import UniformTypeIdentifiers
 
 @MainActor
 enum AcceptanceFixture {
@@ -35,74 +33,30 @@ enum AcceptanceFixture {
         }
     }
 
-    /// 优先读真实验收测试图（`ios/OOTDUITests/Fixtures`，由
-    /// `OOTD_ACCEPTANCE_FIXTURES` 环境变量给出目录）：按 scenario 选前缀（见 6.5 场景表），
-    /// 目录缺失、读不到或数量不足时回退到下面的条纹占位图，保证不崩。
+    /// 读真实验收测试图（`ios/OOTDUITests/Fixtures`，由 `OOTD_ACCEPTANCE_FIXTURES` 给出目录）。
+    ///
+    /// 复审 ⑤：目录/文件异常**必须明确失败**（`preconditionFailure` 带原因），
+    /// 绝不静默回退条纹占位图或换成别的前缀图——否则 UI 验收会默默测错素材。
+    /// 锁图与取图口径在纯逻辑 `FixtureLibrary` 里，本机 harness 直接跑字节核验。
     static func photos(_ count: Int) -> [Data] {
-        if let real = fixturePhotos(prefix: fixturePrefix(for: scenario), count: count) {
-            return real
+        do {
+            return try FixtureLibrary.photos(count,
+                                             scenario: scenario,
+                                             directory: ProcessInfo.processInfo.environment[FixtureLibrary.environmentKey])
+        } catch {
+            preconditionFailure("验收夹具不可用：\(error)")
         }
-        return stripedPhotos(count)
+    }
+
+    /// 6.5 锁定的夹具文件名（复审 ⑤）：`multi` → `group_01`、`multi-delete` → `group_02`、
+    /// `border` → `border_01`。
+    static func pinnedFixtureNames(for scenario: String?) -> [String] {
+        FixtureLibrary.pinnedNames(for: scenario)
     }
 
     /// 验收场景 → fixtures 文件名前缀（规格 6.5）。
     static func fixturePrefix(for scenario: String?) -> String {
-        switch scenario {
-        case "look", "retry", "slow": return "insp_"
-        case "split", "split-retry", "multi", "multi-delete": return "group_"
-        case "border": return "border_"
-        default: return "item_"
-        }
-    }
-
-    /// 从夹具目录按前缀顺序读真实 JPEG 字节；count > 文件数时循环取用。任一步失败返回 nil。
-    private static func fixturePhotos(prefix: String, count: Int) -> [Data]? {
-        guard count > 0,
-              let dir = ProcessInfo.processInfo.environment["OOTD_ACCEPTANCE_FIXTURES"],
-              !dir.isEmpty else { return nil }
-        let url = URL(fileURLWithPath: dir, isDirectory: true)
-        guard let names = try? FileManager.default.contentsOfDirectory(atPath: url.path) else { return nil }
-        let files = names.filter { $0.hasPrefix(prefix) && $0.lowercased().hasSuffix(".jpg") }.sorted()
-        guard !files.isEmpty else { return nil }
-        var result = [Data]()
-        for index in 0..<count {
-            let name = files[index % files.count]
-            guard let data = try? Data(contentsOf: url.appendingPathComponent(name)),
-                  !data.isEmpty else { return nil }
-            result.append(data)
-        }
-        return result
-    }
-
-    /// 兜底占位图：蓝/橙条纹 + EXIF orientation 6（夹具目录不可用或数量不足时使用）。
-    private static func stripedPhotos(_ count: Int) -> [Data] {
-        (0..<count).map { index in
-            let format = UIGraphicsImageRendererFormat()
-            format.scale = 1
-            format.opaque = true
-            let size = CGSize(width: 1800, height: 1200 + 120 * Double(index))
-            let image = UIGraphicsImageRenderer(size: size, format: format).image { ctx in
-                UIColor.white.setFill()
-                ctx.fill(CGRect(origin: .zero, size: size))
-                // After EXIF rotation the two bands become top and bottom subjects.
-                for (offset, color) in [(180.0, UIColor.systemBlue), (990.0, UIColor.systemOrange)] {
-                    color.setFill()
-                    ctx.fill(CGRect(x: offset, y: 120, width: 630, height: size.height - 240))
-                    UIColor.black.setFill()
-                    for stripe in 0..<10 {
-                        ctx.fill(CGRect(x: offset + 15 + Double(stripe) * 60, y: 120,
-                                        width: 20, height: size.height - 240))
-                    }
-                }
-            }
-            let buffer = NSMutableData()
-            guard let cgImage = image.cgImage,
-                  let destination = CGImageDestinationCreateWithData(buffer, UTType.jpeg.identifier as CFString, 1, nil)
-            else { preconditionFailure("Unable to encode UI acceptance photo") }
-            CGImageDestinationAddImage(destination, cgImage, [kCGImagePropertyOrientation: 6] as CFDictionary)
-            precondition(CGImageDestinationFinalize(destination))
-            return buffer as Data
-        }
+        FixtureLibrary.prefix(for: scenario)
     }
 
     // MARK: - 种子数据（规格 6.5）
@@ -251,16 +205,16 @@ enum AcceptanceFixture {
                                    styleType: String,
                                    layers: [String],
                                    colorName: String) throws {
-        let paths = writeSeedMedia(id, media: media, data: data)
+        let paths = try writeSeedMedia(id, media: media, data: data)
         try store.insertItem(ItemDraft(id: id,
                                        styleType: styleType,
                                        fit: "常规",
                                        layers: layers,
                                        colorName: colorName,
                                        colorHex: ColorEngine.palette[colorName] ?? "",
-                                       originalImagePath: paths?.original ?? "Media/originals/\(id).jpg",
-                                       previewImagePath: paths?.preview ?? "Media/previews/\(id).jpg",
-                                       thumbImagePath: paths?.thumb ?? "Media/thumbs/\(id).jpg"))
+                                       originalImagePath: paths.original,
+                                       previewImagePath: paths.preview,
+                                       thumbImagePath: paths.thumb))
     }
 
     private static func insertLook(_ store: LocalStore,
@@ -269,23 +223,18 @@ enum AcceptanceFixture {
                                    id: String,
                                    season: String,
                                    slots: [SlotDraft]) throws {
-        let paths = writeSeedMedia(id, media: media, data: data)
+        let paths = try writeSeedMedia(id, media: media, data: data)
         _ = try store.insertLook(LookDraft(id: id,
                                            season: season,
-                                           coverImagePath: paths?.original ?? "Media/originals/\(id).jpg",
-                                           previewImagePath: paths?.preview ?? "Media/previews/\(id).jpg",
-                                           thumbImagePath: paths?.thumb ?? "Media/thumbs/\(id).jpg",
+                                           coverImagePath: paths.original,
+                                           previewImagePath: paths.preview,
+                                           thumbImagePath: paths.thumb,
                                            slots: slots))
     }
 
-    private static func writeSeedMedia(_ id: String, media: MediaStore, data: Data) -> MediaPaths? {
-        guard let original = try? media.writeTempJPEG(data, prefix: id + "-original"),
-              let preview = try? media.writeTempJPEG(data, prefix: id + "-preview"),
-              let thumb = try? media.writeTempJPEG(data, prefix: id + "-thumb") else { return nil }
-        return try? media.finalize(prepared: PreparedPhoto(id: id,
-                                                           originalURL: original,
-                                                           previewURL: preview,
-                                                           thumbURL: thumb))
+    /// 种子素材三档落盘：任一档失败抛错并清掉已写临时文件，**绝不把断链路径插进库**（复审 ④）。
+    private static func writeSeedMedia(_ id: String, media: MediaStore, data: Data) throws -> MediaPaths {
+        try MediaStaging.stage(id: id, data: data, media: media)
     }
 
     /// 种子图：可解码的小 JPEG，保证验收里卡片能真的出图（不是占位图标）。

@@ -30,6 +30,9 @@ final class Catalog: ObservableObject {
     @Published var showingIngest = false
     @Published var closetSelecting = false
     @Published var closetSelection = Set<String>()
+    /// 最近删除清理/读取失败后的不可用状态：保持到一次成功清理（重试成功）才恢复。
+    /// 用于 Closet 角标保持「最近删除 未知」、TrashView 保留错误态（③，不被 revision 刷新误清）。
+    @Published var trashUnavailable = false
     /// 加号连线/去向提示状态（B9）：nil = 未触发，0 = 灵感库，1 = 衣橱。
     @Published var addingDestination: Int? = nil
 
@@ -93,8 +96,11 @@ final class Catalog: ObservableObject {
 
     // MARK: - 加号去向与连线（B9）
 
+    /// 连线/高亮停留时长；验收与单测可改短，默认约 2 秒（规格 B9 第 3 点，口径见 `IngestFlowRules`）。
+    var addingLineDuration: TimeInterval = IngestFlowRules.lineHold
+
     /// 当前页面对应的入库去向：灵感库页 = 灵感库，衣橱页 = 衣橱。
-    var addDestination: IngestDestination { tab == 1 ? .wardrobe : .look }
+    var addDestination: IngestDestination { IngestFlowRules.destination(forTab: tab) }
 
     /// 打开入库 sheet：先锁定本次去向，并立刻收掉连线。
     func beginIngest() {
@@ -105,11 +111,12 @@ final class Catalog: ObservableObject {
 
     /// 点加号：置位连线/高亮，约 2 秒后自动清零（Menu 无展开/收起回调）。
     func flashAddingDestination() {
-        let destination = tab == 1 ? 1 : 0
+        let destination = IngestFlowRules.lineDestination(forTab: tab)
         addingDestination = destination
         addingLineTask?.cancel()
+        let duration = max(0, addingLineDuration)
         addingLineTask = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            do { try await Task.sleep(nanoseconds: UInt64(duration * 1_000_000_000)) } catch { return }
             guard let self, self.addingDestination == destination else { return }
             self.addingDestination = nil
         }
@@ -126,8 +133,13 @@ final class Catalog: ObservableObject {
 
     func start() async {
         media.cleanTemporary(now: Date())
-        // 到期清理是尽力而为：查询失败不阻塞启动，下次进最近删除/衣橱再清。
-        _ = try? store.purgeExpiredTrash()
+        // 到期清理是尽力而为：失败不阻塞启动，但要记下不可用状态（角标未知/最近删除错误态），下次进入再重试。
+        do {
+            _ = try store.purgeExpiredTrash()
+            trashUnavailable = false
+        } catch {
+            trashUnavailable = true
+        }
         reload()
         cutouts.resumePending()
     }
@@ -351,43 +363,90 @@ final class Catalog: ObservableObject {
         reload()
     }
 
-    func deleteItem(_ id: String) throws {
-        try store.deleteItems(ids: [id])
-        reload()
+    @discardableResult
+    func deleteItem(_ id: String) throws -> Int {
+        try deleteItems([id])
     }
 
-    func deleteItems(_ ids: [String], source: String = TrashSource.app.rawValue) throws {
-        try store.deleteItems(ids: ids, source: source)
-        reload()
+    /// 删除并返回**实际移出件数**（`LocalStore.deleteItems` 忽略缺失 id、按实际提交计数返回）；
+    /// 读取/配对失败时抛出（不把读失败当空结果假成功），失败也 reload 让衣橱/回收站/角标同步。
+    @discardableResult
+    func deleteItems(_ ids: [String], source: String = TrashSource.app.rawValue) throws -> Int {
+        do {
+            let removed = try store.deleteItems(ids: ids, source: source)
+            reload()
+            return removed
+        } catch {
+            if (error as? AppFailure) == AppFailure.storage { trashUnavailable = true }
+            reload()
+            throw error
+        }
     }
 
     // MARK: - 最近删除（回收站）
+
+    /// 确认清单/拍合照匹配读取衣橱快照：读取失败抛出（错误提示），与「无匹配/空清单」区分（②）。
+    func deleteCandidates() throws -> [WardrobeItem] { try store.wardrobeItemsForDeletion() }
 
     /// 回收站列表；查询失败抛出（调用方展示错误/重试，不当作空）。
     func trashItems() throws -> [TrashedItem] { try store.trashItems() }
 
     func trashCount() throws -> Int { try store.trashCount() }
 
-    /// 进衣橱 / 进最近删除时幂等清理到期项；查询/清理失败抛出，不吞成 0。
-    @discardableResult
-    func purgeExpiredTrashIfNeeded() throws -> Int {
-        let purged = try store.purgeExpiredTrash()
-        if purged > 0 { reload() }
-        return purged
+    /// 衣橱页「最近删除」角标：清理/读失败后保持「未知」直到一次成功清理（重试成功）；
+    /// 不可用时不把残留件数当已知显示（③）。
+    func trashBadge() -> TrashBadge {
+        if trashUnavailable { return .unknown }
+        if let count = try? trashCount() { return .count(count) }
+        return .unknown
     }
 
-    /// 找回单品：只恢复单品本身（灵感手动指定不恢复）；找回后若抠图还是 pending 则重新入队。
-    func restoreTrashItem(_ id: String) throws {
-        let restored = try store.restoreTrashItem(id: id)
-        reload()
-        if restored.cutoutStatus == CutoutQueue.Status.pending {
-            cutouts.enqueue(itemId: restored.id)
+    /// 进衣橱 / 进最近删除时幂等清理到期项；查询/清理失败抛出，不吞成 0。
+    /// **成功时即使零清理也 reload**：重试/进入时角标与列表必须同步（不能只在 purged>0 时刷新），
+    /// 同时清除 `trashUnavailable`（只有成功清理/重试才恢复未知/错误态）。
+    /// 失败时保持 `trashUnavailable = true` 并递增 revision 通知观察者；该状态不会被 reload/trashItems 清掉（③）。
+    @discardableResult
+    func purgeExpiredTrashIfNeeded() throws -> Int {
+        do {
+            let purged = try store.purgeExpiredTrash()
+            trashUnavailable = false
+            reload()
+            return purged
+        } catch {
+            trashUnavailable = true
+            revision += 1
+            throw error
         }
     }
 
+    /// 找回单品：只恢复单品本身（灵感手动指定不恢复）；找回后若抠图还是 pending 则重新入队。
+    /// 失败（如跨到期 `notFound`、已存在 `exists`、存储异常）也 reload，保证最近删除列表与衣橱角标刷到最新；
+    /// 存储/读失败时保持 `trashUnavailable`（角标未知/错误态），普通业务错误（不存在/已存在）不置不可用。
+    func restoreTrashItem(_ id: String) throws {
+        do {
+            let restored = try store.restoreTrashItem(id: id)
+            reload()
+            if restored.cutoutStatus == CutoutQueue.Status.pending {
+                cutouts.enqueue(itemId: restored.id)
+            }
+        } catch {
+            if (error as? AppFailure) == AppFailure.storage { trashUnavailable = true }
+            reload()
+            throw error
+        }
+    }
+
+    /// 彻底删除；`.notFound`（已被清理/跨到期）等失败也 reload，刷新最近删除列表与角标；
+    /// 存储/读失败保持 `trashUnavailable`，普通 `.notFound` 不置不可用。
     func purgeTrashItem(_ id: String) throws {
-        try store.purgeTrashItem(id: id)
-        reload()
+        do {
+            try store.purgeTrashItem(id: id)
+            reload()
+        } catch {
+            if (error as? AppFailure) == AppFailure.storage { trashUnavailable = true }
+            reload()
+            throw error
+        }
     }
 
     func batchUpdate(ids: [String], section: String, garment: Garment) throws {
@@ -540,6 +599,7 @@ struct Album: View {
     @StateObject var book: Catalog
     @Binding var settings: Bool
     @Environment(\.scenePhase) private var phase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(book: Catalog, settings: Binding<Bool>) {
         _book = StateObject(wrappedValue: book)
@@ -587,11 +647,17 @@ struct Album: View {
                 .overlay(alignment: .top) { Hairline(inset: 26) }
                 .overlayPreferenceValue(AddPhotosAnchorKey.self) { anchors in
                     GeometryReader { proxy in
+                        // 复审 ③：缺锚点或减少动态效果时只高亮（value = highlight），真的画线才报 line。
+                        let plusRect = anchors[.plus].map { proxy[$0] }
+                        let targetRect = book.addingDestination.flatMap { destination in
+                            anchors[.tab(destination)].map { proxy[$0] }
+                        }
                         if let destination = book.addingDestination {
-                            // 锚点取不到时仍保留可访问元素（只退化不画线），验收只看元素与去向。
-                            AddingLine(start: anchors[.plus].map { CGPoint(x: proxy[$0].midX, y: proxy[$0].maxY) },
-                                       end: anchors[.tab(destination)].map { CGPoint(x: proxy[$0].midX, y: proxy[$0].minY - 2) },
-                                       label: destination == 1 ? "将存入衣橱" : "将存入灵感库")
+                            AddingLine(state: AddPhotosLineState(destination: destination,
+                                                                 hasAnchors: plusRect != nil && targetRect != nil,
+                                                                 reduceMotion: reduceMotion),
+                                       start: plusRect.map { CGPoint(x: $0.midX, y: $0.maxY) },
+                                       end: targetRect.map { CGPoint(x: $0.midX, y: $0.minY - 2) })
                                 .id(destination)
                                 .transition(.opacity)
                         }
@@ -633,104 +699,5 @@ struct Album: View {
 
     func tab(_ title: String, _ index: Int) -> some View {
         BottomTab(title: title, index: index, book: book)
-    }
-}
-
-// MARK: - 底栏加号连线（B9）
-
-/// 底栏里参与连线的位置：加号与两个标签。
-enum AddPhotosAnchor: Hashable {
-    case plus
-    case tab(Int)
-}
-
-struct AddPhotosAnchorKey: PreferenceKey {
-    static let defaultValue: [AddPhotosAnchor: Anchor<CGRect>] = [:]
-
-    static func reduce(value: inout [AddPhotosAnchor: Anchor<CGRect>],
-                       nextValue: () -> [AddPhotosAnchor: Anchor<CGRect>]) {
-        value.merge(nextValue()) { _, latest in latest }
-    }
-}
-
-/// 加号 → 目标标签的 0.5pt 墨色连线：0.18s 画入。
-///
-/// 线本身也是可访问元素（`add-photos-line`）；系统开了「减少动态效果」时不画线，
-/// 同一个标识符改用 `accessibilityValue = highlight` 表达「目标标签闪一下」。
-private struct AddingLine: View {
-    let start: CGPoint?
-    let end: CGPoint?
-    let label: String
-
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var drawn = false
-
-    var body: some View {
-        ZStack {
-            if !reduceMotion, let start, let end {
-                Path { path in
-                    path.move(to: start)
-                    path.addLine(to: end)
-                }
-                .trim(from: 0, to: drawn ? 1 : 0)
-                .stroke(Color.ink, style: StrokeStyle(lineWidth: 0.5, lineCap: .round))
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .allowsHitTesting(false)
-        .accessibilityElement(children: .ignore)
-        .accessibilityIdentifier("add-photos-line")
-        .accessibilityLabel(label)
-        .accessibilityValue(reduceMotion ? "highlight" : "line")
-        .onAppear {
-            drawn = false
-            withAnimation(.easeOut(duration: 0.18)) { drawn = true }
-        }
-    }
-}
-
-/// 底栏标签：指向目标时 28% 墨色 → 全墨；减少动态效果时改为闪一下。
-private struct BottomTab: View {
-    let title: String
-    let index: Int
-    @ObservedObject var book: Catalog
-
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var blinking = false
-
-    private var pointing: Bool { book.addingDestination == index }
-
-    var body: some View {
-        Button {
-            if book.tab == index && index == 0 { book.route = [] }
-            if book.tab == index && index == 1 { book.closetRoute = [] }
-            book.tab = index
-        } label: {
-            VStack(spacing: 5) {
-                Text(title).font(Magazine.serif(15)).tracking(0.9)
-                    .foregroundStyle(book.tab == index || pointing ? Color.ink : Color.ink.opacity(0.28))
-                    .opacity(blinking ? 0.35 : 1)
-                Circle().fill(book.tab == index ? Color.ink : Color.clear).frame(width: 3, height: 3)
-            }
-            .frame(maxWidth: .infinity, minHeight: 44)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onChange(of: pointing) {
-            guard reduceMotion, pointing else { return }
-            flash()
-        }
-    }
-
-    /// 减少动态效果：不画线，目标标签闪两下。
-    private func flash() {
-        Task { @MainActor in
-            for _ in 0..<2 {
-                withAnimation(.easeInOut(duration: 0.12)) { blinking = true }
-                try? await Task.sleep(for: .milliseconds(140))
-                withAnimation(.easeInOut(duration: 0.12)) { blinking = false }
-                try? await Task.sleep(for: .milliseconds(90))
-            }
-        }
     }
 }

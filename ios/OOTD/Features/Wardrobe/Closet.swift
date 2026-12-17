@@ -106,18 +106,23 @@ struct Closet: View {
                                    source: state.source,
                                    items: state.items,
                                    onCancel: { cover = nil },
-                                   onDeleted: { count in
+                                   onDeleted: { outcome in
                                        cover = nil
                                        finish()
-                                       book.notify("已移出衣橱 · \(count) 件")
+                                       book.notify(outcome.toastText)
                                    })
                     .environmentObject(book)
             case .photo:
-                PhotoDeleteFlow { count in
+                PhotoDeleteFlow(onDeleted: { outcome in
                     cover = nil
                     finish()
-                    book.notify("已移出衣橱 · \(count) 件")
-                }
+                    book.notify(outcome.toastText)
+                }, onFallbackToMultiSelect: {
+                    // 识别失败「返回多选」：关闭拍合照流程，保留/进入衣橱多选态（不清已选集合）。
+                    cover = nil
+                    failure = ""
+                    book.closetSelecting = true
+                })
                 .environmentObject(book)
             }
         }
@@ -126,21 +131,16 @@ struct Closet: View {
     // MARK: - 全部页入口
 
     /// 「全部」页右上角：最近删除（状态 = 回收站件数，与「多选」并列）。
+    /// ③ 清理/读失败后由 Catalog 保持 `trashUnavailable`，角标保持「最近删除 未知」直到一次成功清理（重试成功），
+    /// 不会把失败/残留件数当已知 0/已知件数显示；进入后 TrashView 展示错误态与重试。
     private var trashEntry: some View {
-        // P1 第 2 轮：`trashCount()` 改为 throws；读不到件数时仍保留入口（不静默当 0 件展示），
-        // 进入后由 TrashView 展示「最近删除暂时打不开」错误态与重试。
-        let count = try? book.trashCount()
-        let title: String = {
-            guard let count, count > 0 else { return "最近删除" }
-            return "最近删除 \(count)"
-        }()
+        let badge = book.trashBadge()
         return Button {
-            book.closetSelecting = false
-            book.closetSelection.removeAll()
+            // 保留多选态与已选集合：进入最近删除再返回后仍恢复多选（不丢选择）。
             failure = ""
             book.closetRoute = [TrashView.route]
         } label: {
-            Text(title)
+            Text(badge.title)
                 .font(Magazine.sans(11)).tracking(1.2).foregroundStyle(Color.ink)
                 .lineLimit(1).minimumScaleFactor(0.8)
                 .target()
@@ -148,14 +148,13 @@ struct Closet: View {
         .buttonStyle(.plain)
         .accessibilityIdentifier("closet-trash-entry")
         .accessibilityLabel("最近删除")
-        .accessibilityValue(count.map(String.init) ?? "")
+        .accessibilityValue(badge.accessibilityValue)
     }
 
     /// 「全部」页右上角：拍合照删多件入口（与「多选」「最近删除」并列；多选操作栏相机图标同一动作）。
+    /// 进拍合照不清多选态/已选集合：取消/失败返回后仍保持多选；删除成功才由 `finish()` 退出多选。
     private var photoEntry: some View {
         Button {
-            book.closetSelecting = false
-            book.closetSelection.removeAll()
             failure = ""
             cover = .photo
         } label: {
@@ -282,12 +281,19 @@ struct Closet: View {
     }
 
     /// 多选入口 → 确认清单：1 行 = 1 个已选衣橱单品（默认全选）。
+    /// ② 读取失败（错误提示）与无匹配（所选都已不在衣橱 → 空清单提示）分开，不混。
     func openDeleteConfirm() {
         failure = ""
-        let items = book.store.wardrobeItems()
+        let items: [WardrobeItem]
+        do {
+            items = try book.deleteCandidates()
+        } catch {
+            failure = DeleteListNotice.readFailure
+            return
+        }
         let rows = DeleteConfirmBuilder.multiSelect(ids: Array(book.closetSelection), items: items)
         guard !rows.isEmpty else {
-            failure = "所选单品已不在衣橱"
+            failure = DeleteListNotice.noSelectionMatch
             return
         }
         cover = .confirm(ConfirmState(rows: rows, items: items, source: .app))
@@ -336,13 +342,19 @@ struct ItemEditor: View {
                 }
             }
             Fields(item: $item, section: section)
-            if let id = item.id {
-                DeleteButton(title: "移出衣橱", confirmation: "确认移出") {
-                    try book.deleteItem(id)
+            DeleteButton(title: "移出衣橱", confirmation: "确认移出") {
+                let removed = try book.deleteItem(id)
+                // ② 实际移出 0 件（已被别处移走/已不在衣橱）不得报「已移出」成功：给准确提示并关闭过期编辑页。
+                if let notice = DeleteListNotice.singleDeleteFailure(removed: removed) {
+                    book.reload()
                     finish()
                     dismiss()
-                    book.notify("已移出衣橱")
+                    book.notify(notice)
+                    return
                 }
+                finish()
+                dismiss()
+                book.notify("已移出衣橱")
             }
         }.task { if let id = item.id { load(id) } }
     }

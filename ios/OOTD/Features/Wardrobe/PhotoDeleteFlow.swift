@@ -20,11 +20,13 @@ struct PhotoDeleteFlow: View {
 
     @EnvironmentObject var book: Catalog
     @Environment(\.dismiss) private var dismiss
-    let onDeleted: (Int) -> Void
+    let onDeleted: (DeleteSubmitOutcome) -> Void
+    /// 识别失败/不可用时「返回多选」：关闭拍合照流程并由衣橱进入普通多选（不阻断，保留原有多选选择）。
+    let onFallbackToMultiSelect: () -> Void
 
     @State private var phase: Phase
-    @State private var prepared: PreparedPhoto?
-    @State private var rawData: Data?
+    /// 临时文件账本：重试复用 prepared，取消/成功/失败退出清理旧图（④）。
+    @State private var scratch = PhotoDeleteScratch()
     @State private var rows = [DeleteConfirmRow]()
     @State private var snapshotItems = [WardrobeItem]()
     @State private var thumbnails = [String: UIImage]()
@@ -34,8 +36,10 @@ struct PhotoDeleteFlow: View {
     @State private var captured: UIImage?
     @State private var didAutoStart = false
 
-    init(onDeleted: @escaping (Int) -> Void) {
+    init(onDeleted: @escaping (DeleteSubmitOutcome) -> Void,
+         onFallbackToMultiSelect: @escaping () -> Void = {}) {
         self.onDeleted = onDeleted
+        self.onFallbackToMultiSelect = onFallbackToMultiSelect
         _phase = State(initialValue: Self.autoStarts ? .recognizing : .source)
     }
 
@@ -62,7 +66,7 @@ struct PhotoDeleteFlow: View {
                                    thumbnails: thumbnails,
                                    items: snapshotItems,
                                    onCancel: { dismiss() },
-                                   onDeleted: { count in finish(count) })
+                                   onDeleted: { outcome in finish(outcome) })
             }
         }
         .photosPicker(isPresented: $library, selection: $selection, maxSelectionCount: 1, matching: .images)
@@ -148,7 +152,7 @@ struct PhotoDeleteFlow: View {
                 Text(reason.isEmpty ? "识别失败" : reason)
                     .font(Magazine.serif(15)).tracking(0.6).foregroundStyle(Color.ink)
                     .accessibilityIdentifier("photo-delete-failure")
-                Text("可以重新识别，或取消后用「多选」手动移出")
+                Text("可以重新识别，或返回多选手动移出")
                     .font(Magazine.sans(11)).tracking(0.6).foregroundStyle(Color.captionInk)
                 Button {
                     Task { await retry() }
@@ -161,6 +165,17 @@ struct PhotoDeleteFlow: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("photo-delete-retry")
+                Button {
+                    onFallbackToMultiSelect()
+                } label: {
+                    Text("返回多选")
+                        .font(Magazine.sans(11)).tracking(1.0).foregroundStyle(Color.ink)
+                        .frame(minWidth: 160, minHeight: 44)
+                        .overlay(Rectangle().strokeBorder(Color.hairlineStrong, lineWidth: 0.8))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("photo-delete-fallback")
                 Button("取消") { dismiss() }
                     .font(Magazine.sans(11)).tracking(1.2).foregroundStyle(Color.ink)
                     .frame(minWidth: 44, minHeight: 44)
@@ -237,9 +252,12 @@ struct PhotoDeleteFlow: View {
     }
 
     private func openCamera() async {
-        guard UIImagePickerController.isSourceTypeAvailable(.camera),
-              await AVCaptureDevice.requestAccess(for: .video) else {
-            phase = .failed("未开启相机权限")
+        // 区分「此设备没有相机」与「用户拒绝/取消相机权限」，两者给出不同提示。
+        let decision = await PhotoDeleteCameraGate.evaluate(
+            isCameraAvailable: UIImagePickerController.isSourceTypeAvailable(.camera),
+            requestAccess: { await AVCaptureDevice.requestAccess(for: .video) })
+        if let failure = PhotoDeleteCameraGate.failureMessage(for: decision) {
+            phase = .failed(failure)
             return
         }
         camera = true
@@ -247,10 +265,8 @@ struct PhotoDeleteFlow: View {
 
     private func start(with data: Data) async {
         phase = .recognizing
-        rawData = data
         do {
-            let photo = try ImagePipeline.prepare(data: data, store: book.media)
-            prepared = photo
+            let photo = try scratch.prepare(data: data, media: book.media)
             await recognize(using: photo)
         } catch {
             phase = .failed("识别失败")
@@ -259,23 +275,24 @@ struct PhotoDeleteFlow: View {
 
     private func start(with image: UIImage) async {
         phase = .recognizing
-        rawData = nil
         do {
-            let photo = try ImagePipeline.prepare(image: image, store: book.media)
-            prepared = photo
+            let photo = try scratch.prepare(image: image, media: book.media)
             await recognize(using: photo)
         } catch {
             phase = .failed("识别失败")
         }
     }
 
+    /// 重试：复用已 prepared（不重复落临时三档、不留旧图孤儿）；仅无 prepared 时用原图字节重新 prepare。
     private func retry() async {
-        if let rawData {
-            await start(with: rawData)
-        } else if let prepared {
-            await recognize(using: prepared)
-        } else {
-            phase = .source
+        do {
+            if let photo = try scratch.prepareForRetry(media: book.media) {
+                await recognize(using: photo)
+            } else {
+                phase = .source
+            }
+        } catch {
+            phase = .failed("识别失败")
         }
     }
 
@@ -294,19 +311,17 @@ struct PhotoDeleteFlow: View {
             phase = .failed("识别失败")
             return
         }
-        let items = book.store.wardrobeItems()
-        let newRows = DeleteConfirmBuilder.photo(pieces: result, items: items)
-        var thumbs = [String: UIImage]()
-        for (index, piece) in result.enumerated() {
-            guard let cropped = try? ImagePipeline.crop(originalURL: photo.originalURL,
-                                                         bbox: CropBox.clamp(piece.bbox)) else { continue }
-            if let image = UIImage(contentsOfFile: cropped.thumbURL.path) {
-                thumbs["piece-\(index)"] = image
-            }
-            try? FileManager.default.removeItem(at: cropped.originalURL)
-            try? FileManager.default.removeItem(at: cropped.previewURL)
-            try? FileManager.default.removeItem(at: cropped.thumbURL)
+        // ② 清单读取失败与「无匹配」区分：读失败 → 错误提示（可重试），不把读失败当空衣橱 → 全部「没找到这件」。
+        let items: [WardrobeItem]
+        do {
+            items = try book.deleteCandidates()
+        } catch {
+            phase = .failed(DeleteListNotice.readFailure)
+            return
         }
+        let newRows = DeleteConfirmBuilder.photo(pieces: result, items: items)
+        // 裁切缩略图：每个临时裁切文件读完即删（成功/失败路径都不留孤儿）。
+        let thumbs = scratch.croppedThumbnails(from: photo, pieces: result, media: book.media)
         rows = newRows
         snapshotItems = items
         thumbnails = thumbs
@@ -321,23 +336,105 @@ struct PhotoDeleteFlow: View {
 
     // MARK: - 收尾
 
-    private func finish(_ count: Int) {
+    private func finish(_ outcome: DeleteSubmitOutcome) {
         cleanup()
-        onDeleted(count)
+        onDeleted(outcome)
     }
 
-    /// 清理本次识别用的临时三档与裁切临时文件，避免孤儿文件。
+    /// 清理本次识别用的临时三档与裁切临时文件，避免孤儿文件（成功/取消/失败退出统一走这里，幂等）。
     private func cleanup() {
-        if let prepared {
-            let paths = [prepared.originalURL, prepared.previewURL, prepared.thumbURL]
-                .map { book.media.relativePath(for: $0) }
-            book.media.removeFiles(paths)
-            self.prepared = nil
-        }
-        rawData = nil
+        scratch.discard(media: book.media)
         rows = []
         snapshotItems = []
         thumbnails = [:]
+    }
+}
+
+/// 拍合照识别期间的临时文件账本：重试复用已 prepared 的三档；重新 prepare/取消/成功/失败退出时清理旧图，
+/// 裁切缩略图临时文件读完即删，保证任何路径都不留孤儿临时文件（④）。
+@MainActor
+struct PhotoDeleteScratch {
+    private(set) var prepared: PreparedPhoto?
+    private(set) var rawData: Data?
+
+    init() {}
+
+    /// 首次选图/拍照：先清掉可能残留的旧 prepared，再 prepare 新三档。
+    @discardableResult
+    mutating func prepare(data: Data, media: MediaStore) throws -> PreparedPhoto {
+        discardPrepared(media: media)
+        rawData = data
+        let photo = try ImagePipeline.prepare(data: data, store: media)
+        prepared = photo
+        return photo
+    }
+
+    @discardableResult
+    mutating func prepare(image: UIImage, media: MediaStore) throws -> PreparedPhoto {
+        discardPrepared(media: media)
+        rawData = nil
+        let photo = try ImagePipeline.prepare(image: image, store: media)
+        prepared = photo
+        return photo
+    }
+
+    /// 重试：优先复用已 prepared（不重复落临时文件）；仅在没有 prepared 但有原图字节时重新 prepare。
+    mutating func prepareForRetry(media: MediaStore) throws -> PreparedPhoto? {
+        if let prepared { return prepared }
+        guard let data = rawData else { return nil }
+        return try prepare(data: data, media: media)
+    }
+
+    /// 识别件的裁切缩略图：落临时裁切文件 → 解码成内存图 → 立刻清理裁切临时文件（成功/失败都不留）。
+    func croppedThumbnails(from photo: PreparedPhoto, pieces: [RecognizedPiece], media: MediaStore) -> [String: UIImage] {
+        var thumbs = [String: UIImage]()
+        for (index, piece) in pieces.enumerated() {
+            guard let cropped = try? ImagePipeline.crop(originalURL: photo.originalURL,
+                                                         bbox: CropBox.clamp(piece.bbox),
+                                                         store: media) else { continue }
+            if let image = UIImage(contentsOfFile: cropped.thumbURL.path) {
+                thumbs["piece-\(index)"] = image
+            }
+            media.removeFiles([cropped.originalURL, cropped.previewURL, cropped.thumbURL]
+                .map { media.relativePath(for: $0) })
+        }
+        return thumbs
+    }
+
+    /// 取消/失败退出/成功提交后：清理 prepared 三档与内存引用（幂等）。
+    mutating func discard(media: MediaStore) {
+        discardPrepared(media: media)
+        rawData = nil
+    }
+
+    private mutating func discardPrepared(media: MediaStore) {
+        guard let prepared else { return }
+        let paths = [prepared.originalURL, prepared.previewURL, prepared.thumbURL]
+            .map { media.relativePath(for: $0) }
+        media.removeFiles(paths)
+        self.prepared = nil
+    }
+}
+
+/// 相机准入判断（可单测）：区分「此设备没有可用相机」与「用户拒绝/取消相机权限」。
+enum PhotoDeleteCameraGate {
+    enum Decision: Equatable {
+        case allowed
+        case noCamera
+        case denied
+    }
+
+    static func evaluate(isCameraAvailable: Bool, requestAccess: @escaping () async -> Bool) async -> Decision {
+        guard isCameraAvailable else { return .noCamera }
+        return await requestAccess() ? .allowed : .denied
+    }
+
+    static func failureMessage(for decision: Decision) -> String? {
+        switch decision {
+        case .allowed: return nil
+        case .noCamera: return "此设备没有可用的相机"
+        case .denied: return "未获得相机权限，请在系统设置里允许 OOTD 使用相机"
+        }
     }
 }
 

@@ -2,8 +2,8 @@ import XCTest
 import Foundation
 @testable import OOTD
 
-/// 拍合照删多件匹配（B3）：层兼容 + 同色系入围；款式名相同/相近、版型相同依次加分；
-/// 得分并列即并列候选（全部列出、默认不勾），唯一最高分才默认勾选。
+/// 拍合照删多件匹配（B3）：层兼容为必须；同色系优先加分（异色低置信不得默认勾选）；款式名相同/相近、版型相同依次加分；
+/// 得分并列即并列候选（全部列出、默认不勾、必须明确点选），唯一同色最高分才默认勾选。
 final class PhotoDeleteMatcherTests: XCTestCase {
     private func item(_ id: String,
                       style: String,
@@ -72,17 +72,22 @@ final class PhotoDeleteMatcherTests: XCTestCase {
         XCTAssertEqual(matches.count, 3)
         XCTAssertEqual(matches.map(\.pieceIndex), [0, 1, 2])
 
-        // 黑大衣：A/B 并列候选、默认不勾（款名不相近、版型也不相同 → 同为 40 分）。
+        // 黑大衣：A/B 并列候选、默认不勾（同色 60 分；款名不相近、版型也不相同）。
         XCTAssertEqual(matches[0].candidates.map(\.itemId), ["seed_black_coat_a", "seed_black_coat_b"])
         XCTAssertEqual(matches[0].topCandidates.map(\.itemId), ["seed_black_coat_a", "seed_black_coat_b"])
         XCTAssertTrue(matches[0].isTied)
+        XCTAssertFalse(matches[0].isLowConfidence)
         XCTAssertNil(matches[0].defaultItemId)
         XCTAssertEqual(matches[0].topScore, PhotoDeleteMatcher.colorScore)
         XCTAssertTrue(matches[0].topCandidates.allSatisfy(\.isTop))
+        XCTAssertTrue(matches[0].topCandidates.allSatisfy(\.colorMatched))
 
-        // 酒红上装：唯一命中（针织衫 + 常规 + 酒红色），默认勾选。
-        XCTAssertEqual(matches[1].candidates.map(\.itemId), ["seed_wine_top"])
+        // 酒红上装：唯一同色最高分（针织衫+常规+酒红色），默认勾选；白衬衫是同层异色低置信候选，不进 top。
+        XCTAssertEqual(matches[1].topCandidates.map(\.itemId), ["seed_wine_top"])
+        XCTAssertEqual(matches[1].candidates.map(\.itemId), ["seed_wine_top", "seed_white_shirt"])
+        XCTAssertEqual(matches[1].candidates.map(\.colorMatched), [true, false])
         XCTAssertFalse(matches[1].isTied)
+        XCTAssertFalse(matches[1].isLowConfidence)
         XCTAssertEqual(matches[1].defaultItemId, "seed_wine_top")
         XCTAssertEqual(matches[1].topScore,
                        PhotoDeleteMatcher.colorScore + PhotoDeleteMatcher.exactStyleScore + PhotoDeleteMatcher.fitScore)
@@ -103,8 +108,12 @@ final class PhotoDeleteMatcherTests: XCTestCase {
         let match = PhotoDeleteMatcher.match(
             piece: piece("针织衫", fit: "常规", layers: ["inner"], colorName: "酒红色", colorHex: "#762f39"),
             items: items)
-        XCTAssertEqual(match.candidates.map(\.itemId), ["wine"])
+        // 同色唯一最高分 wine 默认勾选；白衬衫同层但异色 → 低置信候选，不参与 top/默认。
+        XCTAssertEqual(match.topCandidates.map(\.itemId), ["wine"])
+        XCTAssertEqual(match.candidates.map(\.itemId), ["wine", "white"])
+        XCTAssertEqual(match.candidates.map(\.colorMatched), [true, false])
         XCTAssertFalse(match.isTied)
+        XCTAssertFalse(match.isLowConfidence)
         XCTAssertEqual(match.defaultItemId, "wine")
         XCTAssertEqual(match.topCandidates.count, 1)
     }
@@ -116,7 +125,7 @@ final class PhotoDeleteMatcherTests: XCTestCase {
         XCTAssertTrue(match.isTied)
         XCTAssertNil(match.defaultItemId)
         XCTAssertEqual(Set(match.topCandidates.map(\.itemId)), ["seed_black_coat_a", "seed_black_coat_b"])
-        // 白衬衫（内搭/白色）、酒红上装、驼色下装都被层或色门槛排除。
+        // 白衬衫/酒红上装/驼下装分别是内搭/下装：层不兼容被排除；没有异色外层候选 → 只有 A/B 同色并列。
         XCTAssertEqual(match.candidates.count, 2)
     }
 
@@ -131,16 +140,86 @@ final class PhotoDeleteMatcherTests: XCTestCase {
         XCTAssertNil(match.topScore)
     }
 
-    func testCrossLayerAndCrossColorDoNotMatch() {
+    func testCrossLayerDoesNotMatch() {
+        let items = [
+            item("bottom_black", style: "西裤", layers: ["bottom"], colorName: "黑色", colorHex: "#26262a"),
+            item("outer_black", style: "大衣", layers: ["outer"], colorName: "黑色", colorHex: "#26262a"),
+        ]
+        // 跨层（outer 识别件 vs bottom 黑）不兼容：只有层兼容的同色 outer 入围。
+        let match = PhotoDeleteMatcher.match(piece: piece("立领双排扣", fit: "常规"), items: items)
+        XCTAssertEqual(match.candidates.map(\.itemId), ["outer_black"])
+        XCTAssertEqual(match.defaultItemId, "outer_black")
+    }
+
+    /// 异色低置信：仍作为层兼容候选列出（可明确点选），但不得默认勾选、不得被全选选中。
+    func testCrossColorCandidateIsLowConfidenceAndNeverDefault() {
         let items = [
             item("bottom_black", style: "西裤", layers: ["bottom"], colorName: "黑色", colorHex: "#26262a"),
             item("outer_beige", style: "大衣", layers: ["outer"], colorName: "驼色", colorHex: "#b08256"),
         ]
-        // 跨层（outer vs bottom 黑）与跨色（outer 黑 vs outer 驼）都不入围。
+        // 跨层被排除；跨色 outer 驼保留为低置信候选。
         let match = PhotoDeleteMatcher.match(piece: piece("立领双排扣", fit: "常规"), items: items)
-        XCTAssertTrue(match.candidates.isEmpty)
+        XCTAssertEqual(match.candidates.map(\.itemId), ["outer_beige"])
+        XCTAssertEqual(match.candidates.map(\.colorMatched), [false])
+        XCTAssertTrue(match.hasCandidates)
+        XCTAssertTrue(match.isLowConfidence)
         XCTAssertNil(match.defaultItemId)
-        XCTAssertFalse(match.hasCandidates)
+        XCTAssertFalse(match.isTied)
+
+        // 清单行：异色低置信默认不勾、不是并列（单个候选）；点整行不勾、必须明确点选 chip。
+        let rows = DeleteConfirmBuilder.photo(
+            pieces: [piece("立领双排扣", fit: "常规")],
+            items: items)
+        XCTAssertEqual(rows.count, 1)
+        XCTAssertEqual(rows[0].candidateIds, ["outer_beige"])
+        XCTAssertNil(rows[0].defaultSelection)
+        XCTAssertTrue(rows[0].isLowConfidence)
+        XCTAssertFalse(rows[0].isTied)
+        var selection = DeleteSelectionModel(rows: rows)
+        XCTAssertEqual(selection.count, 0)
+        // 全选跳过异色低置信未决行。
+        selection.selectAll()
+        XCTAssertEqual(selection.count, 0)
+        XCTAssertNil(selection.selectedItem(rowID: "piece-0"))
+        // 点整行不默认勾选；明确点 chip 才勾选。
+        selection.toggleRow(rows[0])
+        XCTAssertEqual(selection.count, 0)
+        selection.toggle(rowID: "piece-0", itemID: "outer_beige")
+        XCTAssertEqual(selection.selectedItem(rowID: "piece-0"), "outer_beige")
+        XCTAssertEqual(selection.count, 1)
+    }
+
+    /// 同色系优先：同色基础分（60）高于异色候选最高分（款名相近 20 + 版型相同 10 = 30）；
+    /// 即使异色候选款名完全相同+版型相同（40）也排在任意同色候选之后，且不参与最高分。
+    func testSameColorOutranksCrossColorEvenWithExactStyleAndFit() {
+        let items = [
+            item("same_color_base", style: "风衣", fit: "宽松", layers: ["outer"], colorName: "黑色", colorHex: "#26262a"),
+            item("cross_color_exact", style: "针织衫", fit: "常规", layers: ["outer"], colorName: "驼色", colorHex: "#b08256"),
+        ]
+        let match = PhotoDeleteMatcher.match(piece: piece("针织衫", fit: "常规"), items: items)
+        XCTAssertEqual(match.candidates.map(\.itemId), ["same_color_base", "cross_color_exact"])
+        XCTAssertEqual(match.candidates.map(\.score),
+                       [PhotoDeleteMatcher.colorScore,
+                        PhotoDeleteMatcher.exactStyleScore + PhotoDeleteMatcher.fitScore])
+        XCTAssertEqual(match.candidates.map(\.colorMatched), [true, false])
+        XCTAssertEqual(match.topCandidates.map(\.itemId), ["same_color_base"])
+        XCTAssertEqual(match.defaultItemId, "same_color_base")
+        XCTAssertFalse(match.isTied)
+        XCTAssertFalse(match.isLowConfidence)
+    }
+
+    /// 异色候选同为最高分时：并列但低置信，全部列出、默认不勾。
+    func testCrossColorTieIsLowConfidenceAndNoDefault() {
+        let items = [
+            item("beige_a", style: "双排扣大衣", fit: "常规", layers: ["outer"], colorName: "驼色", colorHex: "#b08256"),
+            item("beige_b", style: "单排扣大衣", fit: "常规", layers: ["outer"], colorName: "驼色", colorHex: "#b08256"),
+        ]
+        let match = PhotoDeleteMatcher.match(piece: piece("立领双排扣", fit: "常规"), items: items)
+        XCTAssertEqual(match.topCandidates.map(\.itemId), ["beige_a", "beige_b"])
+        XCTAssertTrue(match.isTied)
+        XCTAssertTrue(match.isLowConfidence)
+        XCTAssertNil(match.defaultItemId)
+        XCTAssertTrue(match.topCandidates.allSatisfy { !$0.colorMatched })
     }
 
     // MARK: - 加分与排序
@@ -150,11 +229,10 @@ final class PhotoDeleteMatcherTests: XCTestCase {
             item("close", style: "立领双排扣大衣", fit: "常规", layers: ["outer"]),
             item("exact", style: "双排扣大衣", fit: "常规", layers: ["outer"]),
         ]
-        // 识别件款名「双排扣大衣」：exact=80；「立领双排扣大衣」包含它 → close=70。
+        // 同色 60：识别件款名「双排扣大衣」→ exact=60+30+10=100；「立领双排扣大衣」包含它 → close=60+20+10=90。
         let match = PhotoDeleteMatcher.match(piece: piece("双排扣大衣", fit: "常规"), items: items)
         XCTAssertEqual(match.candidates.map(\.itemId), ["exact", "close"])
-        XCTAssertEqual(match.candidates[0].score, 80)
-        XCTAssertEqual(match.candidates[1].score, 70)
+        XCTAssertEqual(match.candidates.map(\.score), [100, 90])
         XCTAssertEqual(match.candidates.map(\.styleRelation), [.exact, .close])
         XCTAssertEqual(match.defaultItemId, "exact")
         XCTAssertFalse(match.isTied)
@@ -167,8 +245,7 @@ final class PhotoDeleteMatcherTests: XCTestCase {
         ]
         let match = PhotoDeleteMatcher.match(piece: piece("针织衫", fit: "宽松"), items: items)
         XCTAssertEqual(match.candidates.map(\.itemId), ["loose", "regular"])
-        XCTAssertEqual(match.candidates[0].score, 80)
-        XCTAssertEqual(match.candidates[1].score, 70)
+        XCTAssertEqual(match.candidates.map(\.score), [100, 90])
         XCTAssertEqual(match.defaultItemId, "loose")
         XCTAssertFalse(match.isTied)
     }
@@ -180,9 +257,9 @@ final class PhotoDeleteMatcherTests: XCTestCase {
             item("a", style: "双排扣大衣", fit: "常规", layers: ["outer"]),
         ]
         let match = PhotoDeleteMatcher.match(piece: piece("立领双排扣", fit: "常规"), items: items)
-        // a/b 同为「款式相近 + 版型相同」= 70，同分按衣橱单品 id 升序（不依赖抓取顺序）；c 仅入围 = 40。
+        // a/b 同为「同色 + 款式相近 + 版型相同」= 60+20+10=90，同分按衣橱单品 id 升序；c 同色基础 = 60。
         XCTAssertEqual(match.candidates.map(\.itemId), ["a", "b", "c"])
-        XCTAssertEqual(match.candidates.map(\.score), [70, 70, 40])
+        XCTAssertEqual(match.candidates.map(\.score), [90, 90, 60])
         XCTAssertEqual(match.topCandidates.map(\.itemId), ["a", "b"])
         XCTAssertTrue(match.isTied)
         XCTAssertNil(match.defaultItemId)
@@ -201,7 +278,7 @@ final class PhotoDeleteMatcherTests: XCTestCase {
         XCTAssertEqual(PhotoDeleteMatcher.styleRelation(" 针织衫 ", "针织衫"), .exact)
         XCTAssertEqual(PhotoDeleteMatcher.styleRelation("立领双排扣", "双排扣大衣"), .close)
         XCTAssertEqual(PhotoDeleteMatcher.styleRelation("立领双排扣", "单排扣大衣"), .close)
-        // 只共享「大衣」时的近义边界：与「大衣」无共同 2 字片段 → none（A/B 同为 40 分并列）。
+        // 只共享「大衣」时的近义边界：与「大衣」无共同 2 字片段 → none（A/B 同为同色 60 分并列）。
         XCTAssertEqual(PhotoDeleteMatcher.styleRelation("立领双排扣", "大衣"), .none)
         XCTAssertEqual(PhotoDeleteMatcher.styleRelation("针织衫", "衬衫"), .none)
         XCTAssertEqual(PhotoDeleteMatcher.styleRelation("", "大衣"), .none)
@@ -261,8 +338,9 @@ final class PhotoDeleteMatcherTests: XCTestCase {
             ["seed_wine_top"],
             ["seed_camel_bottom"],
         ])
-        // 唯一最高分默认勾选；并列最高分默认不勾。
+        // 唯一同色最高分默认勾选；并列最高分默认不勾、低置信标记为 false。
         XCTAssertEqual(rows.map(\.defaultSelection), [nil, "seed_wine_top", "seed_camel_bottom"])
+        XCTAssertEqual(rows.map(\.isLowConfidence), [false, false, false])
         XCTAssertTrue(rows[0].isTied)
         XCTAssertFalse(rows[1].isTied)
         XCTAssertFalse(rows[2].isTied)
@@ -273,25 +351,42 @@ final class PhotoDeleteMatcherTests: XCTestCase {
         XCTAssertNil(selection.selectedItem(rowID: "piece-0"))
         XCTAssertFalse(selection.allSelected)
 
+        // ① 并列候选必须明确点选：点黑大衣整行不勾（跳过未决，不默认选第一个 chip）。
+        selection.toggleRow(rows[0])
+        XCTAssertNil(selection.selectedItem(rowID: "piece-0"))
+        XCTAssertEqual(selection.count, 2)
+        XCTAssertFalse(selection.allSelected)
+
         // 点黑大衣行 A chip → 勾选该件，件数 3；改成 B → 改选不增件；再点 B → 取消该件。
         selection.toggle(rowID: "piece-0", itemID: "seed_black_coat_a")
         XCTAssertEqual(selection.selectedItem(rowID: "piece-0"), "seed_black_coat_a")
         XCTAssertEqual(selection.count, 3)
         XCTAssertTrue(selection.allSelected)
 
+        // 已选中的行再点整行 → 取消该行。
+        selection.toggleRow(rows[0])
+        XCTAssertNil(selection.selectedItem(rowID: "piece-0"))
+        XCTAssertEqual(selection.count, 2)
+        selection.toggle(rowID: "piece-0", itemID: "seed_black_coat_a")
+        XCTAssertEqual(selection.selectedItem(rowID: "piece-0"), "seed_black_coat_a")
+
         selection.toggle(rowID: "piece-0", itemID: "seed_black_coat_b")
         XCTAssertEqual(selection.selectedItem(rowID: "piece-0"), "seed_black_coat_b")
         XCTAssertEqual(selection.count, 3)
+        XCTAssertTrue(selection.allSelected) // 显式改选后仍是 3 件全选
 
         selection.toggle(rowID: "piece-0", itemID: "seed_black_coat_b")
         XCTAssertNil(selection.selectedItem(rowID: "piece-0"))
         XCTAssertEqual(selection.count, 2)
         XCTAssertFalse(selection.allSelected)
 
-        // 全选给并列行勾第一个候选；取消全选清空。
+        // ① 全选跳过未决（并列候选）：已有默认项保持选中，并列行仍为空，不能默认全选第一个候选。
         selection.selectAll()
-        XCTAssertEqual(selection.selectedItem(rowID: "piece-0"), "seed_black_coat_a")
-        XCTAssertEqual(selection.count, 3)
+        XCTAssertNil(selection.selectedItem(rowID: "piece-0"))
+        XCTAssertEqual(selection.count, 2)
+        XCTAssertFalse(selection.allSelected)
+
+        // 取消全选清空；多选入口的全选/取消全选语义不受影响（见上一条用例）。
         selection.clearAll()
         XCTAssertEqual(selection.count, 0)
         XCTAssertTrue(selection.selectedIds.isEmpty)
@@ -357,5 +452,159 @@ final class PhotoDeleteMatcherTests: XCTestCase {
         selection.selectAll()
         XCTAssertEqual(selection.selectedIds.filter { !DeleteSimilarity.similarItems(to: $0, in: items).isEmpty },
                        ["seed_black_coat_a"])
+    }
+
+    // MARK: - ① 全选/取消全选只作用于可操作项（A/B 并列 + C/D 唯一）
+
+    func testToggleAllOnlyAffectsActionableRowsAndPreservesExplicitTiePick() {
+        // delete_01 = A/B 并列未决 + 酒红/驼色唯一可操作项（C/D）
+        let rows = DeleteConfirmBuilder.photo(pieces: delete01Pieces(), items: seedWardrobe())
+        var selection = DeleteSelectionModel(rows: rows)
+
+        // 可操作项只有 C/D；A/B 并列未决不算可操作（默认不勾）。
+        XCTAssertEqual(selection.actionableRows.map(\.id), ["piece-1", "piece-2"])
+        XCTAssertTrue(selection.hasActionableRows)
+        XCTAssertTrue(selection.allActionableSelected)
+        XCTAssertFalse(selection.allSelected, "A/B 未选，全部可移出行未全选")
+        XCTAssertEqual(selection.count, 2)
+        XCTAssertNil(selection.selectedItem(rowID: "piece-0"))
+
+        // 全部可操作项已选时再点 = 取消全选：只取消 C/D，A/B 仍不勾。
+        selection.toggleAll()
+        XCTAssertEqual(selection.count, 0)
+        XCTAssertNil(selection.selectedItem(rowID: "piece-0"))
+        XCTAssertNil(selection.selectedItem(rowID: "piece-1"))
+        XCTAssertNil(selection.selectedItem(rowID: "piece-2"))
+        XCTAssertFalse(selection.allActionableSelected)
+
+        // 未选时点全选 → 只勾 C/D（A/B 仍不勾）；再点 → C/D 取消（A/B 仍不勾）。
+        selection.toggleAll()
+        XCTAssertEqual(selection.selectedIds, ["seed_wine_top", "seed_camel_bottom"])
+        XCTAssertNil(selection.selectedItem(rowID: "piece-0"))
+        XCTAssertTrue(selection.allActionableSelected)
+        XCTAssertFalse(selection.allSelected)
+        selection.toggleAll()
+        XCTAssertEqual(selection.count, 0)
+        XCTAssertNil(selection.selectedItem(rowID: "piece-0"))
+        // 连点两次（全选 ↔ 取消全选）稳定，绝不选中 A/B。
+        selection.toggleAll()
+        XCTAssertEqual(selection.count, 2)
+        selection.toggleAll()
+        XCTAssertEqual(selection.count, 0)
+        XCTAssertNil(selection.selectedItem(rowID: "piece-0"))
+
+        // 用户显式点选 A：A 是显式选择，全选/取消全选都不改它。
+        selection.toggle(rowID: "piece-0", itemID: "seed_black_coat_a")
+        XCTAssertEqual(selection.selectedIds, ["seed_black_coat_a"])
+        selection.toggleAll() // 可操作项未选 → 全选 C/D，A 保留
+        XCTAssertEqual(selection.count, 3)
+        XCTAssertEqual(selection.selectedItem(rowID: "piece-0"), "seed_black_coat_a")
+        XCTAssertEqual(selection.selectedItem(rowID: "piece-1"), "seed_wine_top")
+        XCTAssertEqual(selection.selectedItem(rowID: "piece-2"), "seed_camel_bottom")
+        selection.toggleAll() // 全部可操作项已选 → 取消 C/D，A 保留
+        XCTAssertEqual(selection.selectedIds, ["seed_black_coat_a"])
+        XCTAssertNil(selection.selectedItem(rowID: "piece-1"))
+        XCTAssertNil(selection.selectedItem(rowID: "piece-2"))
+        XCTAssertEqual(selection.selectedItem(rowID: "piece-0"), "seed_black_coat_a")
+
+        // 取消全选（clearAll 同语义）也只清可操作项，保留显式 A；resetAll 才彻底清空。
+        selection.toggleAll()
+        XCTAssertEqual(selection.count, 3)
+        selection.clearAll()
+        XCTAssertEqual(selection.selectedIds, ["seed_black_coat_a"])
+        selection.resetAll()
+        XCTAssertEqual(selection.count, 0)
+        XCTAssertTrue(selection.selectedIds.isEmpty)
+    }
+
+    func testSelectAllDisabledAndNoOpWhenNoActionableRows() {
+        let tieRow = DeleteConfirmRow(id: "piece-0", kind: .photo, itemId: nil, pieceIndex: 0, piece: nil,
+                                      candidateIds: ["A", "B"], defaultSelection: nil)
+        let missingRow = DeleteConfirmRow(id: "piece-1", kind: .photo, itemId: nil, pieceIndex: 1, piece: nil,
+                                          candidateIds: [], defaultSelection: nil)
+        var selection = DeleteSelectionModel(rows: [tieRow, missingRow])
+        XCTAssertTrue(selection.actionableRows.isEmpty)
+        XCTAssertFalse(selection.hasActionableRows)
+        XCTAssertFalse(selection.allActionableSelected)
+        selection.toggleAll()
+        XCTAssertEqual(selection.count, 0)
+        selection.selectAll()
+        XCTAssertEqual(selection.count, 0)
+
+        // 显式点 chip 不算可操作项（按钮仍禁用/不动作），但显式选择保留。
+        selection.toggle(rowID: "piece-0", itemID: "A")
+        XCTAssertEqual(selection.selectedIds, ["A"])
+        XCTAssertFalse(selection.hasActionableRows)
+        selection.toggleAll()
+        XCTAssertEqual(selection.selectedIds, ["A"])
+        selection.clearAll()
+        XCTAssertEqual(selection.selectedIds, ["A"], "取消全选只作用于可操作项，无则保留显式选择")
+        selection.resetAll()
+        XCTAssertEqual(selection.count, 0)
+    }
+
+    func testDeleteListNoticesDistinguishReadFailureNoMatchNoCandidateAndSingleDeleteZero() {
+        XCTAssertEqual(DeleteListNotice.readFailure, "衣橱清单读取失败，请重试")
+        XCTAssertEqual(DeleteListNotice.noSelectionMatch, "所选单品已不在衣橱")
+        XCTAssertEqual(DeleteListNotice.noCandidate, "衣橱里没找到这件")
+        XCTAssertEqual(DeleteListNotice.singleDeleteGone, "该单品已不在衣橱")
+        XCTAssertNotEqual(DeleteListNotice.readFailure, DeleteListNotice.noSelectionMatch)
+        XCTAssertNotEqual(DeleteListNotice.readFailure, DeleteListNotice.noCandidate)
+        XCTAssertNotEqual(DeleteListNotice.noSelectionMatch, DeleteListNotice.noCandidate)
+        XCTAssertNotEqual(DeleteListNotice.singleDeleteGone, DeleteListNotice.readFailure)
+
+        // 单删 0 件：不得当作成功（返回准确失败提示）；移出 ≥1 件才成功。
+        XCTAssertNil(DeleteListNotice.singleDeleteFailure(removed: 1))
+        XCTAssertEqual(DeleteListNotice.singleDeleteFailure(removed: 0), DeleteListNotice.singleDeleteGone)
+        XCTAssertEqual(DeleteListNotice.singleDeleteFailure(removed: -1), DeleteListNotice.singleDeleteGone)
+
+        // 无匹配：多选清单空行；无候选：拍合照识别件仍 1 行、行内无候选（两者不混）。
+        let items = seedWardrobe()
+        XCTAssertTrue(DeleteConfirmBuilder.multiSelect(ids: ["missing-a", "missing-b"], items: items).isEmpty)
+        let rows = DeleteConfirmBuilder.photo(
+            pieces: [piece("运动鞋", fit: "常规", layers: ["shoes"], colorName: "军绿色", colorHex: "#6d7150")],
+            items: items)
+        XCTAssertEqual(rows.count, 1, "拍合照 1 个识别件恒为 1 行")
+        XCTAssertTrue(rows[0].candidateIds.isEmpty, "无匹配 → 行内无候选")
+        XCTAssertFalse(rows[0].hasCandidates)
+        XCTAssertFalse(rows[0].isLowConfidence)
+    }
+
+    // MARK: - ② 实际提交计数 / 复核提示 / ③ 角标「未知」
+
+    func testSubmitOutcomeUsesActualRemovedCountAndPromptsReviewOnMismatch() {
+        let ok = DeleteSubmitOutcome(removed: 2, checked: 2)
+        XCTAssertFalse(ok.isMismatch)
+        XCTAssertEqual(ok.missingCount, 0)
+        XCTAssertEqual(ok.toastText, "已移出衣橱 · 2 件")
+        XCTAssertNil(ok.reviewMessage)
+
+        let partial = DeleteSubmitOutcome(removed: 1, checked: 2)
+        XCTAssertTrue(partial.isMismatch)
+        XCTAssertEqual(partial.missingCount, 1)
+        XCTAssertEqual(partial.toastText, "已移出衣橱 · 1 件（勾选 2 件，1 件已不在衣橱，请复核）")
+        XCTAssertTrue(partial.toastText.contains("请复核"))
+        XCTAssertEqual(partial.reviewMessage, "实际移出 1 件，勾选 2 件，有 1 件已不在衣橱，请复核")
+
+        let none = DeleteSubmitOutcome(removed: 0, checked: 2)
+        XCTAssertTrue(none.isMismatch)
+        XCTAssertEqual(none.toastText, "清单已变化：勾选的 2 件已不在衣橱，请复核")
+        XCTAssertEqual(none.reviewMessage, "清单已变化：勾选的 2 件已不在衣橱，请复核")
+
+        // 负值钳到 0（防御）。
+        let clamped = DeleteSubmitOutcome(removed: -1, checked: -2)
+        XCTAssertEqual(clamped.removed, 0)
+        XCTAssertEqual(clamped.checked, 0)
+        XCTAssertFalse(clamped.isMismatch)
+    }
+
+    func testTrashBadgeShowsUnknownOnReadFailureInsteadOfZero() {
+        XCTAssertEqual(TrashBadge.count(0).title, "最近删除")
+        XCTAssertEqual(TrashBadge.count(0).accessibilityValue, "0")
+        XCTAssertEqual(TrashBadge.count(2).title, "最近删除 2")
+        XCTAssertEqual(TrashBadge.count(2).accessibilityValue, "2")
+        XCTAssertEqual(TrashBadge.unknown.title, "最近删除 未知")
+        XCTAssertEqual(TrashBadge.unknown.accessibilityValue, "未知")
+        XCTAssertNotEqual(TrashBadge.unknown.title, TrashBadge.count(0).title)
     }
 }

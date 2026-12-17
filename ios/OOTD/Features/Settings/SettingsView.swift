@@ -17,6 +17,7 @@ struct SettingsView: View {
     @State private var exporting = false
     @State private var pendingImport: URL?
     @State private var scopeOpened = false
+    @State private var importTrashCount = 0
     @State private var confirming = false
 
     private enum StepState: Equatable {
@@ -32,6 +33,7 @@ struct SettingsView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     visionSection
+                    assistantSection
                     backupSection
                     versionRow
                     if revealed { localSection }
@@ -78,6 +80,8 @@ struct SettingsView: View {
         .alert("覆盖现有数据？", isPresented: $confirming) {
             Button("取消", role: .cancel) { closeImport() }
             Button("确认导入", role: .destructive) { runImport() }
+        } message: {
+            Text("导入会清空最近删除（\(importTrashCount) 件）")
         }
     }
 
@@ -115,6 +119,24 @@ struct SettingsView: View {
                 }
             }
         }
+        .padding(16)
+        .background(Color.card)
+        .hairlineFrame()
+    }
+
+    private var assistantSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            sectionTitle("AI 助手")
+            Toggle("允许 AI 查看", isOn: setting(\.aiReadEnabled))
+                .accessibilityIdentifier("ai-read-toggle")
+            fieldLabel("快捷指令等可以读取衣橱、灵感库和出游方案，只读。")
+            Toggle("允许 AI 改动", isOn: setting(\.aiWriteEnabled))
+                .accessibilityIdentifier("ai-write-toggle")
+            fieldLabel("可以存灵感、存单品、移出衣橱。移出的单品在「最近删除」保留 30 天。")
+            fieldLabel("关闭后，动作在快捷指令里仍然可见，但运行会被拒绝。")
+        }
+        .font(Magazine.sans(14))
+        .tint(Style.ink)
         .padding(16)
         .background(Color.card)
         .hairlineFrame()
@@ -280,8 +302,11 @@ struct SettingsView: View {
         book.settings.localServerAddress.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// 与备份 manifest 的 appVersion 一致；改版本时这两处一起改。
-    private var versionText: String { "2.2.0" }
+    static var bundleVersion: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—"
+    }
+
+    private var versionText: String { Self.bundleVersion }
 
     private func resultText(_ state: StepState) -> String {
         switch state {
@@ -349,7 +374,13 @@ struct SettingsView: View {
         pendingImport = url
         Task {
             try? await Task.sleep(nanoseconds: 350_000_000)
-            confirming = true
+            do {
+                importTrashCount = try book.trashCount()
+                confirming = true
+            } catch {
+                closeImport()
+                book.notify("无法读取最近删除，已取消导入")
+            }
         }
     }
 

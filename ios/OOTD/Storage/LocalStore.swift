@@ -156,6 +156,18 @@ final class LocalStore {
         orderedByCreatedDesc(fetchItems(), date: { $0.createdAt }).map { record(for: $0) }
     }
 
+    /// 确认清单/拍合照匹配读取衣橱快照：**读取失败必须抛出**（`AppFailure.storage`），
+    /// 不能把读失败当空衣橱 → 误报「无匹配/空清单」（② 清单读取失败 vs 无匹配区分）。
+    func wardrobeItemsForDeletion() throws -> [WardrobeItem] {
+        let items: [WardrobeItemEntity]
+        do {
+            items = try fetchItemsOrThrow()
+        } catch {
+            throw AppFailure.storage
+        }
+        return orderedByCreatedDesc(items, date: { $0.createdAt }).map { record(for: $0) }
+    }
+
     func item(id: String) -> WardrobeItem? {
         fetchItems().first { $0.id == id }.map { record(for: $0) }
     }
@@ -199,13 +211,22 @@ final class LocalStore {
     }
 
     /// 删单品（软删）：事务内把单品移入回收站（**保留媒体文件**），并把指向它的 manual 槽位恢复成 auto。
-    /// 不存在的 id 静默忽略（与旧行为一致）；AI 接口的「全有或全无 / not_found」由服务层先校验。
-    /// 同一 id 已在回收站里 → `AppFailure.conflict`（拒绝再次软删，保留旧快照，不覆盖）。
-    func deleteItems(ids: [String], source: String = TrashSource.app.rawValue, now: Date = Date()) throws {
+    /// 不存在的 id 静默忽略（保留旧接口契约；AI 接口的「全有或全无 / not_found」由服务层先校验）。
+    /// 返回**实际移出件数**（只数真正从衣橱移进回收站的件数，缺失 id 不计、不报错）。
+    /// 读取失败（衣橱/回收站/manual 槽位查询异常）必须抛出，不能把读失败当空列表/空操作假成功。
+    /// 同一 id 已在回收站里 → `AppFailure.conflict`（拒绝再次软删，保留旧快照，不覆盖；整批不删）。
+    @discardableResult
+    func deleteItems(ids: [String], source: String = TrashSource.app.rawValue, now: Date = Date()) throws -> Int {
         let wanted = Set(ids)
-        guard !wanted.isEmpty else { return }
-        let entities = fetchItems().filter { wanted.contains($0.id) }
-        guard !entities.isEmpty else { return }
+        guard !wanted.isEmpty else { return 0 }
+        let allItems: [WardrobeItemEntity]
+        do {
+            allItems = try fetchItemsOrThrow()
+        } catch {
+            throw AppFailure.storage
+        }
+        let entities = allItems.filter { wanted.contains($0.id) }
+        guard !entities.isEmpty else { return 0 }
         let purgeAt = now.addingTimeInterval(30 * 86400)
         let normalizedSource = normalizedTrashSource(source)
         // 循环外取一次已有回收站记录（避免每件都 fetch）；查询失败必须抛出，不能当空。
@@ -219,9 +240,16 @@ final class LocalStore {
         if entities.contains(where: { existingTrashById[$0.id] != nil }) {
             throw AppFailure.conflict
         }
+        // 需要回 auto 的 manual 槽位在事务外先读；读失败同样抛出（不能静默漏清槽位或误删）。
+        let manualSlots: [LookSlotEntity]
+        do {
+            manualSlots = try manualSlotEntitiesOrThrow()
+        } catch {
+            throw AppFailure.storage
+        }
         do {
             try transaction {
-                for slot in manualSlotEntities() {
+                for slot in manualSlots {
                     guard let itemId = slot.overrideItemId, wanted.contains(itemId) else { continue }
                     slot.overrideModeRaw = "auto"
                     slot.overrideItemId = nil
@@ -249,6 +277,32 @@ final class LocalStore {
                     context.delete(entity)
                 }
             }
+        } catch {
+            throw AppFailure.storage
+        }
+        return entities.count
+    }
+
+    // MARK: - 补偿（保存失败整批回滚用，复审 ①）
+
+    /// 补偿：硬删「本次刚插入」的单品——**不进回收站**，也不动其它行与媒体文件。
+    ///
+    /// 只给 `CaptureService` 的保存事务回滚用：调用方必须保证 id 是同一批刚插入的，
+    /// 因此这里不复用 `deleteItems`（软删）也不清理手动指定（新行还没有任何引用）。
+    func rollbackInsertedItem(id: String) throws {
+        guard let entity = fetchItems().first(where: { $0.id == id }) else { return }
+        do {
+            try transaction { context.delete(entity) }
+        } catch {
+            throw AppFailure.storage
+        }
+    }
+
+    /// 补偿：硬删「本次刚插入」的灵感（槽位随 `.cascade` 一起删）；媒体文件由调用方按 id 清理。
+    func rollbackInsertedLook(id: String) throws {
+        guard let look = fetchLooks().first(where: { $0.id == id }) else { return }
+        do {
+            try transaction { context.delete(look) }
         } catch {
             throw AppFailure.storage
         }
@@ -283,7 +337,13 @@ final class LocalStore {
             media.removeFiles(candidates.filter { !referenced.contains($0) })
             throw AppFailure.notFound
         }
-        if fetchItems().contains(where: { $0.id == id }) { throw AppFailure.exists }
+        let activeItems: [WardrobeItemEntity]
+        do {
+            activeItems = try fetchItemsOrThrow()
+        } catch {
+            throw AppFailure.storage
+        }
+        if activeItems.contains(where: { $0.id == id }) { throw AppFailure.exists }
         let restored = trashItem(entity)
         do {
             try transaction {
@@ -808,12 +868,23 @@ final class LocalStore {
 
     // MARK: - 抓取与排序
 
+    /// 非抛出抓取（仅用于展示/派生查询；读失败为空不用于写路径的「实际提交计数」）。
     private func fetchItems() -> [WardrobeItemEntity] {
         (try? context.fetch(FetchDescriptor<WardrobeItemEntity>())) ?? []
     }
 
+    /// 抛出版抓取：写路径（deleteItems / 引用集计算 / 找回存在性校验）不得把读失败当空。
+    private func fetchItemsOrThrow() throws -> [WardrobeItemEntity] {
+        if let failure = itemFetchFailureForTesting { throw failure }
+        return try context.fetch(FetchDescriptor<WardrobeItemEntity>())
+    }
+
     private func fetchLooks() -> [LookEntity] {
         (try? context.fetch(FetchDescriptor<LookEntity>())) ?? []
+    }
+
+    private func fetchLooksOrThrow() throws -> [LookEntity] {
+        try context.fetch(FetchDescriptor<LookEntity>())
     }
 
     private func fetchSlots() -> [LookSlotEntity] {
@@ -830,6 +901,14 @@ final class LocalStore {
             predicate: #Predicate<LookSlotEntity> { $0.overrideModeRaw == "manual" }
         )
         return (try? context.fetch(descriptor)) ?? []
+    }
+
+    /// 抛出式 manual 槽位抓取：删除路径读失败要抛出，不静默漏清 manual 槽位。
+    private func manualSlotEntitiesOrThrow() throws -> [LookSlotEntity] {
+        let descriptor = FetchDescriptor<LookSlotEntity>(
+            predicate: #Predicate<LookSlotEntity> { $0.overrideModeRaw == "manual" }
+        )
+        return try context.fetch(descriptor)
     }
 
     private func orderedByCreatedDesc<Element>(_ elements: [Element], date: (Element) -> Date) -> [Element] {
@@ -1049,6 +1128,9 @@ final class LocalStore {
     /// 测试注入：模拟回收站查询失败（验证导入/清理不会把查询异常当空）。
     var trashFetchFailureForTesting: Error?
 
+    /// 测试注入：模拟衣橱单品查询失败（验证删除/引用集计算不会把读失败当空结果假成功）。
+    var itemFetchFailureForTesting: Error?
+
     /// 取回收站实体；查询失败直接抛出（**不能当空**：导入/清理若把异常当空，会漏删旧记录或留下悬空路径）。
     private func fetchTrash() throws -> [DeletedWardrobeItemEntity] {
         if let failure = trashFetchFailureForTesting { throw failure }
@@ -1068,22 +1150,26 @@ final class LocalStore {
     }
 
     /// 仍被引用的媒体路径：在用单品四路 + 灵感三路 + 回收站快照（排除即将删除的快照 id）。
-    /// 查询异常 → `AppFailure.storage`（调用方不得把异常当空去删文件）。
+    /// 任何一路查询异常 → `AppFailure.storage`（调用方不得把异常当空去删文件；这也是共享媒体彻删保护的一部分）。
     private func referencedMediaPathsOrThrow(excludingTrashIds: Set<String> = []) throws -> Set<String> {
         var paths = Set<String>()
-        for item in fetchItems() {
-            for path in mediaPaths(for: item) { paths.insert(path) }
-        }
-        for look in fetchLooks() {
-            for path in [look.coverImagePath, look.previewImagePath, look.thumbImagePath] where !path.isEmpty {
-                paths.insert(path)
-            }
-        }
+        let items: [WardrobeItemEntity]
+        let looks: [LookEntity]
         let trash: [DeletedWardrobeItemEntity]
         do {
+            items = try fetchItemsOrThrow()
+            looks = try fetchLooksOrThrow()
             trash = try fetchTrash()
         } catch {
             throw AppFailure.storage
+        }
+        for item in items {
+            for path in mediaPaths(for: item) { paths.insert(path) }
+        }
+        for look in looks {
+            for path in [look.coverImagePath, look.previewImagePath, look.thumbImagePath] where !path.isEmpty {
+                paths.insert(path)
+            }
         }
         for entity in trash where !excludingTrashIds.contains(entity.id) {
             for path in mediaPaths(for: entity) { paths.insert(path) }
@@ -1207,5 +1293,44 @@ final class LocalStore {
             let candidate = trimmed(id)
             return candidate.isEmpty ? ("auto", nil) : ("manual", candidate)
         }
+    }
+}
+
+// Intent 读取不能沿用界面查询失败时返回空数组的兜底。
+extension LocalStore {
+    func aiItems() throws -> [WardrobeItem] {
+        let items = try context.fetch(FetchDescriptor<WardrobeItemEntity>())
+        return orderedByCreatedDesc(items, date: { $0.createdAt }).map { record(for: $0) }
+    }
+
+    func aiLooks() throws -> [LookRecord] {
+        let looks = try context.fetch(FetchDescriptor<LookEntity>())
+        return orderedByCreatedDesc(looks, date: { $0.createdAt }).map { record(for: $0) }
+    }
+
+    /// 多件裁切只提交一次，任一件保存失败时一起回滚。
+    func insertCapturedItems(_ drafts: [ItemDraft]) throws -> [WardrobeItem] {
+        let entities = try drafts.map { draft -> WardrobeItemEntity in
+            let color = try colorValue(name: draft.colorName, hex: draft.colorHex)
+            let now = Date()
+            return WardrobeItemEntity(
+                id: draft.id.isEmpty ? UUID().uuidString.lowercased() : draft.id,
+                styleType: trimmed(draft.styleType),
+                colorName: color.colorName,
+                colorHex: color.colorHex,
+                mappedPresetColor: color.mappedPresetColor,
+                fit: normalizedFit(draft.fit),
+                layers: EngineLayers.normalize(draft.layers),
+                originalImagePath: draft.originalImagePath,
+                previewImagePath: draft.previewImagePath,
+                thumbImagePath: draft.thumbImagePath,
+                cutoutImagePath: nil,
+                cutoutStatus: normalizedCutoutStatus(draft.cutoutStatus),
+                createdAt: now,
+                updatedAt: now
+            )
+        }
+        try transaction { for entity in entities { context.insert(entity) } }
+        return entities.map { record(for: $0) }
     }
 }

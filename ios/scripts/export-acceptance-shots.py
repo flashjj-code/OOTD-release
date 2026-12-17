@@ -16,7 +16,8 @@ def export(source: Path, output: Path) -> None:
             if exported.suffix.lower() != ".png":
                 continue
             suggested = attachment["suggestedHumanReadableName"]
-            step = re.match(r"(?P<path>[SD][A-Za-z0-9-]+)-(?P<number>\d{3})-(?P<label>[a-z0-9-]+)", suggested)
+            # V2.3 新增 U1–U10：路径前缀同时接受 S（原剧本）、D（原细节）与 U（新增用例）。
+            step = re.match(r"(?P<path>[SDU][A-Za-z0-9-]+)-(?P<number>\d{3})-(?P<label>[a-z0-9-]+)", suggested)
             if step:
                 directory = output / step["path"]
                 name = f"{step['number']}-{step['label']}.png"
