@@ -802,9 +802,9 @@ final class DestinationTests: XCTestCase {
         }
     }
 
-    func testAcceptanceFixtureTrashSeedHasTwoItemsWithThreeAndTwentyDaysLeft() {
+    func testAcceptanceFixtureTrashSeedHasTwoItemsWithThreeAndTwentyDaysLeft() throws {
         let book = AcceptanceFixture.catalog("trash-seed")
-        let trash = book.store.trashItems()
+        let trash = try book.store.trashItems()
         XCTAssertEqual(trash.count, 2)
         let days = trash.map { $0.daysLeft() }.sorted()
         XCTAssertEqual(days, [3, 20])

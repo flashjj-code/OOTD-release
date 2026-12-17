@@ -571,7 +571,7 @@ final class Ingest: ObservableObject {
         } catch {
             // 复审 ①：保存失败要**整单原子**——本单已经落下的行/文件全部回滚，
             // 草稿、来源、去向与快照都保留，用户可重试，也可以关掉拆多件还原原稿再存。
-            let residuals = capture.rollback(captured)
+            var residuals = capture.rollback(captured)
             if let rollback = error as? CaptureRollbackFailure {
                 residuals.append(contentsOf: rollback.residuals)
             }
