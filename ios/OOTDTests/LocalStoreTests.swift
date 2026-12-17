@@ -207,7 +207,7 @@ final class LocalStoreTests: XCTestCase {
     // MARK: - 媒体文件
 
     @MainActor
-    func testDeleteItemRemovesMediaFiles() throws {
+    func testDeleteItemMovesToTrashAndPurgeRemovesMediaFiles() throws {
         let (store, media, _) = try makeStore()
         let id = UUID().uuidString.lowercased()
         let data = Data([0xFF, 0xD8, 0xFF, 0xD9])
@@ -233,13 +233,22 @@ final class LocalStoreTests: XCTestCase {
         XCTAssertEqual(store.item(id: id)?.cutoutStatus, "done")
         XCTAssertTrue(media.exists(cutout))
 
+        // 删除 = 进回收站：衣橱看不到，但媒体文件仍在。
         try store.deleteItems(ids: [id])
+        XCTAssertTrue(store.wardrobeItems().isEmpty)
+        XCTAssertEqual(try store.trashItems().count, 1)
+        XCTAssertTrue(media.exists(paths.original))
+        XCTAssertTrue(media.exists(paths.preview))
+        XCTAssertTrue(media.exists(paths.thumb))
+        XCTAssertTrue(media.exists(cutout))
 
+        // 彻底删除才删媒体文件。
+        try store.purgeTrashItem(id: id)
+        XCTAssertTrue(try store.trashItems().isEmpty)
         XCTAssertFalse(media.exists(paths.original))
         XCTAssertFalse(media.exists(paths.preview))
         XCTAssertFalse(media.exists(paths.thumb))
         XCTAssertFalse(media.exists(cutout))
-        XCTAssertTrue(store.wardrobeItems().isEmpty)
     }
 
     @MainActor
@@ -512,3 +521,4 @@ final class LocalStoreTests: XCTestCase {
         XCTAssertEqual(store.wardrobeItems().map(\.id), ["item-a"])
     }
 }
+

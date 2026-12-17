@@ -240,12 +240,57 @@ struct PackingSummary: Equatable, Sendable, Codable {
 }
 
 /// 对齐 `server/src/services/packing.ts` 的 `packing()` 输出。
+///
+/// V2.3 追加 `tendency` / `themeColor` / `themeEmpty` / `skippedLookIds`。
+/// 四个字段在 `init(from:)` 里都有缺省值，旧黄金向量（没有这些键）解出的期望值
+/// 与默认极简打包结果完全相等，因此既有对拍不变。
 struct PackingResult: Equatable, Sendable, Codable {
     var season: String
     var nights: Int
     var summary: PackingSummary
     var items: [PackingItemRow]
     var looks: [PackingLookRow]
+    var tendency: TripTendency
+    var themeColor: String?
+    var themeEmpty: Bool
+    var skippedLookIds: [String]
+
+    enum CodingKeys: String, CodingKey {
+        case season, nights, summary, items, looks, tendency, themeColor, themeEmpty, skippedLookIds
+    }
+
+    init(season: String,
+         nights: Int,
+         summary: PackingSummary,
+         items: [PackingItemRow],
+         looks: [PackingLookRow],
+         tendency: TripTendency = .minimal,
+         themeColor: String? = nil,
+         themeEmpty: Bool = false,
+         skippedLookIds: [String] = []) {
+        self.season = season
+        self.nights = nights
+        self.summary = summary
+        self.items = items
+        self.looks = looks
+        self.tendency = tendency
+        self.themeColor = themeColor
+        self.themeEmpty = themeEmpty
+        self.skippedLookIds = skippedLookIds
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        season = try container.decode(String.self, forKey: .season)
+        nights = try container.decode(Int.self, forKey: .nights)
+        summary = try container.decode(PackingSummary.self, forKey: .summary)
+        items = try container.decode([PackingItemRow].self, forKey: .items)
+        looks = try container.decode([PackingLookRow].self, forKey: .looks)
+        tendency = try container.decodeIfPresent(TripTendency.self, forKey: .tendency) ?? .minimal
+        themeColor = try container.decodeIfPresent(String.self, forKey: .themeColor)
+        themeEmpty = try container.decodeIfPresent(Bool.self, forKey: .themeEmpty) ?? false
+        skippedLookIds = try container.decodeIfPresent([String].self, forKey: .skippedLookIds) ?? []
+    }
 }
 
 /// 对齐 `server/src/services/declutter.ts` 的 `declutter()` 输出。

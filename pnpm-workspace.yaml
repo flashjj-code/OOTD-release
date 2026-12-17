@@ -1,7 +1,0 @@
-allowBuilds:
-  better-sqlite3: true
-  esbuild: true
-  sharp: true
-  onnxruntime-node: false
-overrides:
-  '@imgly/background-removal-node>sharp': ^0.34.0

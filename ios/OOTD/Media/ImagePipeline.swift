@@ -44,10 +44,12 @@ enum ImagePipeline {
     }
 
     /// 图片字节（相册导出的 JPEG/HEIC/PNG）准备三档。
+    /// 解码并方向归正后先自动去纯色黑/白边框（B8 `BorderTrimmer`），再生成三档；
+    /// 原图与 preview/thumb 共用裁剪后的同一像素边界。
     @MainActor
     static func prepare(data: Data, store: MediaStore) throws -> PreparedPhoto {
         let id = UUID().uuidString.lowercased()
-        let tier = try tierJPEGs(from: data)
+        let tier = try preparedTierJPEGs(from: data)
         let original = try store.writeTempJPEG(tier.original, prefix: id + "-original")
         let preview = try store.writeTempJPEG(tier.preview, prefix: id + "-preview")
         let thumb = try store.writeTempJPEG(tier.thumb, prefix: id + "-thumb")
@@ -173,7 +175,62 @@ enum ImagePipeline {
         }
     }
 
-    /// 同一份字节产出三档 JPEG 数据（不落盘，隔离性与线程无关）。
+    /// 入库前的三档：一份字节解码、方向归正（长边限 2400）→ 去纯色黑/白边框（B8）→
+    /// 按裁剪后的同一像素边界产出三档 JPEG 数据（不落盘，隔离性与线程无关）。
+    private static func preparedTierJPEGs(from data: Data) throws -> TierData {
+        try autoreleasepool { () throws -> TierData in
+            let upright = try decodedImage(data: data, longEdge: decodeLimit)
+            // B8：在生成三档之前调用 BorderTrimmer.trim；不缩放、不补边。
+            let trimmed = BorderTrimmer.trim(upright).image
+            return try tierJPEGs(from: trimmed)
+        }
+    }
+
+    /// 从已解码、方向已归正的像素图按既有档位（长边 1800 / 1200 / 320）等比缩放并编码三档；
+    /// 小于档位长边的图不放大。质量与档位定义见 `tiers`。
+    private static func tierJPEGs(from image: CGImage) throws -> TierData {
+        try autoreleasepool { () throws -> TierData in
+            var collected: [String: Data] = [:]
+            for tier in tiers {
+                let scaled = try scaledImage(image, longEdge: tier.edge)
+                guard let jpeg = encodeJPEG(scaled, quality: tier.quality) else { throw AppFailure.invalid }
+                collected[tier.name] = jpeg
+            }
+            guard let original = collected["original"],
+                  let preview = collected["preview"],
+                  let thumb = collected["thumb"] else {
+                throw AppFailure.invalid
+            }
+            return TierData(original: original, preview: preview, thumb: thumb)
+        }
+    }
+
+    /// 按长边等比缩小（不放大），与既有的三档像素档位一致。
+    private static func scaledImage(_ image: CGImage, longEdge: Int) throws -> CGImage {
+        let width = image.width
+        let height = image.height
+        let longSide = max(width, height)
+        guard longSide > longEdge, longEdge > 0 else { return image }
+        let factor = CGFloat(longEdge) / CGFloat(longSide)
+        let targetWidth = max(1, Int((CGFloat(width) * factor).rounded()))
+        let targetHeight = max(1, Int((CGFloat(height) * factor).rounded()))
+        guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(data: nil,
+                                      width: targetWidth,
+                                      height: targetHeight,
+                                      bitsPerComponent: 8,
+                                      bytesPerRow: 0,
+                                      space: colorSpace,
+                                      bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else {
+            throw AppFailure.invalid
+        }
+        context.interpolationQuality = .high
+        context.draw(image, in: CGRect(x: 0, y: 0, width: targetWidth, height: targetHeight))
+        guard let scaled = context.makeImage() else { throw AppFailure.invalid }
+        return scaled
+    }
+
+    /// 同一份字节产出三档 JPEG 数据（裁切路径沿用，不重复去边；不落盘，隔离性与线程无关）。
     private static func tierJPEGs(from data: Data) throws -> TierData {
         try autoreleasepool { () throws -> TierData in
             let sourceOptions: [CFString: Any] = [kCGImageSourceShouldCache: true]

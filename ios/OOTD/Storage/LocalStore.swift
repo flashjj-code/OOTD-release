@@ -48,6 +48,8 @@ final class LocalStore {
         LocalSettings.visionProviderKey,
         LocalSettings.visionModelKey,
         LocalSettings.localServerAddressKey,
+        LocalSettings.aiReadEnabledKey,
+        LocalSettings.aiWriteEnabledKey,
     ]
 
     private static let backupSettingKeys: [String] = LocalSettings.backupSettingKeys
@@ -60,20 +62,21 @@ final class LocalStore {
         self.context = context
     }
 
-    /// 落盘到 `MediaStore.storeURL`。
+    /// 落盘到 `MediaStore.storeURL`（V2 结构 + V1→V2 轻量迁移）。
     static func persistent(media: MediaStore) throws -> LocalStore {
         try media.prepare()
         let configuration = ModelConfiguration(url: media.storeURL)
-        let container = try ModelContainer(for: Schema(versionedSchema: OOTDSchemaV1.self),
+        let container = try ModelContainer(for: Schema(versionedSchema: OOTDSchemaV2.self),
+                                           migrationPlan: OOTDMigrationPlan.self,
                                            configurations: [configuration])
         return LocalStore(container: container, media: media)
     }
 
-    /// 内存库，供测试与预览使用。
+    /// 内存库，供测试与预览使用（V2 结构）。
     static func inMemory(media: MediaStore) throws -> LocalStore {
         try media.prepare()
         let configuration = ModelConfiguration(isStoredInMemoryOnly: true)
-        let container = try ModelContainer(for: Schema(versionedSchema: OOTDSchemaV1.self),
+        let container = try ModelContainer(for: Schema(versionedSchema: OOTDSchemaV2.self),
                                            configurations: [configuration])
         return LocalStore(container: container, media: media)
     }
@@ -81,7 +84,7 @@ final class LocalStore {
     /// App 启动兜底：内存库，永不抛错。
     static func fallback(media: MediaStore) -> LocalStore {
         let configuration = ModelConfiguration(isStoredInMemoryOnly: true)
-        let container = try! ModelContainer(for: Schema(versionedSchema: OOTDSchemaV1.self),
+        let container = try! ModelContainer(for: Schema(versionedSchema: OOTDSchemaV2.self),
                                             configurations: [configuration])
         return LocalStore(container: container, media: media)
     }
@@ -108,6 +111,12 @@ final class LocalStore {
         }
         result.visionModel = values[LocalSettings.visionModelKey] ?? ""
         result.localServerAddress = values[LocalSettings.localServerAddressKey] ?? ""
+        if let read = values[LocalSettings.aiReadEnabledKey] {
+            result.aiReadEnabled = (read == "true")
+        }
+        if let write = values[LocalSettings.aiWriteEnabledKey] {
+            result.aiWriteEnabled = (write == "true")
+        }
         return result
     }
 
@@ -189,13 +198,27 @@ final class LocalStore {
         }
     }
 
-    /// 删单品：事务内删实体并把指向它的 manual 槽位恢复成 auto，事务提交后删媒体文件。
-    func deleteItems(ids: [String]) throws {
+    /// 删单品（软删）：事务内把单品移入回收站（**保留媒体文件**），并把指向它的 manual 槽位恢复成 auto。
+    /// 不存在的 id 静默忽略（与旧行为一致）；AI 接口的「全有或全无 / not_found」由服务层先校验。
+    /// 同一 id 已在回收站里 → `AppFailure.conflict`（拒绝再次软删，保留旧快照，不覆盖）。
+    func deleteItems(ids: [String], source: String = TrashSource.app.rawValue, now: Date = Date()) throws {
         let wanted = Set(ids)
         guard !wanted.isEmpty else { return }
         let entities = fetchItems().filter { wanted.contains($0.id) }
         guard !entities.isEmpty else { return }
-        let paths = entities.flatMap { mediaPaths(for: $0) }
+        let purgeAt = now.addingTimeInterval(30 * 86400)
+        let normalizedSource = normalizedTrashSource(source)
+        // 循环外取一次已有回收站记录（避免每件都 fetch）；查询失败必须抛出，不能当空。
+        let existingTrashById: [String: DeletedWardrobeItemEntity]
+        do {
+            existingTrashById = Dictionary(try fetchTrash().map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        } catch {
+            throw AppFailure.storage
+        }
+        // 同一 id 已在最近删除里：再次软删会覆盖旧快照（旧删除时间/来源丢失），拒绝并保留旧快照。
+        if entities.contains(where: { existingTrashById[$0.id] != nil }) {
+            throw AppFailure.conflict
+        }
         do {
             try transaction {
                 for slot in manualSlotEntities() {
@@ -204,13 +227,128 @@ final class LocalStore {
                     slot.overrideItemId = nil
                 }
                 for entity in entities {
+                    let trashed = DeletedWardrobeItemEntity(
+                        id: entity.id,
+                        styleType: entity.styleType,
+                        colorName: entity.colorName,
+                        colorHex: entity.colorHex,
+                        mappedPresetColor: entity.mappedPresetColor,
+                        fit: entity.fit,
+                        layers: entity.layers,
+                        cutoutStatus: entity.cutoutStatus,
+                        originalImagePath: entity.originalImagePath,
+                        previewImagePath: entity.previewImagePath,
+                        thumbImagePath: entity.thumbImagePath,
+                        cutoutImagePath: entity.cutoutImagePath,
+                        createdAt: entity.createdAt,
+                        updatedAt: now,
+                        deletedAt: now,
+                        autoPurgeAt: purgeAt,
+                        source: normalizedSource)
+                    context.insert(trashed)
                     context.delete(entity)
                 }
             }
         } catch {
             throw AppFailure.storage
         }
-        media.removeFiles(paths)
+    }
+
+    // MARK: - 最近删除（回收站）
+
+    /// 回收站列表：最近删除在前（`deletedAt` 降序，同时刻按 id）。查询失败抛出，不当作空。
+    func trashItems() throws -> [TrashedItem] {
+        try fetchTrash().map { trashItem($0) }.sorted { lhs, rhs in
+            if lhs.deletedAt != rhs.deletedAt { return lhs.deletedAt > rhs.deletedAt }
+            return lhs.id < rhs.id
+        }
+    }
+
+    func trashCount() throws -> Int { try fetchTrash().count }
+
+    /// 找回：原 id 已存在 → `AppFailure.exists`；已过期未清理 → 先清理再 `AppFailure.notFound`。
+    /// 只恢复单品本身；灵感里原来的手动指定不恢复（删除时已被清成 auto）。
+    @discardableResult
+    func restoreTrashItem(id: String, now: Date = Date()) throws -> TrashedItem {
+        let entity = try trashEntity(id: id)
+        if entity.autoPurgeAt <= now {
+            // 过期未清理：先清掉快照；只删不再被在用单品/灵感/其他回收站快照引用的文件。
+            let candidates = mediaPaths(for: entity)
+            let referenced = try referencedMediaPathsOrThrow(excludingTrashIds: [entity.id])
+            do {
+                try transaction { context.delete(entity) }
+            } catch {
+                throw AppFailure.storage
+            }
+            media.removeFiles(candidates.filter { !referenced.contains($0) })
+            throw AppFailure.notFound
+        }
+        if fetchItems().contains(where: { $0.id == id }) { throw AppFailure.exists }
+        let restored = trashItem(entity)
+        do {
+            try transaction {
+                let item = WardrobeItemEntity(id: entity.id,
+                                              styleType: entity.styleType,
+                                              colorName: entity.colorName,
+                                              colorHex: entity.colorHex,
+                                              mappedPresetColor: entity.mappedPresetColor,
+                                              fit: entity.fit,
+                                              layers: entity.layers,
+                                              originalImagePath: entity.originalImagePath,
+                                              previewImagePath: entity.previewImagePath,
+                                              thumbImagePath: entity.thumbImagePath,
+                                              cutoutImagePath: entity.cutoutImagePath,
+                                              cutoutStatus: entity.cutoutStatus,
+                                              createdAt: entity.createdAt,
+                                              updatedAt: now)
+                context.insert(item)
+                context.delete(entity)
+            }
+        } catch {
+            throw AppFailure.storage
+        }
+        return restored
+    }
+
+    /// 彻底删除：删回收站实体；**只删不再被任何在用单品/灵感/其他回收站快照引用的媒体文件**
+    /// （同 id 重建复用图片、或另一条记录仍引用同一相对路径时，文件必须留着）。
+    func purgeTrashItem(id: String) throws {
+        let entity = try trashEntity(id: id)
+        let candidates = mediaPaths(for: entity)
+        // 事务前算引用集：此时要删的快照仍在库里，按 id 排除它。
+        let referenced = try referencedMediaPathsOrThrow(excludingTrashIds: [entity.id])
+        do {
+            try transaction { context.delete(entity) }
+        } catch {
+            throw AppFailure.storage
+        }
+        media.removeFiles(candidates.filter { !referenced.contains($0) })
+    }
+
+    /// 到期清理（幂等）：`autoPurgeAt <= now` 的全部删实体，再删不再被引用的文件；返回清理件数。
+    /// 回收站查询失败会抛出 `AppFailure.storage`，不会把查询异常当空。
+    @discardableResult
+    func purgeExpiredTrash(now: Date = Date()) throws -> Int {
+        let all: [DeletedWardrobeItemEntity]
+        do {
+            all = try fetchTrash()
+        } catch {
+            throw AppFailure.storage
+        }
+        let expired = all.filter { $0.autoPurgeAt <= now }
+        guard !expired.isEmpty else { return 0 }
+        let expiredIds = Set(expired.map(\.id))
+        let candidates = expired.flatMap { mediaPaths(for: $0) }
+        let referenced = try referencedMediaPathsOrThrow(excludingTrashIds: expiredIds)
+        do {
+            try transaction {
+                for entity in expired { context.delete(entity) }
+            }
+        } catch {
+            throw AppFailure.storage
+        }
+        media.removeFiles(candidates.filter { !referenced.contains($0) })
+        return expired.count
     }
 
     func batchUpdate(ids: [String], patch: ItemPatch) throws {
@@ -476,13 +614,21 @@ final class LocalStore {
         NeedsEngine.scan(slots: engineSlots(season: season), items: engineItems())
     }
 
-    func packing(season: String, nights: Int) -> PackingResult {
+    /// 出游打包（V2.3 B5/B6 扩参：倾向、主题色、自选灵感；缺省值与旧调用完全兼容）。
+    func packing(season: String,
+                 nights: Int,
+                 tendency: TripTendency = .minimal,
+                 themeColor: String? = nil,
+                 selectedLookIds: Set<String>? = nil) -> PackingResult {
         let seasonLooks = looks(season: season)
         return PackingEngine.plan(season: season,
                                   nights: nights,
                                   covers: seasonLooks.map(\.cover),
                                   slots: seasonLooks.flatMap { $0.slots.map(\.engine) },
-                                  items: engineItems())
+                                  items: engineItems(),
+                                  tendency: tendency,
+                                  themeColor: themeColor,
+                                  selectedLookIds: selectedLookIds)
     }
 
     func declutter(nowMs: Int64) -> DeclutterOutcome {
@@ -560,6 +706,13 @@ final class LocalStore {
         let existingItems = fetchItems()
         let existingLooks = fetchLooks()
         let existingSettings = fetchSettings()
+        let existingTrash: [DeletedWardrobeItemEntity]
+        do {
+            existingTrash = try fetchTrash()
+        } catch {
+            // 查询失败必须传播：调用方（BackupService）会回滚数据库与媒体，不能把异常当空继续导入。
+            throw AppFailure.storage
+        }
         let incomingItemIds = Set(data.wardrobeItems.map(\.id))
         let incomingLookIds = Set(data.looks.map(\.id))
         do {
@@ -639,6 +792,13 @@ final class LocalStore {
                 }
                 for (key, value) in incomingSettings {
                     upsertSetting(key, value, into: existingSettings)
+                }
+                // 回收站不进备份：导入会用备份整体覆盖，清空回收站记录。
+                // 这里**不删文件**：BackupService 导入时先把旧 Media 整体移到 rollback 目录、把备份解出的新 Media 换入 live，
+                // 旧回收站的文件已随 rollback 一起丢弃；而且同名相对路径此时可能正是刚随备份恢复回来的单品图片，
+                // 在这里 removeFiles 会把刚导入的单品图片删坏（盲审 M1）。
+                for entity in existingTrash {
+                    context.delete(entity)
                 }
             }
         } catch {
@@ -886,6 +1046,85 @@ final class LocalStore {
             .filter { !$0.isEmpty }
     }
 
+    /// 测试注入：模拟回收站查询失败（验证导入/清理不会把查询异常当空）。
+    var trashFetchFailureForTesting: Error?
+
+    /// 取回收站实体；查询失败直接抛出（**不能当空**：导入/清理若把异常当空，会漏删旧记录或留下悬空路径）。
+    private func fetchTrash() throws -> [DeletedWardrobeItemEntity] {
+        if let failure = trashFetchFailureForTesting { throw failure }
+        return try context.fetch(FetchDescriptor<DeletedWardrobeItemEntity>())
+    }
+
+    /// 按 id 取一条回收站实体；查不到 → `AppFailure.notFound`，查询异常 → `AppFailure.storage`。
+    private func trashEntity(id: String) throws -> DeletedWardrobeItemEntity {
+        let all: [DeletedWardrobeItemEntity]
+        do {
+            all = try fetchTrash()
+        } catch {
+            throw AppFailure.storage
+        }
+        guard let entity = all.first(where: { $0.id == id }) else { throw AppFailure.notFound }
+        return entity
+    }
+
+    /// 仍被引用的媒体路径：在用单品四路 + 灵感三路 + 回收站快照（排除即将删除的快照 id）。
+    /// 查询异常 → `AppFailure.storage`（调用方不得把异常当空去删文件）。
+    private func referencedMediaPathsOrThrow(excludingTrashIds: Set<String> = []) throws -> Set<String> {
+        var paths = Set<String>()
+        for item in fetchItems() {
+            for path in mediaPaths(for: item) { paths.insert(path) }
+        }
+        for look in fetchLooks() {
+            for path in [look.coverImagePath, look.previewImagePath, look.thumbImagePath] where !path.isEmpty {
+                paths.insert(path)
+            }
+        }
+        let trash: [DeletedWardrobeItemEntity]
+        do {
+            trash = try fetchTrash()
+        } catch {
+            throw AppFailure.storage
+        }
+        for entity in trash where !excludingTrashIds.contains(entity.id) {
+            for path in mediaPaths(for: entity) { paths.insert(path) }
+        }
+        return paths
+    }
+
+    private func trashItem(_ entity: DeletedWardrobeItemEntity) -> TrashedItem {
+        TrashedItem(id: entity.id,
+                    styleType: entity.styleType,
+                    colorName: entity.colorName,
+                    colorHex: entity.colorHex,
+                    mappedPresetColor: entity.mappedPresetColor,
+                    fit: entity.fit,
+                    layers: entity.layers,
+                    cutoutStatus: entity.cutoutStatus,
+                    originalImagePath: entity.originalImagePath,
+                    previewImagePath: entity.previewImagePath,
+                    thumbImagePath: entity.thumbImagePath,
+                    cutoutImagePath: entity.cutoutImagePath,
+                    createdAt: entity.createdAt,
+                    updatedAt: entity.updatedAt,
+                    deletedAt: entity.deletedAt,
+                    autoPurgeAt: entity.autoPurgeAt,
+                    source: entity.source)
+    }
+
+    /// 回收站快照的媒体路径（与单品同一套：原图/预览/缩略/抠图）。
+    private func mediaPaths(for entity: DeletedWardrobeItemEntity) -> [String] {
+        [entity.originalImagePath,
+         entity.previewImagePath,
+         entity.thumbImagePath,
+         entity.cutoutImagePath ?? ""]
+            .filter { !$0.isEmpty }
+    }
+
+    private func normalizedTrashSource(_ source: String) -> String {
+        let value = source.trimmingCharacters(in: .whitespacesAndNewlines)
+        return TrashSource(rawValue: value)?.rawValue ?? TrashSource.app.rawValue
+    }
+
     // MARK: - 设置读写细节
 
     private func settingValues() -> [String: String] {
@@ -903,7 +1142,9 @@ final class LocalStore {
          (LocalSettings.visionModeKey, settings.visionMode),
          (LocalSettings.visionProviderKey, settings.visionProvider),
          (LocalSettings.visionModelKey, settings.visionModel),
-         (LocalSettings.localServerAddressKey, settings.localServerAddress)]
+         (LocalSettings.localServerAddressKey, settings.localServerAddress),
+         (LocalSettings.aiReadEnabledKey, settings.aiReadEnabled ? "true" : "false"),
+         (LocalSettings.aiWriteEnabledKey, settings.aiWriteEnabled ? "true" : "false")]
     }
 
     private func upsertSetting(_ key: String, _ value: String, into existing: [AppSettingEntity]) {

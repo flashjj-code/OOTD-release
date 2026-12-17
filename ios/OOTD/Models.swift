@@ -195,6 +195,31 @@ struct PackingPlan: Equatable {
     let summary: Summary
     let items: [Entry]
     let looks: [Outfit]
+    /// V2.3 B5/B6：倾向、主题色（`ColorEngine.group` 原值）、主题色无候选、被跳过的零匹配灵感。
+    let tendency: TripTendency
+    let themeColor: String?
+    let themeEmpty: Bool
+    let skippedLookIds: [String]
+
+    init(season: String,
+         nights: Int,
+         summary: Summary,
+         items: [Entry],
+         looks: [Outfit],
+         tendency: TripTendency = .minimal,
+         themeColor: String? = nil,
+         themeEmpty: Bool = false,
+         skippedLookIds: [String] = []) {
+        self.season = season
+        self.nights = nights
+        self.summary = summary
+        self.items = items
+        self.looks = looks
+        self.tendency = tendency
+        self.themeColor = themeColor
+        self.themeEmpty = themeEmpty
+        self.skippedLookIds = skippedLookIds
+    }
 }
 
 struct DeclutterResult: Equatable {
@@ -357,6 +382,9 @@ struct LocalSettings: Equatable {
     var visionProvider: String = "zhipu"
     var visionModel: String = "glm-4v-flash"
     var localServerAddress: String = ""
+    /// AI 助手接口开关（B4）：查看默认开、改动默认关；两者都不进备份。
+    var aiReadEnabled: Bool = true
+    var aiWriteEnabled: Bool = false
 
     static let seasonKey = "season"
     static let tripSeasonKey = "tripSeason"
@@ -365,7 +393,47 @@ struct LocalSettings: Equatable {
     static let visionProviderKey = "visionProvider"
     static let visionModelKey = "visionModel"
     static let localServerAddressKey = "localServerAddress"
+    static let aiReadEnabledKey = "aiReadEnabled"
+    static let aiWriteEnabledKey = "aiWriteEnabled"
     static let backupSettingKeys = ["season", "tripSeason", "visionProvider", "visionModel", "visionEnabled"]
+}
+
+// MARK: - 回收站记录（对外值类型）
+
+/// 删除来源（审计用）：App 内删除 / AI 接口 / 拍合照删多件。
+enum TrashSource: String, Equatable, Sendable {
+    case app
+    case ai
+    case photo
+}
+
+/// 回收站里一件单品的快照（`DeletedWardrobeItemEntity` 的值类型）。
+struct TrashedItem: Identifiable, Equatable, Sendable {
+    var id: String
+    var styleType: String
+    var colorName: String
+    var colorHex: String
+    var mappedPresetColor: String?
+    var fit: String
+    var layers: [String]
+    var cutoutStatus: String
+    var originalImagePath: String
+    var previewImagePath: String
+    var thumbImagePath: String
+    var cutoutImagePath: String?
+    var createdAt: Date
+    var updatedAt: Date
+    var deletedAt: Date
+    var autoPurgeAt: Date
+    var source: String
+
+    var title: String { colorName + styleType }
+
+    /// 剩余天数：向上取整，刚删 = 30，到期当天 = 0（已过期为负数，由清理逻辑兜底）。
+    func daysLeft(now: Date = Date()) -> Int {
+        let seconds = autoPurgeAt.timeIntervalSince(now)
+        return max(0, Int(ceil(seconds / 86400.0)))
+    }
 }
 
 // MARK: - 入库草稿
@@ -482,12 +550,21 @@ enum AppFailure: Error, Equatable {
     case network
     case vision
     case storage
+    /// 找回时原 id 已存在（不覆盖）。
+    case exists
+    /// 回收站里找不到该单品（或已过期被清理）。
+    case notFound
+    /// 同一 id 已在最近删除里：再次软删会覆盖旧快照，拒绝。
+    case conflict
 
     var message: String {
         switch self {
         case .invalid, .storage: return "重试"
         case .network: return "连接失败"
         case .vision: return "识图失败"
+        case .exists: return "该单品已存在"
+        case .notFound: return "找不到该单品"
+        case .conflict: return "该单品已在最近删除里"
         }
     }
 }

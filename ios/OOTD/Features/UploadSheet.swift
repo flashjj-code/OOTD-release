@@ -817,7 +817,7 @@ struct UploadSheet: View {
 }
 
 /// 全屏查看原图：按 original 路径加载较大边长；捏合/拖动分别累计基准值并收敛边界；
-/// 双击复位，工具栏关闭按钮带 VoiceOver 标签。
+/// 画面任意处单击关闭、双击复位，工具栏关闭按钮带 VoiceOver 标签。
 @MainActor
 struct PreviewZoomPhoto: View {
     let payload: ZoomPhoto
@@ -840,7 +840,6 @@ struct PreviewZoomPhoto: View {
                         .scaleEffect(scale)
                         .offset(offset)
                         .gesture(zoom.simultaneously(with: pan))
-                        .onTapGesture(count: 2) { reset() }
                         .accessibilityLabel(payload.label)
                         .accessibilityIdentifier("zoom-image")
                         .acceptancePixels(image, zoomScale: scale)
@@ -848,6 +847,12 @@ struct PreviewZoomPhoto: View {
                     ProgressView().tint(Color.paper)
                 }
             }
+            // 单击关闭（黑底与图片都算，缩放与否都生效）；双击复位先挂，双击优先消歧，单击约延迟 0.25s。
+            // 拖动/捏合仍由图片上的 simultaneously 手势处理，不会误触单击。
+            .onTapGesture(count: 2) { reset() }
+            .onTapGesture { dismiss() }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("zoom-dismiss-tap")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") { dismiss() }

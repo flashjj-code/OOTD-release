@@ -30,8 +30,11 @@ final class Catalog: ObservableObject {
     @Published var showingIngest = false
     @Published var closetSelecting = false
     @Published var closetSelection = Set<String>()
+    /// 加号连线/去向提示状态（B9）：nil = 未触发，0 = 灵感库，1 = 衣橱。
+    @Published var addingDestination: Int? = nil
 
     private var timer: Task<Void, Never>?
+    private var storeObserver: NSObjectProtocol?
     private let images = NSCache<NSString, UIImage>()
 
     /// 多选操作态：进入多选并已选中至少 1 件时为真。
@@ -59,6 +62,12 @@ final class Catalog: ObservableObject {
             self.reload()
             self.notify(isLook ? "已存为灵感" : "已放进衣橱 · \(count) 件")
         }
+        // AI 写操作（App Intent）在主线程 post；前台 `Catalog` 收到后刷新。
+        storeObserver = NotificationCenter.default.addObserver(forName: .ootdStoreChanged,
+                                                               object: nil,
+                                                               queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.reload() }
+        }
         reload()
     }
 
@@ -77,6 +86,8 @@ final class Catalog: ObservableObject {
 
     func start() async {
         media.cleanTemporary(now: Date())
+        // 到期清理是尽力而为：查询失败不阻塞启动，下次进最近删除/衣橱再清。
+        _ = try? store.purgeExpiredTrash()
         reload()
         cutouts.resumePending()
     }
@@ -305,8 +316,37 @@ final class Catalog: ObservableObject {
         reload()
     }
 
-    func deleteItems(_ ids: [String]) throws {
-        try store.deleteItems(ids: ids)
+    func deleteItems(_ ids: [String], source: String = TrashSource.app.rawValue) throws {
+        try store.deleteItems(ids: ids, source: source)
+        reload()
+    }
+
+    // MARK: - 最近删除（回收站）
+
+    /// 回收站列表；查询失败抛出（调用方展示错误/重试，不当作空）。
+    func trashItems() throws -> [TrashedItem] { try store.trashItems() }
+
+    func trashCount() throws -> Int { try store.trashCount() }
+
+    /// 进衣橱 / 进最近删除时幂等清理到期项；查询/清理失败抛出，不吞成 0。
+    @discardableResult
+    func purgeExpiredTrashIfNeeded() throws -> Int {
+        let purged = try store.purgeExpiredTrash()
+        if purged > 0 { reload() }
+        return purged
+    }
+
+    /// 找回单品：只恢复单品本身（灵感手动指定不恢复）；找回后若抠图还是 pending 则重新入队。
+    func restoreTrashItem(_ id: String) throws {
+        let restored = try store.restoreTrashItem(id: id)
+        reload()
+        if restored.cutoutStatus == CutoutQueue.Status.pending {
+            cutouts.enqueue(itemId: restored.id)
+        }
+    }
+
+    func purgeTrashItem(_ id: String) throws {
+        try store.purgeTrashItem(id: id)
         reload()
     }
 
@@ -339,8 +379,16 @@ final class Catalog: ObservableObject {
         }
     }
 
-    func planTrip(season value: String, nights: Int) {
-        let result = store.packing(season: value, nights: nights)
+    func planTrip(season value: String,
+                  nights: Int,
+                  tendency: TripTendency = .minimal,
+                  themeColor: String? = nil,
+                  selectedLookIds: Set<String>? = nil) {
+        let result = store.packing(season: value,
+                                   nights: nights,
+                                   tendency: tendency,
+                                   themeColor: themeColor,
+                                   selectedLookIds: selectedLookIds)
         let items = Dictionary(uniqueKeysWithValues: store.wardrobeItems().map { ($0.id, $0) })
         let entries = result.items.compactMap { row -> PackingPlan.Entry? in
             guard let item = items[row.item.id] else { return nil }
@@ -361,7 +409,30 @@ final class Catalog: ObservableObject {
                                summary: PackingPlan.Summary(itemCount: result.summary.itemCount,
                                                             lookCount: result.summary.lookCount),
                                items: entries,
-                               looks: outfits)
+                               looks: outfits,
+                               tendency: result.tendency,
+                               themeColor: result.themeColor,
+                               themeEmpty: result.themeEmpty,
+                               skippedLookIds: result.skippedLookIds)
+    }
+
+    /// 出游页当前季度（`tripSeason`，可能与灵感库主季度不同）的全部灵感，供「调整灵感」sheet 使用。
+    func tripLooks() -> [Look] {
+        let season = settings.tripSeason
+        let records = store.looks(season: season)
+        let counts = store.lookCounts(season: season)
+        return records.map { record in
+            let value = counts[record.id] ?? Look.Counts(hit: 0, alt: 0, miss: 0)
+            return Look(id: record.id,
+                        thumb_image_path: record.thumbImagePath,
+                        preview_image_path: record.previewImagePath,
+                        counts: value)
+        }
+    }
+
+    /// 衣橱里实际有衣服的色系（B6 主题色色系圆点行数据源；`group` 为 `ColorEngine.group` 原值）。
+    var tripThemeOptions: [ThemeColorOption] {
+        TripTendencyScoring.themeColorOptions(items: store.engineItems())
     }
 
     func declutter() -> DeclutterResult {

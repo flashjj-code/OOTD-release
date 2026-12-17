@@ -15,26 +15,17 @@ struct OOTDApp: App {
     init() {
         #if DEBUG && targetEnvironment(simulator)
         if let scenario = AcceptanceFixture.scenario {
-            _book = StateObject(wrappedValue: AcceptanceFixture.catalog(scenario))
+            let catalog = AcceptanceFixture.catalog(scenario)
+            // 验收用 Catalog 的库同时注入 AppStore：App Intents / 场景测试与前台 Catalog 共用同一个 LocalStore。
+            AppStore.shared.injected = catalog.store
+            _book = StateObject(wrappedValue: catalog)
             return
         }
         #endif
-        let media: MediaStore
-        do {
-            media = try MediaStore()
-        } catch {
-            media = MediaStore(root: URL.temporaryDirectory.appendingPathComponent(MediaStore.folderName))
-        }
-        try? media.prepare()
-        let store: LocalStore
-        if let persistent = try? LocalStore.persistent(media: media) {
-            store = persistent
-        } else if let memory = try? LocalStore.inMemory(media: media) {
-            store = memory
-        } else {
-            store = LocalStore.fallback(media: media)
-        }
-        _book = StateObject(wrappedValue: Catalog(store: store, media: media))
+        // 存储从全进程单例 AppStore 取：Intent 与 App 必须共用同一个 LocalStore/ModelContainer。
+        let fallbackMedia = MediaStore(root: URL.temporaryDirectory.appendingPathComponent(MediaStore.folderName))
+        let store = AppStore.shared.resolved() ?? LocalStore.fallback(media: fallbackMedia)
+        _book = StateObject(wrappedValue: Catalog(store: store, media: store.media))
     }
 
     var body: some Scene {

@@ -15,12 +15,6 @@ enum OOTDSchemaV1: VersionedSchema {
     }
 }
 
-/// 迁移计划：目前只有 1 个版本，暂不设迁移阶段。
-enum OOTDMigrationPlan: SchemaMigrationPlan {
-    static var schemas: [any VersionedSchema.Type] { [OOTDSchemaV1.self] }
-    static var stages: [MigrationStage] { [] }
-}
-
 // MARK: - 单品
 
 @Model

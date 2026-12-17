@@ -1260,15 +1260,15 @@ final class AcceptanceTests: XCTestCase {
         let image = element("zoom-image")
         value(image, pixels + "@1.00")
         capture("before-pinch")
-        // 慢机上 pinch 常不生效：先确认 app 在前台、图片可点，再轻点一次（图片只有双击手势，单击无副作用），
-        // 用更慢的速度捏合，最多重试 2 次（间隔 0.5s），每次 15s 等缩放值变大；仍不生效则记录现场并判红。
+        // 慢机上 pinch 常不生效：先确认 app 在前台、图片可点，再用更慢的速度捏合；
+        // 不能再点图片（B7 起单击会直接关闭大图）。最多重试 2 次（间隔 0.5s），
+        // 每次 15s 等缩放值变大；仍不生效则记录现场并判红。
         var enlarged = false
         for attempt in 0..<3 {
             assertAppForeground("pinch-\(attempt)")
-        if isPlacedAndHittable(image) {
-            image.tap()
-        }
-            image.pinch(withScale: 2, velocity: 0.3)
+            if isPlacedAndHittable(image) {
+                image.pinch(withScale: 2, velocity: 0.3)
+            }
             let changed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
                 let scale = (image.value as? String)?.split(separator: "@").last.flatMap { Double($0) } ?? 0
                 return scale > 1.25

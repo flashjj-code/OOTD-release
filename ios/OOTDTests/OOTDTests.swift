@@ -13,7 +13,7 @@ final class OOTDTests: XCTestCase {
     }
 
     func testTailscalePortInRequests() throws {
-        let host = "example.ts.net"
+        let host = "home.demo.ts.net"
         let original = try XCTUnwrap(APIClient("https://" + host))
         XCTAssertEqual(original.serverKey, host)
         for port in [1, 443, 8443, 65535] {

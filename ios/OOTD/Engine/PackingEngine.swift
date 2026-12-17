@@ -1,6 +1,10 @@
 import Foundation
 
 /// 与 `server/src/services/packing.ts` 对齐的出游打包引擎。
+///
+/// V2.3 B5/B6 扩参：
+/// - `selectedLookIds` 非 nil 时，候选池只取所选灵感；零匹配的所选灵感记入 `skippedLookIds`。
+/// - `tendency` 三倾向：极简（现有算法原样）/ 多面 / 主题色；倾向只在（过滤后的）候选池内生效。
 enum PackingEngine {
     static let groups = ["outer", "top", "bottom", "accessories"]
 
@@ -10,29 +14,43 @@ enum PackingEngine {
         return layers.contains("bottom") ? "bottom" : "accessories"
     }
 
-    private struct AvailableLook {
-        var id: String
-        var thumbImagePath: String
-        var previewImagePath: String
-        var counts: StatusCounts
-        var itemIds: [String]
-    }
-
     private static func coverage(_ counts: StatusCounts) -> Double {
         let total = counts.hit + counts.alt + counts.miss
         guard total > 0 else { return 0 }
         return Double(counts.hit + counts.alt) / Double(total)
     }
 
+    /// 出游打包。
+    ///
+    /// - Parameters:
+    ///   - tendency: 倾向，缺省 `.minimal`（= 2.2.1 现有算法原样，黄金向量不变）。
+    ///   - themeColor: `ColorEngine.group` 原值（含 `custom:名称`）；仅 `.theme` 时生效并回显。
+    ///   - selectedLookIds: 自选灵感 id 集合；nil = 程序推荐。不存在的 id 忽略（界面负责剔除）。
+    ///     非 nil 时零匹配（一件已有单品都匹配不到）的所选灵感不进 `available`，按 `covers` 顺序记入 `skippedLookIds`。
+    ///
+    /// 目标套数：极简/多面 = `min(available.count, nights+1)`；主题色 = `min(候选数, nights+1)`，候选不足不补齐。
     static func plan(season: String,
                      nights: Int,
                      covers: [LookCover],
                      slots: [EngineSlot],
-                     items: [EngineItem]) -> PackingResult {
+                     items: [EngineItem],
+                     tendency: TripTendency = .minimal,
+                     themeColor: String? = nil,
+                     selectedLookIds: Set<String>? = nil) -> PackingResult {
         var grouped = [String: [EngineSlot]]()
         for slot in slots { grouped[slot.lookId, default: []].append(slot) }
 
-        let available = covers.compactMap { cover -> AvailableLook? in
+        // B5：非 nil 时候选池只取所选灵感，按 `covers` 顺序保留（不存在的 id 不在 covers 里，自然忽略）。
+        let considered: [LookCover]
+        if let selectedLookIds {
+            considered = covers.filter { selectedLookIds.contains($0.id) }
+        } else {
+            considered = covers
+        }
+
+        var skippedLookIds = [String]()
+        var available = [PackingCandidate]()
+        for cover in considered {
             let rows = MatcherEngine.match(slots: grouped[cover.id] ?? [], items: items)
             var counts = StatusCounts()
             var itemIds = [String]()
@@ -47,63 +65,38 @@ enum PackingEngine {
                     itemIds.append(item.id)
                 }
             }
-            guard !itemIds.isEmpty else { return nil }
-            return AvailableLook(id: cover.id,
-                                 thumbImagePath: cover.thumbImagePath,
-                                 previewImagePath: cover.previewImagePath,
-                                 counts: counts,
-                                 itemIds: itemIds)
+            guard !itemIds.isEmpty else {
+                // B5：自选时零匹配的所选灵感可见地跳过；程序推荐保持旧行为静默剔除（黄金向量不变）。
+                if selectedLookIds != nil { skippedLookIds.append(cover.id) }
+                continue
+            }
+            available.append(PackingCandidate(id: cover.id,
+                                              thumbImagePath: cover.thumbImagePath,
+                                              previewImagePath: cover.previewImagePath,
+                                              counts: counts,
+                                              itemIds: itemIds))
         }
 
-        let target = min(available.count, nights + 1)
-        var pool = available.filter { $0.counts.miss == 0 }
-        if pool.count < target {
-            let incomplete = available.enumerated()
-                .filter { $0.element.counts.miss > 0 }
-                .sorted { lhs, rhs in
-                    if lhs.element.counts.miss != rhs.element.counts.miss {
-                        return lhs.element.counts.miss < rhs.element.counts.miss
-                    }
-                    let left = coverage(lhs.element.counts)
-                    let right = coverage(rhs.element.counts)
-                    if left != right { return left > right }
-                    if lhs.element.id != rhs.element.id { return lhs.element.id < rhs.element.id }
-                    return lhs.offset < rhs.offset
-                }
-                .map(\.element)
-            pool.append(contentsOf: incomplete.prefix(max(0, target - pool.count)))
-        }
-
-        var frequency = [String: Int]()
-        for look in pool {
-            for id in look.itemIds { frequency[id, default: 0] += 1 }
+        // 倾向只在过滤后的池内生效（B6 与 B5 组合）。
+        let looks: [PackingCandidate]
+        var themeEmpty = false
+        switch tendency {
+        case .minimal:
+            looks = minimalSelection(available: available, target: min(available.count, nights + 1))
+        case .versatile:
+            looks = TripTendencyScoring.versatileSelection(available: available,
+                                                           target: min(available.count, nights + 1))
+        case .theme:
+            let candidates = TripTendencyScoring.themeRanked(available: available,
+                                                             themeColor: themeColor,
+                                                             items: items)
+            themeEmpty = candidates.isEmpty
+            looks = Array(candidates.prefix(min(candidates.count, nights + 1)))
         }
 
         var packed = [String: [String]]()
-        var looks = [AvailableLook]()
-        while looks.count < target {
-            let first = looks.isEmpty
-            let scored = pool.enumerated().map { offset, look -> (offset: Int, look: AvailableLook, cost: Int, tie: Int) in
-                let reuse = look.itemIds.filter { packed[$0] != nil }.count
-                let shared = first ? look.itemIds.reduce(0) { $0 + (frequency[$1] ?? 0) - 1 } : 0
-                let cost = first ? -shared : look.itemIds.count - reuse
-                let tie = first ? look.counts.hit : reuse
-                return (offset, look, cost, tie)
-            }
-            guard let winner = scored.sorted(by: { lhs, rhs in
-                if lhs.cost != rhs.cost { return lhs.cost < rhs.cost }
-                if lhs.look.counts.miss != rhs.look.counts.miss {
-                    return lhs.look.counts.miss < rhs.look.counts.miss
-                }
-                if lhs.tie != rhs.tie { return lhs.tie > rhs.tie }
-                if lhs.look.id != rhs.look.id { return lhs.look.id < rhs.look.id }
-                return lhs.offset < rhs.offset
-            }).first else { break }
-            pool.remove(at: winner.offset)
-            looks.append(winner.look)
-            for id in winner.look.itemIds {
-                packed[id, default: []].append(winner.look.id)
-            }
+        for look in looks {
+            for id in look.itemIds { packed[id, default: []].append(look.id) }
         }
 
         let list = items.enumerated()
@@ -135,6 +128,66 @@ enum PackingEngine {
                                                 previewImagePath: $0.previewImagePath,
                                                 counts: $0.counts,
                                                 itemIds: $0.itemIds)
-                             })
+                             },
+                             tendency: tendency,
+                             themeColor: tendency == .theme ? themeColor : nil,
+                             themeEmpty: themeEmpty,
+                             skippedLookIds: skippedLookIds)
+    }
+
+    /// 极简：2.2.1 现有算法原样搬入——先用无缺失灵感，再按缺失数补足 target；贪心选套
+    /// （首套最大化复用、之后最小化「新增件数」= `itemIds.count − reuse`）。
+    /// 排序与兜底必须与旧实现逐行一致（黄金向量对拍）。
+    private static func minimalSelection(available: [PackingCandidate], target: Int) -> [PackingCandidate] {
+        var pool = available.filter { $0.counts.miss == 0 }
+        if pool.count < target {
+            let incomplete = available.enumerated()
+                .filter { $0.element.counts.miss > 0 }
+                .sorted { lhs, rhs in
+                    if lhs.element.counts.miss != rhs.element.counts.miss {
+                        return lhs.element.counts.miss < rhs.element.counts.miss
+                    }
+                    let left = coverage(lhs.element.counts)
+                    let right = coverage(rhs.element.counts)
+                    if left != right { return left > right }
+                    if lhs.element.id != rhs.element.id { return lhs.element.id < rhs.element.id }
+                    return lhs.offset < rhs.offset
+                }
+                .map(\.element)
+            pool.append(contentsOf: incomplete.prefix(max(0, target - pool.count)))
+        }
+
+        var frequency = [String: Int]()
+        for look in pool {
+            for id in look.itemIds { frequency[id, default: 0] += 1 }
+        }
+
+        var packed = [String: [String]]()
+        var looks = [PackingCandidate]()
+        while looks.count < target {
+            let first = looks.isEmpty
+            let scored = pool.enumerated().map { offset, look -> (offset: Int, look: PackingCandidate, cost: Int, tie: Int) in
+                let reuse = look.itemIds.filter { packed[$0] != nil }.count
+                let shared = first ? look.itemIds.reduce(0) { $0 + (frequency[$1] ?? 0) - 1 } : 0
+                let cost = first ? -shared : look.itemIds.count - reuse
+                let tie = first ? look.counts.hit : reuse
+                return (offset, look, cost, tie)
+            }
+            guard let winner = scored.sorted(by: { lhs, rhs in
+                if lhs.cost != rhs.cost { return lhs.cost < rhs.cost }
+                if lhs.look.counts.miss != rhs.look.counts.miss {
+                    return lhs.look.counts.miss < rhs.look.counts.miss
+                }
+                if lhs.tie != rhs.tie { return lhs.tie > rhs.tie }
+                if lhs.look.id != rhs.look.id { return lhs.look.id < rhs.look.id }
+                return lhs.offset < rhs.offset
+            }).first else { break }
+            pool.remove(at: winner.offset)
+            looks.append(winner.look)
+            for id in winner.look.itemIds {
+                packed[id, default: []].append(winner.look.id)
+            }
+        }
+        return looks
     }
 }
