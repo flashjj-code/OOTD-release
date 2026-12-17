@@ -1010,7 +1010,8 @@ final class AIScenarioTests: XCTestCase {
             let summer = try rows(response(await summerList.perform().value), "looks")
             XCTAssertEqual(summer.count, 4)
             XCTAssertTrue(summer.allSatisfy { $0["season"] as? String == "summer" })
-            let summerID = try XCTUnwrap(summer.first?["id"] as? String)
+            // 注意 aiLooks() 按 createdAt 倒序：summer.first 是最后插入的 summer-3（仅 bag 槽，衣橱无包→零匹配会被 B5 跳过）；此处显式选有 outer 槽的 summer-0。
+            let summerID = try XCTUnwrap(summer.first { $0["id"] as? String == "summer-0" }?["id"] as? String)
             XCTAssertTrue(summerID.hasPrefix("summer-"))
             // 查看灵感详情没有 season 参数：跨季 lookId 直取成功。
             var detail = OOTDGetLookIntent()
@@ -1032,6 +1033,12 @@ final class AIScenarioTests: XCTestCase {
             let ok = try response(await trip.perform().value)
             XCTAssertEqual((ok["summary"] as? AIObject)?["lookCount"] as? Int, 1)
             XCTAssertFalse(try rows(ok, "groups").isEmpty)
+            // B5：自选里的零匹配灵感（summer-3 仅 bag 槽，衣橱无包）允许成功返回但被可见跳过：lookCount 0、skippedLookIds 含该 id。
+            trip.season = .summer
+            trip.lookIds = ["summer-3"]
+            let zero = try response(await trip.perform().value)
+            XCTAssertEqual((zero["summary"] as? AIObject)?["lookCount"] as? Int, 0)
+            XCTAssertEqual((zero["skippedLookIds"] as? [String]) ?? [], ["summer-3"])
             // 缺省 season = 设置季度 winter：别季 lookId 同样 not_found。
             trip.season = nil
             trip.lookIds = [summerID]
