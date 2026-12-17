@@ -419,9 +419,18 @@ final class AcceptanceTests: XCTestCase {
         visible(element("blank-slot"), "blank-slot-added")
         lookFields("藏青色夹克")
         chooseStyle("夹克", step: "breakdown-editor-style-options")
+        // 删除校验用计数法：SwiftUI 的 .sheet 不在 XCUITest 的 app.sheets 里，无法靠作用域区分
+        // 编辑器里那一行与背后详情页里被遮住的同名按钮；改数「label 以 藏青色夹克 开头的按钮」总数，
+        // 删除前后应正好少 1，为空不许算通过。
+        let slotQuery = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "藏青色夹克"))
+        let slotsBefore = slotQuery.count
+        XCTAssertGreaterThanOrEqual(slotsBefore, 1, "删除前应至少有一个匹配的槽位按钮")
         tap(button("移除槽位"), "request-remove-original-slot", direction: .down)
         tap(dialogButton("确认删除"), "remove-original-slot")
-        gone(breakdownSlot("藏青色夹克"), "old-slot-removed-in-draft")
+        XCTAssertTrue(waitUntil(20) { slotQuery.count == slotsBefore - 1 },
+                      "删除后匹配的槽位按钮没有在 20s 内正好少 1 个")
+        XCTAssertEqual(slotQuery.count, slotsBefore - 1, "删除后槽位按钮应正好少 1 个")
+        capture("old-slot-removed-in-draft")
         tap(cancelButton(), "cancel-breakdown")
         tap(button("编辑拆解"), "reopen-breakdown", direction: .down)
         XCTAssertTrue(seasonButton("春秋").isSelected)
@@ -1033,13 +1042,10 @@ final class AcceptanceTests: XCTestCase {
     }
 
     /// 拆解编辑器里的槽位行：按 label 前缀匹配 DisclosureGroup 的 Button（优先可点的那个）。
-    /// 作用域收敛：编辑器是 sheet 时只在 sheet 内查，避免命中背后详情页/库页里被遮住的同名按钮
-    /// （D08 的 gone 曾经因为查到背后的同名节点而误判 Still present）。
+    /// 注意：SwiftUI 的 .sheet 不在 `app.sheets` 里，不能靠 sheets 作用域区分编辑器与背后的详情页；
+    /// 这里用全 App 查询 + 可点优先（背后的同名按钮被 sheet 遮住、不可点），删除校验改用计数法。
     private func breakdownSlot(_ title: String) -> XCUIElement {
-        let predicate = NSPredicate(format: "label BEGINSWITH %@", title)
-        let matches = app.sheets.count > 0
-            ? app.sheets.buttons.matching(predicate)
-            : app.buttons.matching(predicate)
+        let matches = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", title))
         for candidate in matches.allElementsBoundByIndex where isPlacedAndHittable(candidate) {
             return candidate
         }
