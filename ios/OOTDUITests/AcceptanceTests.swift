@@ -7,6 +7,8 @@ final class AcceptanceTests: XCTestCase {
     private var path = ""
     private var step = 0
     private var captured = Set<String>()
+    /// 启动时缓存一次窗口 frame，避免每次判断可点性都重新取快照（慢机上很贵）。
+    private var cachedWindowFrame = CGRect.zero
 
     /// 每条用例的关键步骤截图预算：同一条用例最多 5 张，全量 22 × 5 = 110 张（改前约 375–600 张）。
     /// 失败诊断截图走 forceCapture，不受预算限制。
@@ -382,8 +384,8 @@ final class AcceptanceTests: XCTestCase {
         tap(save, "seed-look-through-ingest")
         tap(button("look-card"), "open-look")
         tap(button("编辑拆解"), "edit-breakdown", direction: .down)
-        tap(button("冬"), "change-season")
-        XCTAssertTrue(button("冬").isSelected)
+        tap(seasonButton("冬"), "change-season")
+        XCTAssertTrue(seasonButton("冬").isSelected)
         tap(button("＋ 添加槽位"), "add-blank-slot")
         visible(element("blank-slot"), "blank-slot-added")
         lookFields("藏青色夹克")
@@ -393,7 +395,7 @@ final class AcceptanceTests: XCTestCase {
         gone(element("藏青色夹克"), "old-slot-removed-in-draft")
         tap(cancelButton(), "cancel-breakdown")
         tap(button("编辑拆解"), "reopen-breakdown", direction: .down)
-        XCTAssertTrue(button("春秋").isSelected)
+        XCTAssertTrue(seasonButton("春秋").isSelected)
         visible(element("藏青色夹克"), "old-slot-restored")
         visible(element("白色衬衫"), "other-slot-retained")
         XCTAssertFalse(element("blank-slot").exists)
@@ -465,8 +467,40 @@ final class AcceptanceTests: XCTestCase {
     private var save: XCUIElement { button("ingest-save") }
     private var cards: XCUIElementQuery { app.buttons.matching(identifier: "closet-card") }
 
-    private func button(_ label: String) -> XCUIElement { match(app.buttons, label) }
-    private func field(_ label: String) -> XCUIElement { match(app.textFields, label) }
+    /// 同名按钮可能同时出现在弹层背后的页面上（例如库页与编辑拆解弹层的「冬」「内搭」），
+    /// 优先取真正可点的那个，找不到再退回惰性 firstMatch（随后由 reveal 滚动/等待）。
+    private func button(_ label: String) -> XCUIElement {
+        let matches = app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@", label, label))
+        guard matches.count > 1 else { return matches.firstMatch }
+        for candidate in matches.allElementsBoundByIndex where isPlacedAndHittable(candidate) {
+            return candidate
+        }
+        return matches.firstMatch
+    }
+
+    /// 文本框定位：SwiftUI 的 TextField 有内容时 label 常常为空（或变成文本内容），
+    /// 占位符挂在 placeholderValue 上，所以 identifier / label / placeholderValue 三种键都认；
+    /// 还找不到就按「与 <key>选项 菜单同一横行」兜底。
+    private func field(_ key: String) -> XCUIElement {
+        let fields = app.textFields
+        if let direct = fields.allElementsBoundByIndex.first(where: {
+            $0.identifier == key || $0.label == key || $0.placeholderValue == key
+        }) {
+            return direct
+        }
+        let menu = button(key + "选项")
+        if menu.exists {
+            let row = menu.frame
+            if !row.isEmpty {
+                if let byRow = fields.allElementsBoundByIndex.first(where: {
+                    !$0.frame.isEmpty && abs($0.frame.midY - row.midY) < max(12, row.height)
+                }) {
+                    return byRow
+                }
+            }
+        }
+        return fields.matching(NSPredicate(format: "identifier == %@ OR label == %@", key, key)).firstMatch
+    }
     private func element(_ id: String) -> XCUIElement {
         app.descendants(matching: .any).matching(identifier: id).firstMatch
     }
@@ -512,11 +546,32 @@ final class AcceptanceTests: XCTestCase {
     private func firstHittable(_ scopes: [XCUIElementQuery], _ key: String) -> XCUIElement? {
         let predicate = NSPredicate(format: "identifier == %@ OR label == %@", key, key)
         for scope in scopes {
-            for candidate in scope.matching(predicate).allElementsBoundByIndex where candidate.isHittable {
+            for candidate in scope.matching(predicate).allElementsBoundByIndex where isPlacedAndHittable(candidate) {
                 return candidate
             }
         }
         return nil
+    }
+
+    /// 点开关（Toggle/Switch）：直接 tap 元素中心常常只点到标签、值不变（D04/D05 实测），
+    /// 所以点开关控件本身（右侧旋钮附近），再等一小会儿让 SwiftUI 处理完。
+    private func tapSwitch(_ toggle: XCUIElement, _ step: String) {
+        if !isPlacedAndHittable(toggle) {
+            reveal(toggle)
+        }
+        toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        poll(0.4)
+        capture(step)
+    }
+
+    /// 季节按钮在「库/详情」和「编辑拆解弹层」里各有一个同名按钮。
+    /// 直接 firstMatch 可能命中弹层背后那个（永远不可点），这里优先取可点的那个。
+    private func seasonButton(_ label: String) -> XCUIElement {
+        let matches = app.buttons.matching(NSPredicate(format: "label == %@", label))
+        for candidate in matches.allElementsBoundByIndex where isPlacedAndHittable(candidate) {
+            return candidate
+        }
+        return matches.firstMatch
     }
 
     /// 确认弹层按钮：sheets → alerts → 普通按钮，优先可点的那个。
@@ -574,6 +629,7 @@ final class AcceptanceTests: XCTestCase {
         captured = []
         app.launchArguments = ["--ootd-ui-acceptance", scenario, "-AppleLanguages", "(zh-Hans)"]
         app.launch()
+        cachedWindowFrame = app.windows.firstMatch.frame
         visible(text("本季暂无灵感"), "isolated-launch")
         assertTemporaryFilesCleared()
     }
@@ -582,29 +638,19 @@ final class AcceptanceTests: XCTestCase {
         let menus = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier == %@", "add-photos-menu"))
         let menu = menus.firstMatch
-        guard menu.waitForExistence(timeout: Wait.ingest), menu.isEnabled else {
+        guard menu.waitForExistence(timeout: Wait.ingest) else {
             captureInteractionFailure(menu, reason: "add-menu-unavailable")
-            XCTFail("Expected an enabled Add Photos menu, found \(menus.count)")
+            XCTFail("Add Photos menu not found, matches=\(menus.count)")
             return
         }
 
         capture("add-menu-ready")
-        // 先走原生点击；点不开时再退到窗口归一化坐标点击（保留原先坐标路径作为兜底）。
-        if menu.isHittable {
-            menu.tap()
-        } else {
-            captureInteractionFailure(menu, reason: "add-menu-not-hittable")
-        }
         let title = "测试图片 \(count)"
+        // 这个 + 菜单在自定义底部栏里：SwiftUI 下 isHittable 常常是 false（被 overlay 挡住），
+        // 但窗口归一化坐标点击能稳定打开它，所以直接走坐标点击，打不开再重试一次。
+        tapAddMenu(menu)
         if waitForChoice(title, timeout: Wait.menu) == nil {
-            let window = app.windows.firstMatch
-            let menuFrame = menu.frame
-            let windowFrame = window.exists ? window.frame : .zero
-            if !menuFrame.isEmpty, !windowFrame.isEmpty, windowFrame.contains(menuFrame) {
-                let offset = CGVector(dx: (menuFrame.midX - windowFrame.minX) / windowFrame.width,
-                                      dy: (menuFrame.midY - windowFrame.minY) / windowFrame.height)
-                window.coordinate(withNormalizedOffset: offset).tap()
-            }
+            tapAddMenu(menu)
         }
         guard waitForChoice(title, timeout: Wait.menu) != nil else {
             captureInteractionFailure(menu, reason: "menu-did-not-open")
@@ -619,6 +665,21 @@ final class AcceptanceTests: XCTestCase {
             captureInteractionFailure(close, reason: "upload-did-not-open")
             XCTFail("Selecting synthetic photos did not open the upload sheet")
         }
+    }
+
+    /// 用窗口归一化坐标点 + 菜单（实测比原生 tap 可靠）；frame 不可用时退回原生 tap。
+    private func tapAddMenu(_ menu: XCUIElement) {
+        let window = app.windows.firstMatch
+        let menuFrame = menu.frame
+        let windowFrame = window.exists ? window.frame : .zero
+        if !menuFrame.isEmpty, !windowFrame.isEmpty, windowFrame.contains(menuFrame) {
+            let offset = CGVector(dx: (menuFrame.midX - windowFrame.minX) / windowFrame.width,
+                                  dy: (menuFrame.midY - windowFrame.minY) / windowFrame.height)
+            window.coordinate(withNormalizedOffset: offset).tap()
+        } else if menu.exists {
+            menu.tap()
+        }
+        poll(0.3)
     }
 
     /// 关键步骤截图：同一 label 只截一次，且每条用例最多 captureBudget 张。
@@ -663,10 +724,34 @@ final class AcceptanceTests: XCTestCase {
                        "\(path) / \(label): App exited or lost foreground (state=\(app.state.rawValue))")
     }
 
+    /// 目标元素是否「已经摆好、中心在窗口里、并且可点」。
+    /// 先看 frame 再看 isHittable：元素还在滚动容器可视区外时 frame 为空或中心在窗口外，
+    /// 直接读 isHittable 会让 XCUITest 抛 "Activation point invalid and no suggested hit points"（S3 的 外层 就是这样炸的）。
+    private func isPlacedAndHittable(_ target: XCUIElement) -> Bool {
+        guard target.exists else { return false }
+        let frame = target.frame
+        guard !frame.isEmpty, frame.width > 1, frame.height > 1 else { return false }
+        let window = cachedWindowFrame.isEmpty ? app.windows.firstMatch.frame : cachedWindowFrame
+        guard !window.isEmpty, window.intersects(frame) else { return false }
+        guard window.contains(CGPoint(x: frame.midX, y: frame.midY)) else { return false }
+        return target.isHittable
+    }
+
+    /// 轮询等某个条件成立（不用固定 sleep 猜时间）。
+    @discardableResult
+    private func waitUntil(_ timeout: TimeInterval, _ condition: () -> Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if condition() { return true }
+            poll(0.2)
+        }
+        return condition()
+    }
+
     private func reveal(_ target: XCUIElement, direction: ScrollDirection? = nil) {
+        if isPlacedAndHittable(target) { return }
         if let direction {
             for attempt in 0..<12 {
-                if target.exists && target.isHittable { return }
                 // 在滚动容器自身上用系统 swipe：滑动发生在滚动视图内部，起点不会贴到屏幕边缘，
                 // 既不会被系统识别成「下拉通知中心 / 上滑回主屏」，也比视图内按压拖拽更可靠。
                 // 没有滚动视图时退回目标元素自身的 swipe。
@@ -681,20 +766,12 @@ final class AcceptanceTests: XCTestCase {
                 } else {
                     scroller.swipeDown()
                 }
-                let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-                    target.exists && target.isHittable
-                }, object: nil)
-                if XCTWaiter.wait(for: [settled], timeout: Wait.scrollStep) == .completed { return }
+                if waitUntil(Wait.scrollStep, { self.isPlacedAndHittable(target) }) { return }
             }
         }
-        let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            target.exists && target.isHittable
-        }, object: nil)
-        let result = XCTWaiter.wait(for: [ready], timeout: Wait.reveal)
-        if result != .completed {
-            captureInteractionFailure(target, reason: "not-hittable")
-        }
-        XCTAssertEqual(result, .completed, "Not hittable: \(target)")
+        if waitUntil(Wait.reveal, { self.isPlacedAndHittable(target) }) { return }
+        captureInteractionFailure(target, reason: "not-hittable")
+        XCTFail("Not hittable: \(target)")
     }
 
     private func tap(_ target: XCUIElement, _ label: String, direction: ScrollDirection? = nil, toast: String? = nil) {
@@ -714,11 +791,14 @@ final class AcceptanceTests: XCTestCase {
     /// 完成提示（toast）：先等残留弹层收起（慢机上上一层 sheet 动画没结束会盖住 toast），
     /// 再等 15s；失败时把当前可见文案与弹层数量一起打印出来，方便从 acceptance-ui-failures.txt 里定位。
     private func assertToast(_ message: String) {
+        let toast = app.staticTexts.matching(NSPredicate(format: "label == %@", message)).firstMatch
+        // toast 只显示两三秒：必须立刻开始等，不能先等弹层收起，否则会错过窗口
+        // （S4Batch / S4S7 的「Missing completion toast: 已存为灵感」就是先等了 5s 弹层导致的）。
+        if toast.waitForExistence(timeout: 6) { return }
         let cleared = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             self.app.sheets.count == 0 && self.app.alerts.count == 0
         }, object: nil)
         _ = XCTWaiter.wait(for: [cleared], timeout: Wait.frameChange)
-        let toast = app.staticTexts.matching(NSPredicate(format: "label == %@", message)).firstMatch
         if toast.waitForExistence(timeout: Wait.toast) { return }
         let visible = app.staticTexts.allElementsBoundByIndex.map(\.label).prefix(20).joined(separator: " | ")
         let diagnostic = "missing toast: \(message)\nsheets=\(app.sheets.count) alerts=\(app.alerts.count)\nvisible static texts: \(visible)"
@@ -735,8 +815,19 @@ final class AcceptanceTests: XCTestCase {
         forceCapture(reason)
         let state = target.exists
             ? "type=\(target.elementType) identifier=\(target.identifier) label=\(target.label) "
-                + "frame=\(target.frame) enabled=\(target.isEnabled) hittable=\(target.isHittable)"
+                + "frame=\(target.frame) enabled=\(target.isEnabled) placedHittable=\(isPlacedAndHittable(target))"
             : "No matching accessible element"
+        // 把无障碍树直接打到 stdout：下一次 gh 日志里就能读到元素真实类型/label，不用再解析 xcresult。
+        let appTree = app.debugDescription.split(separator: "\n", omittingEmptySubsequences: false)
+        let appTreeExcerpt = appTree.prefix(400).joined(separator: "\n")
+        let dump = """
+        [ACCEPTANCE-DUMP] \(path) / \(reason)
+        --- target --- \(state)
+        \(target.debugDescription)
+        --- app tree (first 400 lines of \(appTree.count)) ---
+        \(appTreeExcerpt)
+        """
+        print(dump)
         let details = XCTAttachment(string: "\(state)\n\(target.debugDescription)\n\(app.debugDescription)")
         details.name = "\(path)-\(reason)-accessibility"
         details.lifetime = .keepAlways
@@ -759,7 +850,11 @@ final class AcceptanceTests: XCTestCase {
         let changed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             target.exists && (target.value as? String) == expected
         }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: Wait.value), .completed,
+        let result = XCTWaiter.wait(for: [changed], timeout: Wait.value)
+        if result != .completed {
+            captureInteractionFailure(target, reason: "value-mismatch")
+        }
+        XCTAssertEqual(result, .completed,
                        "Expected \(expected) for \(target), got \(String(describing: target.value))")
         capture("verified-value")
     }
@@ -796,11 +891,21 @@ final class AcceptanceTests: XCTestCase {
     /// 开关状态：点一下后按谓词等 value 变成期望值（慢机上状态刷新明显晚于点击）。
     /// 超时就把当前所有 ingest-enabled-* 的 value 打到日志/附件里，再照旧断言失败。
     private func setSwitch(_ toggle: XCUIElement, to expected: String, _ step: String, direction: ScrollDirection? = nil) {
-        tap(toggle, step, direction: direction)
+        reveal(toggle, direction: direction)
+        tapSwitch(toggle, step)
         let changed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             (toggle.value as? String) == expected
         }, object: nil)
-        if XCTWaiter.wait(for: [changed], timeout: Wait.switchValue) == .completed { return }
+        if XCTWaiter.wait(for: [changed], timeout: Wait.switchValue) == .completed {
+            capture(step)
+            return
+        }
+        // 第一次没生效：点开关右侧旋钮再试一次（点元素中心常只落在标签上，D04 就是这个原因）。
+        tapSwitch(toggle, step)
+        if XCTWaiter.wait(for: [changed], timeout: Wait.switchValue) == .completed {
+            capture(step)
+            return
+        }
         let listed = ingestSwitchValues()
         let diagnostic = "switch \(toggle.identifier) expected=\(expected) "
             + "actual=\(String(describing: toggle.value))\n\(listed)"
@@ -847,12 +952,11 @@ final class AcceptanceTests: XCTestCase {
 
     private func split() {
         let toggle = toggleSwitch("拆多件")
-        tap(toggle, "enable-split")
+        reveal(toggle)
+        tapSwitch(toggle, "enable-split")
         if confirmSplitIfPossible() { return }
-        // 慢机上确认弹层偶尔没起来：再点一次开关重新触发，然后重试一次。
-        if toggle.exists && toggle.isEnabled {
-            toggle.tap()
-        }
+        // 开关中心点击常落在标签上导致 setter 没触发：再点一次旋钮区域重试。
+        tapSwitch(toggle, "enable-split-retry")
         if confirmSplitIfPossible() { return }
         let open = app.sheets.count > 0 || app.alerts.count > 0
         forceCapture("split-dialog-state")
@@ -928,9 +1032,9 @@ final class AcceptanceTests: XCTestCase {
         var enlarged = false
         for attempt in 0..<3 {
             assertAppForeground("pinch-\(attempt)")
-            if image.isHittable {
-                image.tap()
-            }
+        if isPlacedAndHittable(image) {
+            image.tap()
+        }
             image.pinch(withScale: 2, velocity: 0.3)
             let changed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
                 let scale = (image.value as? String)?.split(separator: "@").last.flatMap { Double($0) } ?? 0
@@ -943,7 +1047,7 @@ final class AcceptanceTests: XCTestCase {
             poll(0.5)
         }
         if !enlarged {
-            let state = "zoom-image value=\(String(describing: image.value)) hittable=\(image.isHittable) "
+            let state = "zoom-image value=\(String(describing: image.value)) hittable=\(isPlacedAndHittable(image)) "
                 + "app.state=\(app.state.rawValue)"
             forceCapture("pinch-did-not-enlarge")
             let details = XCTAttachment(string: state)
