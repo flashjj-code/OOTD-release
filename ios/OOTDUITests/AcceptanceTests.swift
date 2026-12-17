@@ -871,6 +871,10 @@ final class AcceptanceTests: XCTestCase {
                        "全选不应默认勾选并列 chips")
         XCTAssertEqual(element("delete-confirm-chip-seed_black_coat_b").value as? String, "未勾选")
         captureEvidence("select-all-skips-tied")
+        // P4-R3 有可选项状态：可操作项已全选时「全选」可操作且文案变为「取消全选」。
+        XCTAssertTrue(element("delete-confirm-select-all").isEnabled, "有可操作项时「全选」按钮应可操作")
+        XCTAssertEqual(element("delete-confirm-select-all").label, "取消全选",
+                       "可操作项已全选时按钮文案应为「取消全选」")
         // 勾选黑大衣 A → 3 件，并按相似款方式高亮（B 是 A 的相似款）。
         tap(element("delete-confirm-chip-seed_black_coat_a"), "select-black-coat-a")
         XCTAssertTrue(waitUntil(Wait.value) { (self.element("delete-confirm-row-piece-0").value as? String) == "已勾选" },
@@ -880,6 +884,25 @@ final class AcceptanceTests: XCTestCase {
                       "勾选黑大衣后按钮应变为「移出 3 件」")
         XCTAssertTrue(element("similar-badge-seed_black_coat_a").exists, "勾选 A 后应出现「还有相似款」")
         XCTAssertTrue(text("其中 1 件有相似款，确认是同一件再删").exists, "顶部应有相似款提示条")
+        // P4-R3 有可选项 + 显式选择：取消全选只清可操作项（酒红/驼色），保留显式点选的 A；再全选恢复可操作项且仍保留 A。
+        tap(element("delete-confirm-select-all"), "deselect-actionable-keeps-explicit-tie")
+        XCTAssertTrue(waitUntil(Wait.value) { self.element("delete-confirm-submit").label == "移出 1 件" },
+                      "取消全选只取消可操作项，应只剩显式点选的黑大衣 A（移出 1 件）")
+        XCTAssertEqual(element("delete-confirm-row-piece-0").value as? String, "已勾选", "显式点选的 A 应保留")
+        XCTAssertEqual(element("delete-confirm-chip-seed_black_coat_a").value as? String, "已勾选")
+        XCTAssertEqual(element("delete-confirm-row-piece-1").value as? String, "未勾选")
+        XCTAssertEqual(element("delete-confirm-row-piece-2").value as? String, "未勾选")
+        XCTAssertEqual(element("delete-confirm-select-all").label, "全选", "可操作项都未选时文案应回到「全选」")
+        XCTAssertTrue(element("delete-confirm-select-all").isEnabled, "仍有可操作项时「全选」应保持可操作")
+        captureEvidence("cancel-select-all-keeps-explicit-tie")
+        tap(element("delete-confirm-select-all"), "select-all-keeps-explicit-tie")
+        XCTAssertTrue(waitUntil(Wait.value) { self.element("delete-confirm-submit").label == "移出 3 件" },
+                      "再点全选应恢复可操作项并保留显式点选的 A（移出 3 件）")
+        XCTAssertEqual(element("delete-confirm-row-piece-0").value as? String, "已勾选")
+        XCTAssertEqual(element("delete-confirm-chip-seed_black_coat_a").value as? String, "已勾选")
+        XCTAssertEqual(element("delete-confirm-row-piece-1").value as? String, "已勾选")
+        XCTAssertEqual(element("delete-confirm-row-piece-2").value as? String, "已勾选")
+        XCTAssertEqual(element("delete-confirm-select-all").label, "取消全选")
         // 改选 B：只换选中项、不增件；相似高亮随之切换（A 与 B 互为相似款）；再点回 A。
         tap(element("delete-confirm-chip-seed_black_coat_b"), "switch-to-black-coat-b")
         XCTAssertTrue(waitUntil(Wait.value) { (self.element("delete-confirm-chip-seed_black_coat_b").value as? String) == "已勾选" },
@@ -1288,9 +1311,11 @@ final class AcceptanceTests: XCTestCase {
         }
     }
 
-    /// U14 P4 第 2 轮对接（①⑥⑤④）：`trash-seed` 多选 2 件 → 进入最近删除再返回仍保留多选与已选；
+    /// U14 P4 第 2/3 轮对接（①⑥⑤④）：`trash-seed` 多选 2 件 → 进入最近删除再返回仍保留多选与已选；
     /// 拍合照入口（`trash-seed` 自动识别 2 件：夹克/牛仔裤，与种子黑大衣 A/B、驼色裤均为**异色低置信**）：
-    /// 两行默认都不勾（并列异色 + 单候选异色）、点整行与「全选」都跳过未决、必须点具体 chip；
+    /// 两行默认都不勾（并列异色 + 单候选异色）、点整行跳过未决、必须点具体 chip；
+    /// **P4-R3：两行均未决 → 无任何可操作项 → `delete-confirm-select-all` 存在且禁用（不 tap）**，
+    /// 显式点选 chip 后全选仍禁用且显式选择保留；有可选项时全选可操作/保留显式选择见 U6；
     /// 取消拍合照后仍保留多选与已选；离开多选后拍合照临时文件（原稿三档 + 裁切临时图）清零。
     func testU14LowConfidencePhotoDeleteAndMultiSelectRetention() {
         launch("U14", "trash-seed", lookCards: 2)

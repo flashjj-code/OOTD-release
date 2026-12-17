@@ -315,16 +315,27 @@ final class Ingest: ObservableObject {
     }
 
     /// 衣橱页 `classify == .multi`：直接进拆多件预览（保存即进衣橱）。
+    ///
+    /// 识别与预览图都准备好后，再把 `mode`/`drafts`/`image` 一次性提交：避免渲染
+    /// 「mode=multi 但 image 还是 nil / pieces 还是空」的中间视图（S5C 卡死疑似与中间态布局/切换有关）。
     private func startMulti(service: VisionService) async {
-        mode = "multi"
         splitOrigin = nil
         recognitionProblem = ""
         splitRecognitionFailed = false
         let settings = settingsProvider()
-        drafts = prepared.enumerated().map { position, photo in
+        var rows = prepared.enumerated().map { position, photo in
             Draft(id: photo.id, prepared: photo, position: position, season: settings.season)
         }
-        await recognize("multi", service: service)
+        await recognizeRows("multi", service: service, rows: &rows)
+        var newImage: UIImage?
+        if let first = rows.first,
+           let data = try? await ImagePipeline.downsampledJPEGAsync(url: first.prepared.previewURL,
+                                                                    edge: 1200, quality: 0.82) {
+            newImage = UIImage(data: data)
+        }
+        mode = "multi"
+        drafts = rows
+        image = newImage
     }
 
     /// 识图未开启、或用户放弃识别：直接建手动表单（灵感表单 / 单品表单），可保存。
@@ -464,18 +475,31 @@ final class Ingest: ObservableObject {
     private func applyRecognition(mode target: String) async {
         preparing = true
         defer { preparing = false }
-        image = nil
         switch target {
         case "multi":
-            mode = "multi"
-            if let service = makeService() {
-                await recognize("multi", service: service)
-            } else {
+            guard let service = makeService() else {
                 notice = Self.manualHint
+                image = nil
+                mode = "multi"
+                return
             }
+            var rows = drafts
+            await recognizeRows("multi", service: service, rows: &rows)
+            var newImage: UIImage?
+            if let first = rows.first,
+               let data = try? await ImagePipeline.downsampledJPEGAsync(url: first.prepared.previewURL,
+                                                                        edge: 1200, quality: 0.82) {
+                newImage = UIImage(data: data)
+            }
+            // 一次性提交 mode/drafts/image：不出现「multi 但旧图/无图/无 pieces」的中间视图。
+            mode = "multi"
+            drafts = rows
+            image = newImage
         case "look":
+            image = nil
             await startLook(service: makeService())
         default:
+            image = nil
             await startItems(service: makeService())
         }
     }
@@ -510,6 +534,17 @@ final class Ingest: ObservableObject {
 
     private func recognize(_ target: String, service: VisionService) async {
         var rows = drafts
+        await recognizeRows(target, service: service, rows: &rows)
+        drafts = rows
+        if target == "multi", let first = drafts.first,
+           let data = try? await ImagePipeline.downsampledJPEGAsync(url: first.prepared.previewURL, edge: 1200, quality: 0.82) {
+            image = UIImage(data: data)
+        }
+    }
+
+    /// 逐张识别并写入 `rows`：**不改 `@Published` 的 mode/drafts/image**，由调用方决定一次性提交，
+    /// 避免识别等待期间出现形态与草稿/预览图不一致的中间视图。
+    private func recognizeRows(_ target: String, service: VisionService, rows: inout [Draft]) async {
         for index in rows.indices {
             let photo = rows[index].prepared
             guard let data = try? await ImagePipeline.downsampledJPEGAsync(url: photo.previewURL, edge: 1024, quality: 0.8) else { continue }
@@ -536,11 +571,6 @@ final class Ingest: ObservableObject {
             } else if let garment = await service.recognizeSingle(imageData: data) {
                 rows[index].item = Self.garment(garment)
             }
-        }
-        drafts = rows
-        if target == "multi", let first = drafts.first,
-           let data = try? await ImagePipeline.downsampledJPEGAsync(url: first.prepared.previewURL, edge: 1200, quality: 0.82) {
-            image = UIImage(data: data)
         }
     }
 
