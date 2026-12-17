@@ -19,6 +19,9 @@ final class AcceptanceTests: XCTestCase {
 
     /// 每条用例的关键步骤截图预算：同一条用例最多 5 张，全量 22 × 5 = 110 张（改前约 375–600 张）。
     /// 失败诊断截图走 forceCapture，不受预算限制。
+    /// 修正证据截图（失败弹框 / 末槽删除 / 风格建议 / 列表刷新 / 识别完成后的选图）走 captureEvidence：
+    /// 这些画面都排在每条用例第 5 张之后，走预算会被静默丢弃——那正是上一轮验收 110 张截图出现盲区的原因。
+    /// 加完 6 张证据后全量约 116 张（22 × 5 + 6），仍在 110–130 的可接受区间内。
     private let captureBudget = 5
 
     /// 慢机（Codemagic Mac mini M2 8GB + iOS 18.5 模拟器）上统一放宽的等待。
@@ -30,6 +33,8 @@ final class AcceptanceTests: XCTestCase {
         static let reveal: TimeInterval = 25
         static let gone: TimeInterval = 25
         static let ingest: TimeInterval = 30
+        /// 选完照片后等「识别中」结束、表单（或失败态）出现的上限。
+        static let ingestSettled: TimeInterval = 25
         static let menu: TimeInterval = 25
         static let stripe: TimeInterval = 20
         static let scale: TimeInterval = 10
@@ -49,6 +54,9 @@ final class AcceptanceTests: XCTestCase {
         launch("S1A", "failure")
         add()
         tap(button("识别失败"), "failure-actions")
+        // 修正证据：失败弹框（重新识别 / 取消）出现、按钮可见时截图；不改任何点击与断言。
+        _ = waitForDialogOption(["重新识别"])
+        captureEvidence("failure-dialog")
         tap(dialogButton("取消"), "cancel-retry-dialog")
         visible(destinationButton("放进衣橱"), "destination-preserved")
         tap(button("识别失败"), "reopen-retry-dialog")
@@ -62,6 +70,9 @@ final class AcceptanceTests: XCTestCase {
         launch("S1B-S5A", "retry")
         add()
         tap(button("识别失败"), "failure-actions")
+        // 修正证据：重试路径的失败弹框出现、按钮可见时截图；不改任何点击与断言。
+        _ = waitForDialogOption(["重新识别"])
+        captureEvidence("failure-dialog")
         tap(dialogButton("重新识别"), "retry-to-success")
         lookFields("藏青色夹克", draft: 0)
         value(field("款式"), "夹克", direction: .down)
@@ -145,6 +156,8 @@ final class AcceptanceTests: XCTestCase {
         tap(button("款式选项"), "open-no-layer-menu")
         assertStyles(["衬衫", "开衫", "卫衣", "针织衫", "休闲裤", "半身裙", "运动鞋", "帽子", "腰带"],
                      known: known, step: "no-layer-catalog")
+        // 修正证据：风格建议菜单打开时截图（走 captureEvidence，不占步骤预算）。
+        captureEvidence("style-suggestions")
         tap(choice("衬衫"), "select-default-style")
         for (index, entry) in baseline.enumerated() {
             let (layer, expected) = entry
@@ -180,6 +193,9 @@ final class AcceptanceTests: XCTestCase {
             tap(save, "save-category-style-\(index)")
             gone(button("ingest-close"), "style-save-dismissed-\(index)")
             let card = cards.matching(NSPredicate(format: "label CONTAINS %@", style)).firstMatch
+            // 修正证据：保存成功、衣橱列表刷新（新卡片出现）后截图；轮询等卡片，不加固定 sleep。
+            _ = waitUntil(Wait.cards) { card.exists }
+            captureEvidence("style-list-refreshed")
             tap(card, "inspect-saved-style-\(index)", direction: .up)
             value(field("款式"), style, direction: .down)
             reveal(button(layer), direction: .up)
@@ -349,7 +365,8 @@ final class AcceptanceTests: XCTestCase {
 
     func testD06CloseDisabledDuringRecognitionThenAbandonFailure() {
         launch("D06", "slow")
-        add()
+        // 这条用例要先抓住「识别中」窗口，所以选图后不等稳定；选图截图留到「识别失败」出现后再补拍。
+        add(deferSelectCapture: true)
         // 「识别中」窗口由 fixture 的 slow 场景控制（已拉长到 8s，见 AcceptanceFixture.swift）。
         // 等「识别中 OR 已失败」任一状态出现，然后原子地等「识别中 且 关闭按钮禁用」被观察到。
         let recognizing = element("recognizing")
@@ -386,6 +403,10 @@ final class AcceptanceTests: XCTestCase {
         } else {
             XCTFail("未能观察到「识别中且关闭按钮禁用」状态（识别可能已结束）")
         }
+        // 修验收盲区：等「识别失败」真的出现（recognizing 消失、关闭按钮恢复可用）再拍这张选图截图。
+        // 它排在「识别中」证据之后，走 captureEvidence 不占 5 张步骤预算，否则会被静默丢弃。
+        waitForIngestSettled()
+        captureEvidence("select-1-synthetic-photos")
         tap(button("识别失败"), "recognition-finished-with-error")
         // 质量经理建议（非阻塞）：识别结束后关闭按钮应恢复可用；只读状态，不引入固定 sleep。
         XCTAssertTrue(button("ingest-close").isEnabled, "识别结束后关闭按钮应恢复可用")
@@ -430,6 +451,8 @@ final class AcceptanceTests: XCTestCase {
         XCTAssertTrue(waitUntil(20) { slotQuery.count == slotsBefore - 1 },
                       "删除后匹配的槽位按钮没有在 20s 内正好少 1 个")
         XCTAssertEqual(slotQuery.count, slotsBefore - 1, "删除后槽位按钮应正好少 1 个")
+        // 修正证据：末槽删除（计数断言 slotsBefore-1 通过后）单独截一张，走 captureEvidence 不占步骤预算。
+        captureEvidence("last-slot-removed")
         capture("old-slot-removed-in-draft")
         tap(cancelButton(), "cancel-breakdown")
         tap(button("编辑拆解"), "reopen-breakdown", direction: .down)
@@ -662,6 +685,19 @@ final class AcceptanceTests: XCTestCase {
         return fallbackButton(label)
     }
 
+    /// 等弹框里的按钮出现（只轮询存在性，不新增断言）：修正证据「失败弹框」在按钮可见时截图用。
+    /// iOS 上 confirmationDialog 的选项有时暴露成 menuItems、有时是普通 buttons，两路都看。
+    @discardableResult
+    private func waitForDialogOption(_ labels: [String], timeout: TimeInterval = Wait.dialog) -> Bool {
+        waitUntil(timeout) {
+            labels.contains { label in
+                let predicate = NSPredicate(format: "label == %@", label)
+                return self.app.menuItems.matching(predicate).firstMatch.exists
+                    || self.app.buttons.matching(predicate).firstMatch.exists
+            }
+        }
+    }
+
     /// 导航栏按钮：优先 navigationBars 里可点的那个，其次普通按钮，避免和弹层里的同名「取消」抢匹配。
     private func navButton(_ label: String) -> XCUIElement {
         let deadline = Date().addingTimeInterval(Wait.dialog)
@@ -723,7 +759,9 @@ final class AcceptanceTests: XCTestCase {
         assertTemporaryFilesCleared()
     }
 
-    private func add(_ count: Int = 1) {
+    /// `deferSelectCapture`：D06 需要先观察「识别中」，选图截图留到「识别失败」出现后由用例补拍
+    /// （captureEvidence("select-N-synthetic-photos")），这里只点、不占步骤预算。
+    private func add(_ count: Int = 1, deferSelectCapture: Bool = false) {
         let menus = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier == %@", "add-photos-menu"))
         let menu = menus.firstMatch
@@ -748,7 +786,8 @@ final class AcceptanceTests: XCTestCase {
         }
         let option = choice(title)
         visible(option, "photo-source-menu-open")
-        tap(option, "select-\(count)-synthetic-photos")
+        tap(option, "select-\(count)-synthetic-photos",
+            captureAfter: deferSelectCapture ? .deferred : .afterIngestSettled)
         let close = element("ingest-close")
         if !close.waitForExistence(timeout: Wait.ingest) {
             captureInteractionFailure(close, reason: "upload-did-not-open")
@@ -780,6 +819,14 @@ final class AcceptanceTests: XCTestCase {
 
     /// 失败诊断截图：不受预算限制，保证 not-hittable / 断言失败时一定有现场。
     private func forceCapture(_ label: String) {
+        guard !captured.contains(label) else { return }
+        attachScreenshot(label)
+    }
+
+    /// 修正证据截图（失败弹框 / 末槽删除 / 风格建议 / 列表刷新 / 识别完成后的选图）：不占每条用例 5 张的步骤预算。
+    /// 步骤预算只覆盖开头几步，这些证据点都排在第五条之后，走预算会被静默丢弃——上一轮验收截图正是因此整批漏拍。
+    /// 走这里保证一定落盘（同一 label 仍只截一次），不改变任何断言。
+    private func captureEvidence(_ label: String) {
         guard !captured.contains(label) else { return }
         attachScreenshot(label)
     }
@@ -837,6 +884,51 @@ final class AcceptanceTests: XCTestCase {
         return condition()
     }
 
+    /// 选完照片后等「识别中」真的结束、表单（或失败 / 选去向态）出现。
+    /// 上一轮验收的 8 张选图截图拍在「关闭＋转圈」的识别中画面，证明不了修正，所以这里必须先等。
+    /// 只轮询状态、不加新断言：25s 内没等到就照旧由调用方 capture 当时的画面，
+    /// 并附一条诊断说明等到了什么状态；超时只记录、不判红，保持原有断言集合不变。
+    @discardableResult
+    private func waitForIngestSettled() -> Bool {
+        let recognizing = element("recognizing")
+        let close = button("ingest-close")
+        let saveButton = button("ingest-save")
+        let failure = button("识别失败")
+        let chooser = destinationButton("放进衣橱")
+        let splitRetry = button("重试识别")
+        var consecutive = 0
+        let settled = waitUntil(Wait.ingestSettled) {
+            // 识别中一定不算稳定；弹层还没真正摆好（关闭按钮不可点）也不算。
+            guard !recognizing.exists, close.exists, close.isEnabled,
+                  self.isPlacedAndHittable(close) else {
+                consecutive = 0
+                return false
+            }
+            // 识别结束的证据：表单可提交 / 识别失败 / 手动选去向 / 拆分重试，任一出现才算稳定。
+            let formReady = saveButton.exists && saveButton.isEnabled
+            guard formReady || failure.exists || chooser.exists || splitRetry.exists else {
+                consecutive = 0
+                return false
+            }
+            // 连续两轮都稳定才放行：给刚出现的表单/图片一点渲染时间（仍是轮询，不是固定 sleep）。
+            consecutive += 1
+            return consecutive >= 2
+        }
+        if settled { return true }
+        let state = """
+        ingest 未在 \(Int(Wait.ingestSettled))s 内稳定：recognizing=\(recognizing.exists)
+        close: exists=\(close.exists) enabled=\(close.isEnabled) placedHittable=\(isPlacedAndHittable(close))
+        save: exists=\(saveButton.exists) enabled=\(saveButton.isEnabled)
+        failure=\(failure.exists) chooser=\(chooser.exists) splitRetry=\(splitRetry.exists)
+        """
+        let details = XCTAttachment(string: state)
+        details.name = "\(path)-ingest-not-settled"
+        details.lifetime = .keepAlways
+        add(details)
+        print("[ACCEPTANCE-SETTLE] \(path) 超时未稳定：\(state)")
+        return false
+    }
+
     private func reveal(_ target: XCUIElement, direction: ScrollDirection? = nil) {
         if isPlacedAndHittable(target) { return }
         if let direction {
@@ -871,7 +963,13 @@ final class AcceptanceTests: XCTestCase {
         XCTFail("Not hittable: \(target)")
     }
 
-    private func tap(_ target: XCUIElement, _ label: String, direction: ScrollDirection? = nil, toast: String? = nil) {
+    /// 点击后何时截图：立即拍（旧行为）/ 等「识别中」结束、表单出现再拍 / 交给用例稍后补拍。
+    private enum CaptureAfterTap {
+        case immediately, afterIngestSettled, deferred
+    }
+
+    private func tap(_ target: XCUIElement, _ label: String, direction: ScrollDirection? = nil,
+                     toast: String? = nil, captureAfter: CaptureAfterTap = .immediately) {
         reveal(target, direction: direction)
         if !target.isEnabled {
             captureInteractionFailure(target, reason: "disabled")
@@ -879,9 +977,19 @@ final class AcceptanceTests: XCTestCase {
             return
         }
         target.tap()
+        switch captureAfter {
+        case .immediately:
+            break
+        case .afterIngestSettled:
+            // 修验收盲区：选图这张必须在识别结束、表单出现后再拍（旧行为是点完立刻拍，拍到的是「关闭＋转圈」）。
+            waitForIngestSettled()
+        case .deferred:
+            break
+        }
         if let toast {
             assertToast(toast)
         }
+        if case .deferred = captureAfter { return }
         capture(label)
     }
 
