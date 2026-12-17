@@ -9,6 +9,13 @@ final class AcceptanceTests: XCTestCase {
     private var captured = Set<String>()
     /// 启动时缓存一次窗口 frame，避免每次判断可点性都重新取快照（慢机上很贵）。
     private var cachedWindowFrame = CGRect.zero
+    /// 真实验收测试图目录：由源文件路径推导（仓库内 ios/OOTDUITests/Fixtures）；
+    /// 目录不存在时传空串，让 App 侧自动回退到条纹占位图。
+    private static let fixturesDirectory: String = {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        let dir = root.appendingPathComponent("Fixtures", isDirectory: true).path
+        return FileManager.default.fileExists(atPath: dir) ? dir : ""
+    }()
 
     /// 每条用例的关键步骤截图预算：同一条用例最多 5 张，全量 22 × 5 = 110 张（改前约 375–600 张）。
     /// 失败诊断截图走 forceCapture，不受预算限制。
@@ -94,7 +101,7 @@ final class AcceptanceTests: XCTestCase {
         lookFields("藏青色夹克", draft: 0)
         chooseFit("修身")
         tap(element("draft-0-藏青色夹克"), "collapse-edited-slot", direction: .up)
-        zoom(button("draft-photo-0"), pixels: "1200x1800")
+        zoom(button("draft-photo-0"), pixels: "1200x1600")
         lookFields("藏青色夹克", draft: 0)
         value(field("版型"), "修身", direction: .down)
         discard()
@@ -106,14 +113,14 @@ final class AcceptanceTests: XCTestCase {
         tap(button("衣橱"), "wardrobe")
         add()
         chooseFit("修身")
-        zoom(button("识别结果图片"), pixels: "1200x1800", direction: .up)
+        zoom(button("识别结果图片"), pixels: "1200x1600", direction: .up)
         value(field("版型"), "修身", direction: .down)
         discard()
         cleanCloset()
         add(2)
-        zoom(button("draft-photo-0"), pixels: "1200x1800")
+        zoom(button("draft-photo-0"), pixels: "1200x1600")
         let second = button("draft-photo-1")
-        zoom(second, pixels: "1320x1800", direction: .down)
+        zoom(second, pixels: "1200x1500", direction: .down)
         XCTAssertTrue(save.isEnabled)
         capture("batch-save-still-enabled")
         discard()
@@ -205,12 +212,12 @@ final class AcceptanceTests: XCTestCase {
         assertStripeDetail(in: card, step: "list-rendered-reference-detail")
         tap(card, "open-saved-look")
         let detailPhoto = button("look-detail-photo")
-        value(detailPhoto, "800x1200")
+        value(detailPhoto, "900x1200")
         assertStripeDetail(in: detailPhoto, step: "detail-rendered-reference-detail")
         XCTAssertFalse(text("原图").exists)
         visible(text("已有 0 / 2"), "both-saved-slots-counted", direction: .down)
         reveal(detailPhoto, direction: .up)
-        zoom(detailPhoto, pixels: "1200x1800")
+        zoom(detailPhoto, pixels: "1200x1600")
         tap(button("返回"), "return-to-library")
         visible(card, "saved-card-retained")
     }
@@ -260,7 +267,7 @@ final class AcceptanceTests: XCTestCase {
         selectSecondCrop()
         chooseFit("宽松")
         addAndRemoveCrop()
-        zoom(button("放大图片"), pixels: "1200x1800", direction: .up)
+        zoom(button("放大图片"), pixels: "1200x1600", direction: .up)
         selectSecondCrop()
         value(field("版型"), "宽松")
         chooseStyle("牛仔裤", step: "split-style-options")
@@ -343,8 +350,8 @@ final class AcceptanceTests: XCTestCase {
     func testD06CloseDisabledDuringRecognitionThenAbandonFailure() {
         launch("D06", "slow")
         add()
-        // 「识别中」只存在约 4s（fixture 故意慢 4s），慢机上 add() 返回时可能已经识别完。
-        // 改成等「识别中 OR 已失败」任一状态出现，再按实际观察到的状态断言，不再依赖固定时间窗。
+        // 「识别中」窗口由 fixture 的 slow 场景控制（已拉长到 8s，见 AcceptanceFixture.swift）。
+        // 等「识别中 OR 已失败」任一状态出现，然后原子地等「识别中 且 关闭按钮禁用」被观察到。
         let recognizing = element("recognizing")
         let failure = button("识别失败")
         let reached = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
@@ -352,14 +359,36 @@ final class AcceptanceTests: XCTestCase {
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [reached], timeout: Wait.reveal), .completed,
                        "Recognition neither progressed nor failed in time")
-        if recognizing.exists {
-            XCTAssertFalse(button("ingest-close").isEnabled)
+        // 在同一轮观察里同时读 recognizing 与 close.isEnabled，原子地等「识别中 且 关闭按钮禁用」出现：
+        // 既避免「先读到 recognizing 再读 isEnabled」的跨读取窗口假红，也绝不允许走「识别已消失」分支当通过。
+        // slow 窗口 8s（AcceptanceFixture.swift），这里 10s 轮询足够覆盖；正常路径第一轮就命中。
+        let close = button("ingest-close")
+        var observedRecognizingDisabled = false
+        var closeEnabledWhileRecognizing = false
+        let settled = waitUntil(10) {
+            let stillRecognizing = recognizing.exists
+            let enabled = close.isEnabled
+            if stillRecognizing {
+                if !enabled {
+                    observedRecognizingDisabled = true
+                    return true
+                }
+                closeEnabledWhileRecognizing = true
+            }
+            return false
+        }
+        XCTAssertTrue(settled, "Recognition state did not settle in time")
+        XCTAssertFalse(closeEnabledWhileRecognizing, "close enabled while recognizing")
+        if observedRecognizingDisabled {
             capture("close-disabled-during-recognition")
+        } else if recognizing.exists {
+            XCTFail("未能观察到「识别中且关闭按钮禁用」状态（关闭按钮在识别中仍可用）")
         } else {
-            XCTAssertTrue(button("ingest-close").isEnabled)
-            capture("recognition-finished-before-observation")
+            XCTFail("未能观察到「识别中且关闭按钮禁用」状态（识别可能已结束）")
         }
         tap(button("识别失败"), "recognition-finished-with-error")
+        // 质量经理建议（非阻塞）：识别结束后关闭按钮应恢复可用；只读状态，不引入固定 sleep。
+        XCTAssertTrue(button("ingest-close").isEnabled, "识别结束后关闭按钮应恢复可用")
         tap(dialogButton("重新识别"), "retry-slow-recognition")
         tap(button("识别失败"), "second-failure")
         tap(dialogButton("放弃识别"), "abandon-after-failure")
@@ -392,12 +421,12 @@ final class AcceptanceTests: XCTestCase {
         chooseStyle("夹克", step: "breakdown-editor-style-options")
         tap(button("移除槽位"), "request-remove-original-slot", direction: .down)
         tap(dialogButton("确认删除"), "remove-original-slot")
-        gone(element("藏青色夹克"), "old-slot-removed-in-draft")
+        gone(breakdownSlot("藏青色夹克"), "old-slot-removed-in-draft")
         tap(cancelButton(), "cancel-breakdown")
         tap(button("编辑拆解"), "reopen-breakdown", direction: .down)
         XCTAssertTrue(seasonButton("春秋").isSelected)
-        visible(element("藏青色夹克"), "old-slot-restored")
-        visible(element("白色衬衫"), "other-slot-retained")
+        visible(breakdownSlot("藏青色夹克"), "old-slot-restored")
+        visible(breakdownSlot("白色衬衫"), "other-slot-retained")
         XCTAssertFalse(element("blank-slot").exists)
         capture("original-season-and-slots-restored")
         tap(cancelButton(), "close-editor")
@@ -540,12 +569,38 @@ final class AcceptanceTests: XCTestCase {
         RunLoop.current.run(until: Date().addingTimeInterval(seconds))
     }
 
+    /// firstHittable 可用的作用域。
+    private enum HitScope {
+        case navBars, sheets, alerts, allButtons
+    }
+
+    /// 只把「当前真实存在」的父容器展开成查询：直接对 `app.sheets.buttons` 求值，
+    /// 在没有任何 Sheet 时会抛 "Failed to get matching snapshot: No matches found for first query match sequence"
+    /// （S5C 的取消按钮就撞过：弹层动画还没出来就查 sheets.buttons）。
+    /// `allButtons` 恒可用；`.count` 在空容器上安全返回 0，不会抛错。
+    private func activeQueries(_ scopes: [HitScope]) -> [XCUIElementQuery] {
+        var queries = [XCUIElementQuery]()
+        for scope in scopes {
+            switch scope {
+            case .navBars:
+                if app.navigationBars.count > 0 { queries.append(app.navigationBars.buttons) }
+            case .sheets:
+                if app.sheets.count > 0 { queries.append(app.sheets.buttons) }
+            case .alerts:
+                if app.alerts.count > 0 { queries.append(app.alerts.buttons) }
+            case .allButtons:
+                queries.append(app.buttons)
+            }
+        }
+        return queries
+    }
+
     /// 在多个作用域里找第一个「存在且可点」的同名元素。
     /// 慢机上弹层按钮常见「已存在但不可点」的中间态，同名元素也可能同时出现在多处，
     /// 先挑可点的那个，避免 tap 里干等 25s 后报 not hittable。
-    private func firstHittable(_ scopes: [XCUIElementQuery], _ key: String) -> XCUIElement? {
+    private func firstHittable(_ scopes: [HitScope], _ key: String) -> XCUIElement? {
         let predicate = NSPredicate(format: "identifier == %@ OR label == %@", key, key)
-        for scope in scopes {
+        for scope in activeQueries(scopes) {
             for candidate in scope.matching(predicate).allElementsBoundByIndex where isPlacedAndHittable(candidate) {
                 return candidate
             }
@@ -574,31 +629,53 @@ final class AcceptanceTests: XCTestCase {
         return matches.firstMatch
     }
 
-    /// 确认弹层按钮：sheets → alerts → 普通按钮，优先可点的那个。
-    /// iOS 上 confirmationDialog 有时暴露成 sheets、有时是 alerts，慢机上弹层动画也可能晚一拍。
-    private func dialogButton(_ label: String) -> XCUIElement {
-        if let button = firstHittable([app.sheets.buttons, app.alerts.buttons, app.buttons], label) {
-            return button
+    /// 兜底：只在 app.buttons 里找（恒可用，不查可能为空的 sheets）。
+    /// 能点的优先；找不到可点的就返回惰性 firstMatch，由 tap 里的 reveal 继续等 isPlacedAndHittable，
+    /// 不会拿被遮住的同名按钮当通过。
+    private func fallbackButton(_ label: String) -> XCUIElement {
+        if let hittable = firstHittable([.allButtons], label) {
+            return hittable
         }
-        return app.sheets.buttons.matching(NSPredicate(format: "label == %@", label)).firstMatch
+        return app.buttons.matching(NSPredicate(format: "label == %@", label)).firstMatch
+    }
+
+    /// 确认弹层按钮：sheets → alerts → 普通按钮，优先可点的那个；最多等 Wait.menu 让弹层出现。
+    /// iOS 上 confirmationDialog 有时暴露成 sheets、有时是 alerts，慢机上弹层动画也可能晚一拍。
+    /// 兜底只用 app.buttons（恒可用），不再回退到可能为空的 sheets 查询。
+    private func dialogButton(_ label: String) -> XCUIElement {
+        let deadline = Date().addingTimeInterval(Wait.menu)
+        while Date() < deadline {
+            if let button = firstHittable([.sheets, .alerts, .allButtons], label) {
+                return button
+            }
+            poll(0.25)
+        }
+        return fallbackButton(label)
     }
 
     /// 导航栏按钮：优先 navigationBars 里可点的那个，其次普通按钮，避免和弹层里的同名「取消」抢匹配。
     private func navButton(_ label: String) -> XCUIElement {
-        if let button = firstHittable([app.navigationBars.buttons], label) {
-            return button
+        let deadline = Date().addingTimeInterval(Wait.dialog)
+        while Date() < deadline {
+            if let button = firstHittable([.navBars, .allButtons], label) {
+                return button
+            }
+            poll(0.25)
         }
-        return app.navigationBars.buttons.matching(NSPredicate(format: "label == %@", label)).firstMatch
+        return fallbackButton(label)
     }
 
     /// 取消按钮：navigationBars → sheets → alerts → 普通按钮，优先可点的那个。
+    /// 轮询等弹层/导航栏按钮出现（最多 Wait.menu），兜底只用 app.buttons，绝不查可能为空的 sheets。
     private func cancelButton() -> XCUIElement {
-        if let button = firstHittable([app.navigationBars.buttons, app.sheets.buttons, app.alerts.buttons], "取消") {
-            return button
+        let deadline = Date().addingTimeInterval(Wait.menu)
+        while Date() < deadline {
+            if let button = firstHittable([.navBars, .sheets, .alerts, .allButtons], "取消") {
+                return button
+            }
+            poll(0.25)
         }
-        let plain = app.buttons.matching(NSPredicate(format: "label == %@", "取消")).firstMatch
-        if plain.exists { return plain }
-        return app.sheets.buttons.matching(NSPredicate(format: "label == %@", "取消")).firstMatch
+        return fallbackButton("取消")
     }
 
     /// 去向按钮与保存按钮文案相同（保存按钮的 identifier 是 ingest-save），按 identifier 排除后取唯一去向按钮。
@@ -628,6 +705,9 @@ final class AcceptanceTests: XCTestCase {
         step = 0
         captured = []
         app.launchArguments = ["--ootd-ui-acceptance", scenario, "-AppleLanguages", "(zh-Hans)"]
+        // 真实测试图目录缺失会回退条纹占位图（尺寸不同），这里先直接报红，避免回退后报出难懂的像素断言失败。
+        XCTAssertFalse(Self.fixturesDirectory.isEmpty, "fixtures 目录缺失（ios/OOTDUITests/Fixtures），已回退条纹占位图")
+        app.launchEnvironment["OOTD_ACCEPTANCE_FIXTURES"] = Self.fixturesDirectory
         app.launch()
         cachedWindowFrame = app.windows.firstMatch.frame
         visible(text("本季暂无灵感"), "isolated-launch")
@@ -938,8 +1018,22 @@ final class AcceptanceTests: XCTestCase {
     }
 
     private func lookFields(_ title: String, draft: Int? = nil) {
-        let id = draft.map { "draft-\($0)-" } ?? ""
-        tap(element(id + title), "expand-look-slot", direction: .down)
+        if let draft {
+            tap(element("draft-\(draft)-\(title)"), "expand-look-slot", direction: .down)
+        } else {
+            // 拆解编辑器：DisclosureGroup 暴露出来的可点元素是 Button（label 以槽位标题开头，如「藏青色夹克, 缺失」），
+            // 包在里面的同名 StaticText 永远 not hittable，所以要按 Button 找。
+            tap(breakdownSlot(title), "expand-look-slot", direction: .down)
+        }
+    }
+
+    /// 拆解编辑器里的槽位行：按 label 前缀匹配 DisclosureGroup 的 Button（优先可点的那个）。
+    private func breakdownSlot(_ title: String) -> XCUIElement {
+        let matches = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", title))
+        for candidate in matches.allElementsBoundByIndex where isPlacedAndHittable(candidate) {
+            return candidate
+        }
+        return matches.firstMatch
     }
 
     private func chooseStyle(_ name: String, step: String) {
@@ -976,8 +1070,12 @@ final class AcceptanceTests: XCTestCase {
         details.lifetime = .keepAlways
         add(details)
         if open {
-            // 弹层在但按钮不可点：退回普通查询，让 tap 走 25s reveal 并记录 accessibility dump。
-            tap(app.sheets.buttons.matching(NSPredicate(format: "label == %@", "拆多件")).firstMatch, "confirm-split")
+            // 弹层在但按钮不可点：按当前真实存在的弹层类型安全取元素（避免空 sheets 查询抛错），
+            // 让 tap 走 25s reveal 并记录 accessibility dump。
+            let scoped = app.sheets.count > 0
+                ? app.sheets.buttons.matching(NSPredicate(format: "label == %@", "拆多件")).firstMatch
+                : app.alerts.buttons.matching(NSPredicate(format: "label == %@", "拆多件")).firstMatch
+            tap(scoped, "confirm-split")
         } else {
             XCTFail("拆多件确认弹层没有出现（sheets=\(app.sheets.count) alerts=\(app.alerts.count)）")
         }
@@ -987,7 +1085,7 @@ final class AcceptanceTests: XCTestCase {
     private func confirmSplitIfPossible() -> Bool {
         let deadline = Date().addingTimeInterval(Wait.menu)
         while Date() < deadline {
-            if let button = firstHittable([app.sheets.buttons, app.alerts.buttons], "拆多件") {
+            if let button = firstHittable([.sheets, .alerts], "拆多件") {
                 tap(button, "confirm-split")
                 return true
             }
@@ -1086,7 +1184,7 @@ final class AcceptanceTests: XCTestCase {
     }
 
     private func assertStripeDetail(in image: XCUIElement, step: String) {
-        // 整屏截屏采样在虚拟显示上很贵：轮询 0.1s → 0.5s、超时 10s → 20s、条纹阈值 16 → 10。
+        // 整屏截屏采样在虚拟显示上很贵：轮询 0.1s → 0.5s、超时 10s → 20s。
         let deadline = Date().addingTimeInterval(Wait.stripe)
         var detailed = false
         while Date() < deadline {
@@ -1096,34 +1194,44 @@ final class AcceptanceTests: XCTestCase {
             }
             poll(0.5)
         }
-        XCTAssertTrue(detailed, "Expected visible line detail in the rendered synthetic image")
+        XCTAssertTrue(detailed, "Expected visible detail in the rendered fixture image")
         capture(step)
     }
 
+    /// 原来的条纹占位图靠数黑/白跳变来证明「图真的渲染出来了」；换成真实测试图后没有再条纹，
+    /// 改成在卡片/详情图区域采一条 16px 宽的竖带，统计亮度标准差：真实画面细节充足（标准差通常 30+），
+    /// 纯色/空白/未渲染则接近 0。保留「图确实渲染且有细节」的原意，对占位条纹图同样成立。
     private func hasStripeDetail(in frame: CGRect) -> Bool {
         guard let screen = XCUIScreen.main.screenshot().image.cgImage, frame.height > 80 else { return false }
         let window = app.windows.firstMatch.frame
         guard window.width > 0 else { return false }
         let scale = CGFloat(screen.width) / window.width
-        let strip = CGRect(x: (frame.midX * scale).rounded(), y: ((frame.minY + 12) * scale).rounded(),
-                           width: 1, height: ((frame.height - 45) * scale).rounded())
+        let x0 = max(0, Int(((frame.midX - 8) * scale).rounded()))
+        let y0 = max(0, Int(((frame.minY + 12) * scale).rounded()))
+        let bandWidth = max(1, min(Int((16 * scale).rounded()), Int(screen.width) - x0))
+        let bandHeight = max(1, min(Int(((frame.height - 45) * scale).rounded()), Int(screen.height) - y0))
+        guard bandWidth > 0, bandHeight > 0 else { return false }
+        let strip = CGRect(x: x0, y: y0, width: bandWidth, height: bandHeight)
         guard let stripe = screen.cropping(to: strip) else { return false }
-        var samples = [UInt8](repeating: 0, count: stripe.height)
+        var samples = [UInt8](repeating: 0, count: bandWidth * bandHeight)
         return samples.withUnsafeMutableBytes { buffer in
-            guard let context = CGContext(data: buffer.baseAddress, width: 1, height: stripe.height,
-                                          bitsPerComponent: 8, bytesPerRow: 1,
+            guard let context = CGContext(data: buffer.baseAddress, width: bandWidth, height: bandHeight,
+                                          bitsPerComponent: 8, bytesPerRow: bandWidth,
                                           space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)
             else { return false }
-            context.draw(stripe, in: CGRect(x: 0, y: 0, width: 1, height: stripe.height))
-            var previous: Bool?
-            var transitions = 0
-            for sample in buffer {
-                guard sample < 50 || sample > 80 else { continue }
-                let dark = sample < 50
-                if let previous, previous != dark { transitions += 1 }
-                previous = dark
+            context.draw(stripe, in: CGRect(x: 0, y: 0, width: bandWidth, height: bandHeight))
+            let pixels = buffer.bindMemory(to: UInt8.self)
+            var sum = 0.0
+            var sumSquares = 0.0
+            for index in 0..<pixels.count {
+                let value = Double(pixels[index])
+                sum += value
+                sumSquares += value * value
             }
-            return transitions >= 10
+            let count = Double(max(1, pixels.count))
+            let mean = sum / count
+            let variance = max(0, sumSquares / count - mean * mean)
+            return variance.squareRoot() >= 12
         }
     }
 }

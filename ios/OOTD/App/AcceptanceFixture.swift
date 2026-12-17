@@ -28,7 +28,47 @@ enum AcceptanceFixture {
         }
     }
 
+    /// 优先读真实验收测试图（`ios/OOTDUITests/Fixtures`，由
+    /// `OOTD_ACCEPTANCE_FIXTURES` 环境变量给出目录）：按 scenario 选前缀，
+    /// `look`/`retry` → `insp_`，`split`/`split-retry` → `group_`，其余 → `item_`；
+    /// 目录缺失、读不到或数量不足时回退到下面的条纹占位图，保证不崩。
     static func photos(_ count: Int) -> [Data] {
+        if let real = fixturePhotos(prefix: fixturePrefix(for: scenario), count: count) {
+            return real
+        }
+        return stripedPhotos(count)
+    }
+
+    /// 验收场景 → fixtures 文件名前缀。
+    static func fixturePrefix(for scenario: String?) -> String {
+        switch scenario {
+        case "look", "retry": return "insp_"
+        case "split", "split-retry": return "group_"
+        default: return "item_"
+        }
+    }
+
+    /// 从夹具目录按前缀顺序读真实 JPEG 字节；count > 文件数时循环取用。任一步失败返回 nil。
+    private static func fixturePhotos(prefix: String, count: Int) -> [Data]? {
+        guard count > 0,
+              let dir = ProcessInfo.processInfo.environment["OOTD_ACCEPTANCE_FIXTURES"],
+              !dir.isEmpty else { return nil }
+        let url = URL(fileURLWithPath: dir, isDirectory: true)
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: url.path) else { return nil }
+        let files = names.filter { $0.hasPrefix(prefix) && $0.lowercased().hasSuffix(".jpg") }.sorted()
+        guard !files.isEmpty else { return nil }
+        var result = [Data]()
+        for index in 0..<count {
+            let name = files[index % files.count]
+            guard let data = try? Data(contentsOf: url.appendingPathComponent(name)),
+                  !data.isEmpty else { return nil }
+            result.append(data)
+        }
+        return result
+    }
+
+    /// 兜底占位图：蓝/橙条纹 + EXIF orientation 6（夹具目录不可用或数量不足时使用）。
+    private static func stripedPhotos(_ count: Int) -> [Data] {
         (0..<count).map { index in
             let format = UIGraphicsImageRendererFormat()
             format.scale = 1
@@ -73,7 +113,8 @@ private actor FixtureVision: VisionService {
         case "look": return .look
         case "retry": return classifications == 1 ? .unknown : .look
         case "slow":
-            try? await Task.sleep(for: .seconds(4))
+            // 验收 D06 需要稳定观察到「识别中且关闭按钮禁用」：把慢识别窗口从 4s 拉长到 8s。
+            try? await Task.sleep(for: .seconds(8))
             return .unknown
         case "failure", "manual": return .unknown
         default: return .item
