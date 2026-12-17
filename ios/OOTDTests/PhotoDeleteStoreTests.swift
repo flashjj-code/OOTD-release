@@ -138,8 +138,8 @@ final class PhotoDeleteStoreTests: XCTestCase {
 
         let removed = try book.deleteItems(["A", "missing"])
         XCTAssertEqual(removed, 1)
-        XCTAssertNil(book.item(id: "A"))
-        XCTAssertNotNil(book.item(id: "B"))
+        XCTAssertNil(book.item("A"))
+        XCTAssertNotNil(book.item("B"))
         XCTAssertEqual(try book.trashCount(), 1)
 
         let before = book.revision
@@ -149,7 +149,7 @@ final class PhotoDeleteStoreTests: XCTestCase {
         }
         store.itemFetchFailureForTesting = nil
         XCTAssertGreaterThan(book.revision, before, "失败也 reload 同步状态")
-        XCTAssertNotNil(book.item(id: "B"))
+        XCTAssertNotNil(book.item("B"))
         XCTAssertEqual(try book.trashCount(), 1)
     }
 

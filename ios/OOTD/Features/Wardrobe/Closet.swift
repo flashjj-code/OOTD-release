@@ -343,6 +343,7 @@ struct ItemEditor: View {
             }
             Fields(item: $item, section: section)
             DeleteButton(title: "移出衣橱", confirmation: "确认移出") {
+                guard let id = item.id else { return }
                 let removed = try book.deleteItem(id)
                 // ② 实际移出 0 件（已被别处移走/已不在衣橱）不得报「已移出」成功：给准确提示并关闭过期编辑页。
                 if let notice = DeleteListNotice.singleDeleteFailure(removed: removed) {
