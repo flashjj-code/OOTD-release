@@ -770,6 +770,14 @@ final class AcceptanceTests: XCTestCase {
             }
         }
         if waitUntil(Wait.reveal, { self.isPlacedAndHittable(target) }) { return }
+        if target.label == "外层" {
+            // S3 证据：把全 App 所有「外层」按钮的 frame 打出来，判断是不是命中了未布局的同名按钮。
+            let matches = app.buttons.matching(NSPredicate(format: "label == %@", "外层"))
+            let frames = matches.allElementsBoundByIndex.map {
+                "id=\($0.identifier) frame=\($0.frame) placedHittable=\(isPlacedAndHittable($0))"
+            }
+            print("[S3-OUTER-FRAMES] count=\(frames.count) :: \(frames.joined(separator: " ;; "))")
+        }
         captureInteractionFailure(target, reason: "not-hittable")
         XCTFail("Not hittable: \(target)")
     }
@@ -792,14 +800,20 @@ final class AcceptanceTests: XCTestCase {
     /// 再等 15s；失败时把当前可见文案与弹层数量一起打印出来，方便从 acceptance-ui-failures.txt 里定位。
     private func assertToast(_ message: String) {
         let toast = app.staticTexts.matching(NSPredicate(format: "label == %@", message)).firstMatch
-        // toast 只显示两三秒：必须立刻开始等，不能先等弹层收起，否则会错过窗口
-        // （S4Batch / S4S7 的「Missing completion toast: 已存为灵感」就是先等了 5s 弹层导致的）。
-        if toast.waitForExistence(timeout: 6) { return }
-        let cleared = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            self.app.sheets.count == 0 && self.app.alerts.count == 0
-        }, object: nil)
-        _ = XCTWaiter.wait(for: [cleared], timeout: Wait.frameChange)
-        if toast.waitForExistence(timeout: Wait.toast) { return }
+        // 提示只显示约 1.8s（Catalog.swift 的 notify 走根视图 overlay），点保存后必须立刻短间隔轮询；
+        // 不能先等 `app.sheets.count == 0`（SwiftUI sheet 不计入 app.sheets，是纯白等，等回来提示已经消失）。
+        let started = Date()
+        var found = false
+        while Date().timeIntervalSince(started) < Wait.toast {
+            if toast.exists {
+                found = true
+                break
+            }
+            poll(0.2)
+        }
+        let elapsed = String(format: "%.1f", Date().timeIntervalSince(started))
+        print("[S4-TOAST] message=\(message) elapsed=\(elapsed)s found=\(found)")
+        if found { return }
         let visible = app.staticTexts.allElementsBoundByIndex.map(\.label).prefix(20).joined(separator: " | ")
         let diagnostic = "missing toast: \(message)\nsheets=\(app.sheets.count) alerts=\(app.alerts.count)\nvisible static texts: \(visible)"
         forceCapture("missing-toast")
@@ -892,17 +906,16 @@ final class AcceptanceTests: XCTestCase {
     /// 超时就把当前所有 ingest-enabled-* 的 value 打到日志/附件里，再照旧断言失败。
     private func setSwitch(_ toggle: XCUIElement, to expected: String, _ step: String, direction: ScrollDirection? = nil) {
         reveal(toggle, direction: direction)
+        let before = String(describing: toggle.value)
         tapSwitch(toggle, step)
         let changed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             (toggle.value as? String) == expected
         }, object: nil)
-        if XCTWaiter.wait(for: [changed], timeout: Wait.switchValue) == .completed {
-            capture(step)
-            return
-        }
-        // 第一次没生效：点开关右侧旋钮再试一次（点元素中心常只落在标签上，D04 就是这个原因）。
-        tapSwitch(toggle, step)
-        if XCTWaiter.wait(for: [changed], timeout: Wait.switchValue) == .completed {
+        let result = XCTWaiter.wait(for: [changed], timeout: Wait.switchValue)
+        let after = String(describing: toggle.value)
+        // 判定实验证据：点前/点后 value 直接打到 stdout（D04 要求 before=1 after=0）。
+        print("[D04-VALUE] identifier=\(toggle.identifier) before=\(before) after=\(after) expected=\(expected) changed=\(result == .completed)")
+        if result == .completed {
             capture(step)
             return
         }
@@ -955,9 +968,7 @@ final class AcceptanceTests: XCTestCase {
         reveal(toggle)
         tapSwitch(toggle, "enable-split")
         if confirmSplitIfPossible() { return }
-        // 开关中心点击常落在标签上导致 setter 没触发：再点一次旋钮区域重试。
-        tapSwitch(toggle, "enable-split-retry")
-        if confirmSplitIfPossible() { return }
+        // 不再点第二次：如果第一次其实已点中，第二次会把刚弹出的确认面板关掉（质量经理明确要求删掉重试）。
         let open = app.sheets.count > 0 || app.alerts.count > 0
         forceCapture("split-dialog-state")
         let details = XCTAttachment(string: "拆多件确认弹层未出现或按钮不可点：sheets=\(app.sheets.count) alerts=\(app.alerts.count)")
