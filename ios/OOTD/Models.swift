@@ -545,7 +545,7 @@ enum BackupSchema {
 
 // MARK: - 错误与文案
 
-enum AppFailure: Error, Equatable {
+enum AppFailure: Error, Equatable, Sendable {
     case invalid
     case network
     case vision

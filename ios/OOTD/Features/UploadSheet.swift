@@ -146,12 +146,13 @@ final class Ingest: ObservableObject {
         var result = [PreparedPhoto]()
         if let camera {
             do {
-                result.append(try ImagePipeline.prepare(image: camera, store: media))
+                // 解码/方向归正/三档编码在后台完成（不占主线程）；主线程只做临时文件落地。
+                result.append(try await ImagePipeline.prepareAsync(image: camera, store: media))
             } catch { failures += 1 }
         }
         #if DEBUG && targetEnvironment(simulator)
         for data in fixtureImages {
-            do { result.append(try ImagePipeline.prepare(data: data, store: media)) }
+            do { result.append(try await ImagePipeline.prepareAsync(data: data, store: media)) }
             catch { failures += 1 }
         }
         #endif
@@ -163,7 +164,7 @@ final class Ingest: ObservableObject {
                 }
                 let url = file.url
                 defer { try? FileManager.default.removeItem(at: url) }
-                let photo = try ImagePipeline.prepare(url: url, store: media)
+                let photo = try await ImagePipeline.prepareAsync(url: url, store: media)
                 result.append(photo)
             } catch {
                 failures += 1
@@ -275,7 +276,7 @@ final class Ingest: ObservableObject {
         var rows = [Draft]()
         for (position, photo) in prepared.enumerated() {
             var draft = Draft(id: photo.id, prepared: photo, position: position, season: settings.season)
-            let data = try? ImagePipeline.downsampledJPEG(url: photo.previewURL, edge: 1024, quality: 0.8)
+            let data = try? await ImagePipeline.downsampledJPEGAsync(url: photo.previewURL, edge: 1024, quality: 0.8)
             guard let data, let look = await service.recognizeLook(imageData: data) else {
                 markFailure()
                 return
@@ -303,7 +304,7 @@ final class Ingest: ObservableObject {
         var rows = [Draft]()
         for (position, photo) in prepared.enumerated() {
             var draft = Draft(id: photo.id, prepared: photo, position: position, season: settings.season)
-            let data = try? ImagePipeline.downsampledJPEG(url: photo.previewURL, edge: 1024, quality: 0.8)
+            let data = try? await ImagePipeline.downsampledJPEGAsync(url: photo.previewURL, edge: 1024, quality: 0.8)
             if let data, let garment = await service.recognizeSingle(imageData: data) {
                 draft.item = Self.garment(garment)
             }
@@ -353,16 +354,21 @@ final class Ingest: ObservableObject {
     }
 
     private func loadQuickImage() {
-        guard mode == "quick",
-              let data = try? ImagePipeline.downsampledJPEG(url: prepared[0].previewURL, edge: 1200, quality: 0.82) else { return }
-        image = UIImage(data: data)
+        guard mode == "quick", let first = prepared.first else { return }
+        let url = first.previewURL
+        // 降采样放到后台，主线程只挂结果；形态/准备状态变了就丢弃。
+        Task { @MainActor [weak self] in
+            guard let data = try? await ImagePipeline.downsampledJPEGAsync(url: url, edge: 1200, quality: 0.82) else { return }
+            guard let self, self.mode == "quick" else { return }
+            self.image = UIImage(data: data)
+        }
     }
 
     /// 灵感页本机提示：检测器（可注入）说「无人物的多件平铺」时亮提示条；不自动改去向。
     private func detectSplitHint() async {
         guard destination == .look, mode == "look", prepared.count == 1,
               let detector = multiFlatDetector,
-              let data = try? ImagePipeline.downsampledJPEG(url: prepared[0].previewURL, edge: 1024, quality: 0.8)
+              let data = try? await ImagePipeline.downsampledJPEGAsync(url: prepared[0].previewURL, edge: 1024, quality: 0.8)
         else { return }
         let multi = await detector.isMultiFlat(imageData: data)
         guard !Task.isCancelled, destination == .look, mode == "look", prepared.count == 1 else { return }
@@ -402,7 +408,7 @@ final class Ingest: ObservableObject {
         }
         var seen: ClassifyKind?
         for photo in photos {
-            guard let data = try? ImagePipeline.downsampledJPEG(url: photo.previewURL, edge: 512, quality: 0.7) else {
+            guard let data = try? await ImagePipeline.downsampledJPEGAsync(url: photo.previewURL, edge: 512, quality: 0.7) else {
                 return .unknown
             }
             let kind = await service.classify(imageData: data)
@@ -479,9 +485,12 @@ final class Ingest: ObservableObject {
         image = nil
         switch mode {
         case "multi":
-            if let first = drafts.first,
-               let data = try? ImagePipeline.downsampledJPEG(url: first.prepared.previewURL, edge: 1200, quality: 0.82) {
-                image = UIImage(data: data)
+            guard let first = drafts.first else { return }
+            let url = first.prepared.previewURL
+            Task { @MainActor [weak self] in
+                guard let data = try? await ImagePipeline.downsampledJPEGAsync(url: url, edge: 1200, quality: 0.82) else { return }
+                guard let self, self.mode == "multi", self.image == nil else { return }
+                self.image = UIImage(data: data)
             }
         case "quick":
             loadQuickImage()
@@ -503,7 +512,7 @@ final class Ingest: ObservableObject {
         var rows = drafts
         for index in rows.indices {
             let photo = rows[index].prepared
-            guard let data = try? ImagePipeline.downsampledJPEG(url: photo.previewURL, edge: 1024, quality: 0.8) else { continue }
+            guard let data = try? await ImagePipeline.downsampledJPEGAsync(url: photo.previewURL, edge: 1024, quality: 0.8) else { continue }
             if target == "multi" {
                 if let pieces = await service.recognizeMulti(imageData: data) {
                     rows[index].pieces = pieces.map { piece in
@@ -530,7 +539,7 @@ final class Ingest: ObservableObject {
         }
         drafts = rows
         if target == "multi", let first = drafts.first,
-           let data = try? ImagePipeline.downsampledJPEG(url: first.prepared.previewURL, edge: 1200, quality: 0.82) {
+           let data = try? await ImagePipeline.downsampledJPEGAsync(url: first.prepared.previewURL, edge: 1200, quality: 0.82) {
             image = UIImage(data: data)
         }
     }
@@ -559,7 +568,11 @@ final class Ingest: ObservableObject {
                     captured.append(CaptureService.CapturedRow(kind: .look, ids: [id]))
                     saved += 1
                 case "multi":
-                    let result = try capture.savePieces(draft.pieces, from: draft.prepared, fault: fault)
+                    // 先在后台把本件各裁切框批量裁好（原图只解码一次、不占主线程），
+                    // 再走原有同步事务落盘/插库（内容跳过与整批回滚语义不变）。
+                    let preCropped = await capture.preCropPieces(draft.pieces, from: draft.prepared)
+                    let result = try capture.savePieces(draft.pieces, from: draft.prepared,
+                                                        fault: fault, preCropped: preCropped)
                     captured.append(CaptureService.CapturedRow(kind: .item, ids: result.ids))
                     saved += result.ids.count
                 default:
@@ -682,6 +695,19 @@ struct AddPhotos: View {
     @State private var camera = false
     @State private var captured: UIImage?
     @State private var busy = false
+    /// 来源面板开关。原来用系统 `Menu` + `.simultaneousGesture(TapGesture())` 触发连线，但 iOS 18 上
+    /// `Menu` 吞掉 SwiftUI 手势，`flashAddingDestination()` 从不触发 → `add-photos-line` 永远不出现
+    ///（CI run 50074899355 U1/U2 实测）。改成「Button 显式置位 + popover 来源面板」。
+    @State private var sourceMenu = false
+    /// 来源面板里选中的来源；等面板收起后再执行，避免收起动画未完成就呈现 sheet/picker 被系统吞掉。
+    @State private var pendingSource: Source?
+
+    /// 来源选择：验收模式是「测试图片 N」，生产是「拍照 / 从相册选」。
+    private enum Source: Equatable {
+        case camera
+        case library
+        case fixture(Int)
+    }
 
     /// 菜单两项文案（B9：随页面去向变，真机可读）。
     struct MenuTitles: Equatable {
@@ -706,20 +732,10 @@ struct AddPhotos: View {
     }
 
     var body: some View {
-        Menu {
-            #if DEBUG && targetEnvironment(simulator)
-            if AcceptanceFixture.scenario != nil {
-                ForEach(Array(Self.acceptanceTitles().enumerated()), id: \.offset) { row in
-                    Button(row.element) {
-                        process([], image: nil, fixtureImages: AcceptanceFixture.photos(row.offset + 1))
-                    }
-                }
-            } else {
-                sourceActions
-            }
-            #else
-            sourceActions
-            #endif
+        Button {
+            // 点加号立刻置位连线/高亮（0.3s 内可观测，约 2s 后由 Catalog 清零）。
+            book.flashAddingDestination()
+            sourceMenu = true
         } label: {
             ZStack {
                 if busy {
@@ -741,13 +757,15 @@ struct AddPhotos: View {
                     .accessibilityHidden(true)
             }
         }
+        .buttonStyle(.plain)
         .accessibilityLabel("添加照片")
         .accessibilityIdentifier("add-photos-menu")
         // 取加号位置给底栏连线用（B9 第 3 点）。
         .anchorPreference(key: AddPhotosAnchorKey.self, value: .bounds) { [.plus: $0] }
-        // SwiftUI 的 Menu 没有展开/收起回调：点 label 时同步置位，由 Catalog 的定时任务清零。
-        .simultaneousGesture(TapGesture().onEnded { book.flashAddingDestination() })
         .disabled(busy || book.ingest.preparing)
+        .popover(isPresented: $sourceMenu, attachmentAnchor: .rect(.bounds), arrowEdge: .bottom) {
+            sourceMenuContent
+        }
         .photosPicker(isPresented: $library, selection: $selection, maxSelectionCount: 20,
                       selectionBehavior: .ordered, matching: .images)
         .onChange(of: selection) {
@@ -764,22 +782,73 @@ struct AddPhotos: View {
         }
     }
 
+    /// 来源面板内容（强制 popover 形态：iPhone 上也贴在加号上方，底栏连线保持可见）。
+    @ViewBuilder private var sourceMenuContent: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            #if DEBUG && targetEnvironment(simulator)
+            if AcceptanceFixture.scenario != nil {
+                ForEach(Array(Self.acceptanceTitles().enumerated()), id: \.offset) { row in
+                    sourceRow(row.element) { choose(.fixture(row.offset + 1)) }
+                }
+            } else {
+                sourceActions
+            }
+            #else
+            sourceActions
+            #endif
+        }
+        .padding(.vertical, 4)
+        .frame(minWidth: 176)
+        .presentationCompactAdaptation(.popover)
+        .presentationBackground(Color.paper)
+    }
+
+    private func sourceRow(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title).font(Magazine.serif(13)).tracking(0.6).foregroundStyle(Color.ink)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 16)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
     @ViewBuilder private var sourceActions: some View {
         let titles = Self.menuTitles(for: book.addDestination)
         let identifier = book.addDestination == .look ? "add-photos-menu-inspiration" : "add-photos-menu-wardrobe"
-        Button(titles.camera) {
-            Task {
-                guard UIImagePickerController.isSourceTypeAvailable(.camera),
-                      await AVCaptureDevice.requestAccess(for: .video) else {
-                    book.notify("未开启相机权限")
-                    return
-                }
-                camera = true
-            }
-        }
-        .accessibilityIdentifier(identifier)
-        Button(titles.library) { library = true }
+        sourceRow(titles.camera) { choose(.camera) }
             .accessibilityIdentifier(identifier)
+        sourceRow(titles.library) { choose(.library) }
+            .accessibilityIdentifier(identifier)
+    }
+
+    /// 选完来源：先收起面板，等 popover 收起完成后再呈现入库 sheet / 相册 / 相机。
+    private func choose(_ source: Source) {
+        pendingSource = source
+        sourceMenu = false
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(450))
+            guard let source = pendingSource else { return }
+            pendingSource = nil
+            await run(source)
+        }
+    }
+
+    private func run(_ source: Source) async {
+        switch source {
+        case .camera:
+            guard UIImagePickerController.isSourceTypeAvailable(.camera),
+                  await AVCaptureDevice.requestAccess(for: .video) else {
+                book.notify("未开启相机权限")
+                return
+            }
+            camera = true
+        case .library:
+            library = true
+        case .fixture(let count):
+            process([], image: nil, fixtureImages: AcceptanceFixture.photos(count))
+        }
     }
 
     func process(_ picks: [PhotosPickerItem], image: UIImage?, fixtureImages: [Data] = []) {
@@ -803,6 +872,7 @@ struct UploadSheet: View {
     @State private var dragging = false
     @State private var confirmation: Confirmation?
     @State private var zoomPhoto: ZoomPhoto?
+    @State private var splitToggleTask: Task<Void, Never>?
 
     private var showingConfirmation: Binding<Bool> {
         Binding(get: { confirmation != nil }, set: { if !$0 { confirmation = nil } })
@@ -855,6 +925,9 @@ struct UploadSheet: View {
                         }
                     }
                 }
+                // S5C：形态切换（quick → multi）时重建滚动容器，从顶部开始排版新内容，
+                // 避免「已滚动位置 + 内容整段替换 + 裁切编辑器内的 GeometryReader」的布局抖动/卡死。
+                .id(ingest.mode)
                 .scrollDisabled(dragging)
                 .disabled(ingest.preparing)
                 if !ingest.drafts.isEmpty {
@@ -883,7 +956,9 @@ struct UploadSheet: View {
             }
             .confirmationDialog(confirmationTitle,
                                 isPresented: showingConfirmation,
-                                titleVisibility: confirmation == .split && ingest.mode != "multi" ? .hidden : .visible,
+                                // S5C：标题可见性不再依赖 ingest.mode——确认「拆多件」时 mode 会由 quick 变 multi，
+                                // 弹层正在收起时改 titleVisibility 会动摇正在 dismiss 的呈现状态（不必要地重配弹层）。
+                                titleVisibility: confirmation == .split ? .hidden : .visible,
                                 presenting: confirmation) { action in
                 switch action {
                 case .discard:
@@ -894,7 +969,7 @@ struct UploadSheet: View {
                     Button("放弃识别", role: .destructive) { ingest.abandonRecognition() }
                 case .split:
                     Button(ingest.mode == "multi" ? "关闭" : "拆多件", role: .destructive) {
-                        Task { await ingest.toggleSplit() }
+                        requestSplitToggle()
                     }
                 }
                 Button("取消", role: .cancel) {}
@@ -909,6 +984,29 @@ struct UploadSheet: View {
             }
         }
         .interactiveDismissDisabled()
+        .onDisappear { splitToggleTask?.cancel() }
+    }
+
+    /// 确认「拆多件」：等确认弹层真正收起后再切形态。
+    ///
+    /// CI run 50074899355 的 S5C 在确认后主线程 busy 90s（录屏停在旧表单、状态切换未渲染）；
+    /// 同路径的 D05（未先开合弹层、未滚动）正常。这里把形态切换挪到弹层收起之后，
+    /// 并配合 `Ingest` 把解码/裁切移出主线程，避免弹层 dismiss 期间同时改 mode/视图树。
+    private func requestSplitToggle() {
+        splitToggleTask?.cancel()
+        splitToggleTask = Task { @MainActor in
+            // 录屏实测确认弹层收起约 0.5s：先给一段基础等待，再等 confirmation 绑定归零后留余量，
+            // 保证弹层彻底收起后才改 mode/视图树。
+            try? await Task.sleep(for: .milliseconds(400))
+            var waited = 0
+            while confirmation != nil && waited < 20 {
+                try? await Task.sleep(for: .milliseconds(50))
+                waited += 1
+            }
+            try? await Task.sleep(for: .milliseconds(120))
+            guard !Task.isCancelled else { return }
+            await ingest.toggleSplit()
+        }
     }
 
     var header: some View {
@@ -1004,6 +1102,8 @@ struct UploadSheet: View {
     }
 
     func close() {
+        splitToggleTask?.cancel()
+        splitToggleTask = nil
         ingest.reset()
         book.showingIngest = false
         book.reload()

@@ -1,7 +1,7 @@
 import Foundation
 
 /// 一次拍摄或选图产出的三档临时文件，id 同时用作最终文件名。
-struct PreparedPhoto: Equatable {
+struct PreparedPhoto: Equatable, Sendable {
     var id: String
     var originalURL: URL
     var previewURL: URL
@@ -16,7 +16,7 @@ struct MediaPaths: Equatable {
 }
 
 /// 裁切后得到的三档临时文件。
-struct CroppedPhoto: Equatable {
+struct CroppedPhoto: Equatable, Sendable {
     var originalURL: URL
     var previewURL: URL
     var thumbURL: URL

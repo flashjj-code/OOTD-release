@@ -28,7 +28,7 @@ enum ImagePipeline {
     private static let decodeLimit = 2400
 
     /// 与裁切框一起流动的三档 JPEG 数据。
-    private struct TierData {
+    private struct TierData: Sendable {
         var original: Data
         var preview: Data
         var thumb: Data
@@ -108,6 +108,115 @@ enum ImagePipeline {
         let prefix = UUID().uuidString.lowercased()
         let staged = try writeTempTiers(tier, id: prefix, store: store, write: nil)
         return CroppedPhoto(originalURL: staged.originalURL, previewURL: staged.previewURL, thumbURL: staged.thumbURL)
+    }
+
+    // MARK: - 后台执行入口（主线程只做文件落地，解码/裁切/编码不占主线程）
+
+    /// 与 `prepare(data:store:)` 结果一致，但把解码、去边、三档编码挪到后台任务；
+    /// 主线程只写三档临时文件（避免 CI S5C 这类入库/拆多件流程卡主线程）。
+    @MainActor
+    static func prepareAsync(data: Data, store: MediaStore) async throws -> PreparedPhoto {
+        let tier = try await Task.detached(priority: .userInitiated) {
+            try preparedTierJPEGs(from: data)
+        }.value
+        let id = UUID().uuidString.lowercased()
+        return try writeTempTiers(tier, id: id, store: store, write: nil)
+    }
+
+    /// `prepare(image:store:)` 的后台版本：方向归正后把去边/三档编码放到后台完成
+    /// （`UIImage` 不跨线程传递，方向归正留在主线程；相机路径专用，量小）。
+    @MainActor
+    static func prepareAsync(image: UIImage, store: MediaStore) async throws -> PreparedPhoto {
+        let data = try uprightJPEGData(image)
+        return try await prepareAsync(data: data, store: store)
+    }
+
+    /// `prepare(url:store:)` 的后台版本：读文件 + 解码 + 三档编码都在后台完成。
+    @MainActor
+    static func prepareAsync(url: URL, store: MediaStore) async throws -> PreparedPhoto {
+        let data = try await Task.detached(priority: .userInitiated) { () -> Data in
+            do { return try Data(contentsOf: url, options: .mappedIfSafe) } catch { throw AppFailure.invalid }
+        }.value
+        return try await prepareAsync(data: data, store: store)
+    }
+
+    /// `crop(originalURL:bbox:store:)` 的后台版本：解码/裁切/三档编码挪到后台，主线程只写临时文件。
+    @MainActor
+    static func cropAsync(originalURL: URL, bbox: [Double], store: MediaStore) async throws -> CroppedPhoto {
+        let tier = try await Task.detached(priority: .userInitiated) {
+            try croppedTierJPEGs(originalURL: originalURL, bbox: bbox)
+        }.value
+        let prefix = UUID().uuidString.lowercased()
+        let staged = try writeTempTiers(tier, id: prefix, store: store, write: nil)
+        return CroppedPhoto(originalURL: staged.originalURL, previewURL: staged.previewURL, thumbURL: staged.thumbURL)
+    }
+
+    /// 后台批量预裁切（P3 多件保存 / 拍合照缩略图共用，避免主线程卡顿与每件重复解码）：
+    /// 原图只解码一次，再按 `bboxes` 逐个裁出三档临时 JPEG（写到系统临时目录，由 `MediaStore.finalize` 搬走）。
+    /// 返回值与 `bboxes` 一一对应；单个框非法 / 过小 / 裁切失败记 `.failure(.invalid)`（与 `crop` 同口径），不抛错。
+    static func cropBatch(originalURL: URL, bboxes: [[Double]]) async -> [Result<CroppedPhoto, AppFailure>] {
+        await Task.detached(priority: .userInitiated) { () -> [Result<CroppedPhoto, AppFailure>] in
+            guard !bboxes.isEmpty else { return [] }
+            let data: Data
+            do {
+                data = try Data(contentsOf: originalURL, options: .mappedIfSafe)
+            } catch {
+                return Array(repeating: .failure(.invalid), count: bboxes.count)
+            }
+            let image: CGImage
+            do {
+                image = try decodedImage(data: data, longEdge: decodeLimit)
+            } catch {
+                return Array(repeating: .failure(.invalid), count: bboxes.count)
+            }
+            var results = [Result<CroppedPhoto, AppFailure>]()
+            for bbox in bboxes {
+                results.append(autoreleasepool { () -> Result<CroppedPhoto, AppFailure> in
+                    do {
+                        let unit = try clampUnitBox(bbox)
+                        let rect = try cropRect(unit: unit, pixelWidth: image.width, pixelHeight: image.height)
+                        guard let piece = image.cropping(to: rect),
+                              let pieceData = encodeJPEG(piece, quality: 0.95) else {
+                            return .failure(.invalid)
+                        }
+                        let tier = try tierJPEGs(from: pieceData)
+                        let prefix = "OOTDCrop-" + UUID().uuidString.lowercased()
+                        var written = [URL]()
+                        do {
+                            let original = try write(tier.original, name: prefix + "-original")
+                            written.append(original)
+                            let preview = try write(tier.preview, name: prefix + "-preview")
+                            written.append(preview)
+                            let thumb = try write(tier.thumb, name: prefix + "-thumb")
+                            written.append(thumb)
+                            return .success(CroppedPhoto(originalURL: original,
+                                                         previewURL: preview,
+                                                         thumbURL: thumb))
+                        } catch {
+                            for url in written { try? FileManager.default.removeItem(at: url) }
+                            return .failure(.invalid)
+                        }
+                    } catch {
+                        return .failure(.invalid)
+                    }
+                })
+            }
+            return results
+        }.value
+    }
+
+    /// `downsampledJPEG(url:edge:quality:)` 的后台版本（识图前降采样不占主线程）。
+    static func downsampledJPEGAsync(url: URL, edge: Int, quality: CGFloat) async throws -> Data {
+        try await Task.detached(priority: .userInitiated) {
+            try downsampledJPEG(url: url, edge: edge, quality: quality)
+        }.value
+    }
+
+    /// `downsampledJPEG(data:edge:quality:)` 的后台版本。
+    static func downsampledJPEGAsync(data: Data, edge: Int = 1024, quality: CGFloat = 0.8) async throws -> Data {
+        try await Task.detached(priority: .userInitiated) {
+            try downsampledJPEG(data: data, edge: edge, quality: quality)
+        }.value
     }
 
     // MARK: - 三档临时文件写入（失败清理前档）

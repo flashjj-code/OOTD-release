@@ -1336,17 +1336,23 @@ final class AcceptanceTests: XCTestCase {
         XCTAssertFalse(element("delete-confirm-submit").isEnabled, "0 件时移出按钮应禁用")
         XCTAssertTrue(element("delete-confirm-minimum").exists, "N=0 时应提示「至少留一件」")
         captureEvidence("low-confidence-defaults-unchecked")
-        // P4-R2 ①：点整行 & 点「全选」都必须跳过未决行（仍 0 件），必须点具体 chip。
+        // P4-R2 ①：点整行必须跳过未决行（仍 0 件），必须点具体 chip。
         tap(element("delete-confirm-row-piece-0"), "tap-low-confidence-tied-row")
         tap(element("delete-confirm-row-piece-1"), "tap-low-confidence-single-row")
         XCTAssertEqual(element("delete-confirm-submit").label, "移出 0 件", "点未决行整行不应勾选")
-        tap(element("delete-confirm-select-all"), "select-all-skips-low-confidence")
-        XCTAssertEqual(element("delete-confirm-submit").label, "移出 0 件", "全选必须跳过异色低置信未决行")
+        // P4 第 3 轮：全选只作用可操作项；本场景两行都是异色低置信未决（无任何可操作项），
+        // 「全选」按钮必须存在且禁用（0 件时不可点），不能去 tap——「全选跳过未决」由禁用 + 点整行仍不勾共同验证。
+        let selectAll = element("delete-confirm-select-all")
+        XCTAssertTrue(selectAll.exists, "异色低置信场景仍应显示「全选」按钮")
+        XCTAssertEqual(selectAll.label, "全选", "无可操作项时「全选」按钮文案应为「全选」")
+        XCTAssertFalse(selectAll.isEnabled, "无任何可操作项时「全选」按钮必须禁用（P4 第 3 轮语义）")
+        XCTAssertEqual(element("delete-confirm-submit").label, "移出 0 件", "全选禁用时仍为 0 件")
         XCTAssertEqual(element("delete-confirm-row-piece-0").value as? String, "未勾选")
         XCTAssertEqual(element("delete-confirm-row-piece-1").value as? String, "未勾选")
         XCTAssertEqual(element("delete-confirm-chip-seed_black_coat_a").value as? String, "未勾选")
+        XCTAssertEqual(element("delete-confirm-chip-seed_black_coat_b").value as? String, "未勾选")
         XCTAssertEqual(element("delete-confirm-chip-seed_camel_bottom").value as? String, "未勾选")
-        captureEvidence("select-all-skips-low-confidence")
+        captureEvidence("select-all-disabled-no-actionable")
         // 必须点具体 chip：A → 1 件（A/B 相似高亮）；再点驼色裤 chip → 2 件。
         tap(element("delete-confirm-chip-seed_black_coat_a"), "select-low-confidence-chip-a")
         XCTAssertTrue(waitUntil(Wait.value) { (self.element("delete-confirm-row-piece-0").value as? String) == "已勾选" },
@@ -1361,6 +1367,12 @@ final class AcceptanceTests: XCTestCase {
                       "明确点选驼色裤 chip 后该行应勾选")
         XCTAssertTrue(waitUntil(Wait.value) { self.element("delete-confirm-submit").label == "移出 2 件" },
                       "两个 chip 都点选后应为「移出 2 件」")
+        // 显式点选 chip 不算「可操作项」：全选/取消全选只作用可操作项，按钮仍禁用且不改写显式选择。
+        XCTAssertFalse(element("delete-confirm-select-all").isEnabled,
+                       "显式点选 chip 不产生可操作项，「全选」仍应禁用")
+        XCTAssertEqual(element("delete-confirm-select-all").label, "全选")
+        XCTAssertEqual(element("delete-confirm-row-piece-0").value as? String, "已勾选")
+        XCTAssertEqual(element("delete-confirm-row-piece-1").value as? String, "已勾选")
         captureEvidence("low-confidence-chips-selected")
         // 取消确认清单：关闭拍合照流程、不删任何东西、保留多选与 2 件已选。
         tap(element("delete-confirm-cancel"), "cancel-photo-delete-retain-selection")

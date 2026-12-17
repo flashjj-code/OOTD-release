@@ -19,6 +19,13 @@ struct CaptureService {
         var skipped: [String] = []
     }
 
+    /// 多件后台预裁切产物：`crops` 是已裁好的三档临时文件（系统临时目录，交给 `finalize` 搬走）；
+    /// `cropFailed` 是与 stage 同口径判定的内容问题件（裁切失败 → `crop_failed`）。
+    struct PreCroppedPieces: Equatable {
+        var crops: [Int: CroppedPhoto] = [:]
+        var cropFailed: Set<Int> = []
+    }
+
     enum CapturedKind: Equatable {
         case item
         case look
@@ -117,21 +124,65 @@ struct CaptureService {
 
     // MARK: - 多件（合照拆解）
 
+    /// 后台预裁切多件（不占主线程；原图只解码一次，避免每件重复解码）。
+    ///
+    /// 校验口径与 `StoreCaptureOps.stage(.pieces)` 保持一致：属性不合法 / 缺裁切框 / 颜色不可归一的件不裁，
+    /// 交给事务按原规则记 `invalid_garment` / `crop_failed`；裁切本身失败记 `cropFailed`。
+    func preCropPieces(_ pieces: [Garment], from photo: PreparedPhoto) async -> PreCroppedPieces {
+        var indexed = [(Int, [Double])]()
+        for index in pieces.indices {
+            let original = pieces[index]
+            guard original.valid else { continue }
+            var piece = original
+            Self.normalizeColor(&piece)
+            guard let bbox = piece.bbox else { continue }
+            guard (try? ColorEngine.color(name: piece.color_name ?? "", hex: piece.color_hex)) != nil else { continue }
+            indexed.append((index, bbox))
+        }
+        let results = await ImagePipeline.cropBatch(originalURL: photo.originalURL, bboxes: indexed.map { $0.1 })
+        var out = PreCroppedPieces()
+        for (position, result) in results.enumerated() {
+            switch result {
+            case .success(let crop):
+                out.crops[indexed[position].0] = crop
+            case .failure:
+                out.cropFailed.insert(indexed[position].0)
+            }
+        }
+        return out
+    }
+
     /// 逐件裁切入库：内容问题按件进 `skipped`；**任一落盘/插库失败整批回滚**（抛 `AppFailure.storage`），
     /// 一件都不留，草稿可重试。
+    ///
+    /// `preCropped` 非空时优先复用后台预裁切产物（`Ingest.save` 走这条路径，主线程不再解码/裁切）；
+    /// 为 nil 或某件无产物时退回原同步裁切，保证单测 / 旧调用点行为不变。
     @discardableResult
     func savePieces(_ pieces: [Garment],
                     from photo: PreparedPhoto,
-                    fault: FaultInjection? = nil) throws -> PiecesResult {
+                    fault: FaultInjection? = nil,
+                    preCropped: PreCroppedPieces? = nil) throws -> PiecesResult {
         guard !pieces.isEmpty else { throw AppFailure.invalid }
         let ops = StoreCaptureOps(store: store,
                                   media: media,
-                                  source: .pieces(pieces, photo),
+                                  source: .pieces(pieces, photo, preCropped),
                                   fault: fault)
+        defer { Self.removeTempCrops(preCropped) }
         let result = CaptureTransaction.run(ops, count: pieces.count)
         try Self.requireSuccess(result)
         guard !result.ids.isEmpty else { throw AppFailure.invalid }
         return PiecesResult(ids: result.ids, skipped: result.skipped)
+    }
+
+    /// 清掉预裁切里没被 `finalize` 搬走的临时文件：成功件已搬走（删除是 no-op），
+    /// 失败/回滚/未消费的件不留系统临时目录孤儿。
+    private static func removeTempCrops(_ preCropped: PreCroppedPieces?) {
+        guard let preCropped else { return }
+        for crop in preCropped.crops.values {
+            for url in [crop.originalURL, crop.previewURL, crop.thumbURL] {
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
     }
 
     // MARK: - 整单回滚（Ingest 多行保存失败用）
@@ -204,7 +255,7 @@ private final class StoreCaptureOps: CaptureTransactionOps {
     enum Source {
         case item(id: String, garment: Garment, color: ColorValue, photo: PreparedPhoto)
         case look(id: String, season: String, slots: [SlotDraft], photo: PreparedPhoto)
-        case pieces([Garment], PreparedPhoto)
+        case pieces([Garment], PreparedPhoto, CaptureService.PreCroppedPieces?)
     }
 
     let store: LocalStore
@@ -251,7 +302,7 @@ private final class StoreCaptureOps: CaptureTransactionOps {
                                   slots: slots)
             return paths
 
-        case let .pieces(pieces, photo):
+        case let .pieces(pieces, photo, preCropped):
             let original = pieces[index]
             guard original.valid else { throw CapturePieceSkip.invalidGarment }
             var piece = original
@@ -264,12 +315,16 @@ private final class StoreCaptureOps: CaptureTransactionOps {
                 throw CapturePieceSkip.invalidGarment
             }
             let cropped: CroppedPhoto
-            do {
-                cropped = try ImagePipeline.crop(originalURL: photo.originalURL, bbox: bbox)
-            } catch {
-                // 裁切内容问题（框太小/解不出来）按件跳过；文件系统错误按存储失败整批回滚。
-                if let failure = error as? AppFailure, failure == AppFailure.invalid { throw CapturePieceSkip.cropFailed }
-                throw error
+            if let preCropped {
+                if preCropped.cropFailed.contains(index) { throw CapturePieceSkip.cropFailed }
+                if let cached = preCropped.crops[index] {
+                    cropped = cached
+                } else {
+                    // 预裁切没覆盖到（理论上只有不合法的件才会这样）：退回同步裁切，保持旧语义。
+                    cropped = try Self.cropOnMain(originalURL: photo.originalURL, bbox: bbox)
+                }
+            } else {
+                cropped = try Self.cropOnMain(originalURL: photo.originalURL, bbox: bbox)
             }
             let id = UUID().uuidString.lowercased()
             let croppedPhoto = PreparedPhoto(id: id,
@@ -295,6 +350,17 @@ private final class StoreCaptureOps: CaptureTransactionOps {
                                           previewImagePath: paths.preview,
                                           thumbImagePath: paths.thumb)
             return paths
+        }
+    }
+
+    /// 同步裁切回退路径（仅单测/未预裁切时使用）：裁切内容问题（框太小/解不出来）按件跳过；
+    /// 文件系统错误按存储失败整批回滚。
+    private static func cropOnMain(originalURL: URL, bbox: [Double]) throws -> CroppedPhoto {
+        do {
+            return try ImagePipeline.crop(originalURL: originalURL, bbox: bbox)
+        } catch {
+            if let failure = error as? AppFailure, failure == AppFailure.invalid { throw CapturePieceSkip.cropFailed }
+            throw error
         }
     }
 

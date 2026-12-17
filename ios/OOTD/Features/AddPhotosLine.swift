@@ -27,7 +27,7 @@ struct AddingLine: View {
     @State private var drawn = false
 
     var body: some View {
-        ZStack {
+        ZStack(alignment: .topLeading) {
             if state.drawsLine, let start, let end {
                 Path { path in
                     path.move(to: start)
@@ -36,6 +36,9 @@ struct AddingLine: View {
                 .trim(from: 0, to: drawn ? 1 : 0)
                 .stroke(Color.ink, style: StrokeStyle(lineWidth: 0.5, lineCap: .round))
             }
+            // 透明占位保证容器永不为空：缺锚点/减少动态效果（只报 highlight）时也稳定产出
+            // 无障碍元素，`add-photos-line` + label/value 可被 XCUITest/VoiceOver 读到。
+            Color.clear.frame(width: 1, height: 1)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .allowsHitTesting(false)

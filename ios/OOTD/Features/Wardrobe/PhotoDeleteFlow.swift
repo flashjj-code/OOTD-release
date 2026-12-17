@@ -266,7 +266,7 @@ struct PhotoDeleteFlow: View {
     private func start(with data: Data) async {
         phase = .recognizing
         do {
-            let photo = try scratch.prepare(data: data, media: book.media)
+            let photo = try await scratch.prepareAsync(data: data, media: book.media)
             await recognize(using: photo)
         } catch {
             phase = .failed("识别失败")
@@ -276,7 +276,7 @@ struct PhotoDeleteFlow: View {
     private func start(with image: UIImage) async {
         phase = .recognizing
         do {
-            let photo = try scratch.prepare(image: image, media: book.media)
+            let photo = try await scratch.prepareAsync(image: image, media: book.media)
             await recognize(using: photo)
         } catch {
             phase = .failed("识别失败")
@@ -286,7 +286,7 @@ struct PhotoDeleteFlow: View {
     /// 重试：复用已 prepared（不重复落临时三档、不留旧图孤儿）；仅无 prepared 时用原图字节重新 prepare。
     private func retry() async {
         do {
-            if let photo = try scratch.prepareForRetry(media: book.media) {
+            if let photo = try await scratch.prepareForRetryAsync(media: book.media) {
                 await recognize(using: photo)
             } else {
                 phase = .source
@@ -302,7 +302,7 @@ struct PhotoDeleteFlow: View {
             phase = .failed("识图未开启，请在设置里开启识图")
             return
         }
-        guard let data = try? ImagePipeline.downsampledJPEG(url: photo.previewURL, edge: 1024, quality: 0.8) else {
+        guard let data = try? await ImagePipeline.downsampledJPEGAsync(url: photo.previewURL, edge: 1024, quality: 0.8) else {
             phase = .failed("识别失败")
             return
         }
@@ -320,8 +320,8 @@ struct PhotoDeleteFlow: View {
             return
         }
         let newRows = DeleteConfirmBuilder.photo(pieces: result, items: items)
-        // 裁切缩略图：每个临时裁切文件读完即删（成功/失败路径都不留孤儿）。
-        let thumbs = scratch.croppedThumbnails(from: photo, pieces: result, media: book.media)
+        // 裁切缩略图：后台批量裁切（原图只解码一次），每个临时裁切文件读完即删（成功/失败路径都不留孤儿）。
+        let thumbs = await scratch.croppedThumbnailsAsync(from: photo, pieces: result, media: book.media)
         rows = newRows
         snapshotItems = items
         thumbnails = thumbs
@@ -353,7 +353,7 @@ struct PhotoDeleteFlow: View {
 /// 拍合照识别期间的临时文件账本：重试复用已 prepared 的三档；重新 prepare/取消/成功/失败退出时清理旧图，
 /// 裁切缩略图临时文件读完即删，保证任何路径都不留孤儿临时文件（④）。
 @MainActor
-struct PhotoDeleteScratch {
+final class PhotoDeleteScratch {
     private(set) var prepared: PreparedPhoto?
     private(set) var rawData: Data?
 
@@ -361,7 +361,7 @@ struct PhotoDeleteScratch {
 
     /// 首次选图/拍照：先清掉可能残留的旧 prepared，再 prepare 新三档。
     @discardableResult
-    mutating func prepare(data: Data, media: MediaStore) throws -> PreparedPhoto {
+    func prepare(data: Data, media: MediaStore) throws -> PreparedPhoto {
         discardPrepared(media: media)
         rawData = data
         let photo = try ImagePipeline.prepare(data: data, store: media)
@@ -370,7 +370,7 @@ struct PhotoDeleteScratch {
     }
 
     @discardableResult
-    mutating func prepare(image: UIImage, media: MediaStore) throws -> PreparedPhoto {
+    func prepare(image: UIImage, media: MediaStore) throws -> PreparedPhoto {
         discardPrepared(media: media)
         rawData = nil
         let photo = try ImagePipeline.prepare(image: image, store: media)
@@ -379,10 +379,57 @@ struct PhotoDeleteScratch {
     }
 
     /// 重试：优先复用已 prepared（不重复落临时文件）；仅在没有 prepared 但有原图字节时重新 prepare。
-    mutating func prepareForRetry(media: MediaStore) throws -> PreparedPhoto? {
+    func prepareForRetry(media: MediaStore) throws -> PreparedPhoto? {
         if let prepared { return prepared }
         guard let data = rawData else { return nil }
         return try prepare(data: data, media: media)
+    }
+
+    // MARK: - 后台版本（拍合照流程使用；同步接口保留给单测与既有调用）
+
+    /// 首次选图/拍照的后台 prepare：解码/去边/三档编码不占主线程。
+    @discardableResult
+    func prepareAsync(data: Data, media: MediaStore) async throws -> PreparedPhoto {
+        discardPrepared(media: media)
+        rawData = data
+        let photo = try await ImagePipeline.prepareAsync(data: data, store: media)
+        prepared = photo
+        return photo
+    }
+
+    @discardableResult
+    func prepareAsync(image: UIImage, media: MediaStore) async throws -> PreparedPhoto {
+        discardPrepared(media: media)
+        rawData = nil
+        let photo = try await ImagePipeline.prepareAsync(image: image, store: media)
+        prepared = photo
+        return photo
+    }
+
+    /// 重试：优先复用已 prepared（不重复落临时文件）；仅无 prepared 时后台重新 prepare。
+    func prepareForRetryAsync(media: MediaStore) async throws -> PreparedPhoto? {
+        if let prepared { return prepared }
+        guard let data = rawData else { return nil }
+        return try await prepareAsync(data: data, media: media)
+    }
+
+    /// 识别件的裁切缩略图（后台批量裁切，原图只解码一次）：裁完读内存图并立刻清理临时文件。
+    func croppedThumbnailsAsync(from photo: PreparedPhoto,
+                                pieces: [RecognizedPiece],
+                                media: MediaStore) async -> [String: UIImage] {
+        let bboxes = pieces.map { CropBox.clamp($0.bbox) }
+        let results = await ImagePipeline.cropBatch(originalURL: photo.originalURL, bboxes: bboxes)
+        var thumbs = [String: UIImage]()
+        for (index, result) in results.enumerated() {
+            guard case .success(let cropped) = result else { continue }
+            if let image = UIImage(contentsOfFile: cropped.thumbURL.path) {
+                thumbs["piece-\(index)"] = image
+            }
+            for url in [cropped.originalURL, cropped.previewURL, cropped.thumbURL] {
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
+        return thumbs
     }
 
     /// 识别件的裁切缩略图：落临时裁切文件 → 解码成内存图 → 立刻清理裁切临时文件（成功/失败都不留）。
@@ -402,12 +449,12 @@ struct PhotoDeleteScratch {
     }
 
     /// 取消/失败退出/成功提交后：清理 prepared 三档与内存引用（幂等）。
-    mutating func discard(media: MediaStore) {
+    func discard(media: MediaStore) {
         discardPrepared(media: media)
         rawData = nil
     }
 
-    private mutating func discardPrepared(media: MediaStore) {
+    private func discardPrepared(media: MediaStore) {
         guard let prepared else { return }
         let paths = [prepared.originalURL, prepared.previewURL, prepared.thumbURL]
             .map { media.relativePath(for: $0) }
