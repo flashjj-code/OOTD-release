@@ -253,7 +253,7 @@ final class AcceptanceTests: XCTestCase {
         tap(button("衣橱"), "wardrobe")
         add()
         let toggle = toggleSwitch("拆多件")
-        tap(toggle, "ask-to-split")
+        tapSwitch(toggle, "ask-to-split")
         tap(cancelButton(), "cancel-split")
         value(toggle, "0")
         checkShirt()
@@ -279,10 +279,10 @@ final class AcceptanceTests: XCTestCase {
         capture("two-recognized-crops")
         add()
         split()
-        tap(toggle, "ask-to-return-to-single")
+        tapSwitch(toggle, "ask-to-return-to-single")
         tap(cancelButton(), "cancel-return")
         value(toggle, "1")
-        tap(toggle, "confirm-return-to-single")
+        tapSwitch(toggle, "confirm-return-to-single")
         tap(dialogButton("关闭"), "return-to-single")
         value(toggle, "0")
         checkShirt()
@@ -850,7 +850,7 @@ final class AcceptanceTests: XCTestCase {
             }
         }
         if waitUntil(Wait.reveal, { self.isPlacedAndHittable(target) }) { return }
-        if target.label == "外层" {
+        if target.exists && target.label == "外层" {
             // S3 证据：把全 App 所有「外层」按钮的 frame 打出来，判断是不是命中了未布局的同名按钮。
             let matches = app.buttons.matching(NSPredicate(format: "label == %@", "外层"))
             let frames = matches.allElementsBoundByIndex.map {
@@ -935,7 +935,12 @@ final class AcceptanceTests: XCTestCase {
 
     private func gone(_ target: XCUIElement, _ label: String) {
         let dismissed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !target.exists }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [dismissed], timeout: Wait.gone), .completed, "Still present: \(target)")
+        let result = XCTWaiter.wait(for: [dismissed], timeout: Wait.gone)
+        if result != .completed {
+            // 超时说明树里还有同名元素：把目标与整棵树打到 stdout/附件，方便判断是不是命中了别的层里的同名节点。
+            captureInteractionFailure(target, reason: "still-present")
+        }
+        XCTAssertEqual(result, .completed, "Still present: \(target)")
         capture(label)
     }
 
@@ -1028,8 +1033,13 @@ final class AcceptanceTests: XCTestCase {
     }
 
     /// 拆解编辑器里的槽位行：按 label 前缀匹配 DisclosureGroup 的 Button（优先可点的那个）。
+    /// 作用域收敛：编辑器是 sheet 时只在 sheet 内查，避免命中背后详情页/库页里被遮住的同名按钮
+    /// （D08 的 gone 曾经因为查到背后的同名节点而误判 Still present）。
     private func breakdownSlot(_ title: String) -> XCUIElement {
-        let matches = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", title))
+        let predicate = NSPredicate(format: "label BEGINSWITH %@", title)
+        let matches = app.sheets.count > 0
+            ? app.sheets.buttons.matching(predicate)
+            : app.buttons.matching(predicate)
         for candidate in matches.allElementsBoundByIndex where isPlacedAndHittable(candidate) {
             return candidate
         }
