@@ -195,7 +195,7 @@ struct OOTDGetImageIntent: AppIntent {
 struct OOTDSaveInspirationIntent: AppIntent {
     static var title: LocalizedStringResource = "存为灵感"
     static var openAppWhenRun: Bool = false
-    @Parameter(title: "图片", supportedContentTypes: [.image]) var image: IntentFile
+    @Parameter(title: "图片") var image: IntentFile
     @Parameter(title: "季节") var season: SeasonOption?
 
     @MainActor
@@ -210,7 +210,7 @@ struct OOTDSaveInspirationIntent: AppIntent {
 struct OOTDSaveWardrobeItemIntent: AppIntent {
     static var title: LocalizedStringResource = "存进衣橱"
     static var openAppWhenRun: Bool = false
-    @Parameter(title: "图片", supportedContentTypes: [.image]) var image: IntentFile
+    @Parameter(title: "图片") var image: IntentFile
     @Parameter(title: "拆分多件") var split: Bool?
     @Parameter(title: "版型") var fit: String?
     @Parameter(title: "功能层") var layer: LayerOption?
