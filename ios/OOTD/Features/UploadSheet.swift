@@ -635,20 +635,6 @@ struct UploadSheet: View {
         }
     }
 
-    /// 按 draft.id 解析 Binding：ForEach 对 drafts 做的下标投影 Binding 在 drafts 被清空/缩短后
-    /// 仍会被 SwiftUI 按旧 index 读取，导致 Array 下标越界（EXC_BREAKPOINT / SIGTRAP）。
-    /// 这里改成按 id 查找：读不到时回退到渲染时的 draft 快照，写回只写仍然存在的那个 index。
-    private func binding(for draft: Ingest.Draft) -> Binding<Ingest.Draft> {
-        Binding(
-            get: { ingest.drafts.first { $0.id == draft.id } ?? draft },
-            set: { newValue in
-                if let index = ingest.drafts.firstIndex(where: { $0.id == draft.id }) {
-                    ingest.drafts[index] = newValue
-                }
-            }
-        )
-    }
-
     var body: some View {
         NavigationStack {
             VStack(spacing: 8) {
@@ -667,8 +653,8 @@ struct UploadSheet: View {
                             }
                             .accessibilityLabel("识别结果图片")
                         }
-                        ForEach(ingest.drafts) { draft in
-                            draftView(binding(for: draft))
+                        ForEach($ingest.drafts) { $draft in
+                            draftView($draft)
                             Divider()
                         }
                     }
