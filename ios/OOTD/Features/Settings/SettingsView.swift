@@ -19,6 +19,7 @@ struct SettingsView: View {
     @State private var scopeOpened = false
     @State private var importTrashCount = 0
     @State private var confirming = false
+    @State private var permissionHelp: String?
 
     private enum StepState: Equatable {
         case idle
@@ -42,6 +43,7 @@ struct SettingsView: View {
                 .padding(.vertical, 18)
             }
             .background(Style.paper.ignoresSafeArea())
+            .onTapGesture { if permissionHelp != nil { permissionHelp = nil } }
             .navigationTitle("设置")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(Style.paper, for: .navigationBar)
@@ -129,17 +131,23 @@ struct SettingsView: View {
             sectionTitle("AI 助手")
             Toggle("允许 AI 查看", isOn: setting(\.aiReadEnabled))
                 .accessibilityIdentifier("ai-read-toggle")
-            fieldLabel("快捷指令等可以读取衣橱、灵感库和出游方案，只读。")
+            permissionRow("允许 AI 看你的衣橱和灵感，只看不改。", key: "read")
             Toggle("允许 AI 改动", isOn: setting(\.aiWriteEnabled))
                 .accessibilityIdentifier("ai-write-toggle")
-            fieldLabel("可以存灵感、存单品、移出衣橱。移出的单品在「最近删除」保留 30 天。")
-            fieldLabel("关闭后，动作在快捷指令里仍然可见，但运行会被拒绝。")
+            permissionRow("允许 AI 帮你添加和删除衣服，删掉的 30 天内能找回。", key: "write")
         }
         .font(Magazine.sans(14))
         .tint(Style.ink)
         .padding(16)
         .background(Color.card)
         .hairlineFrame()
+    }
+
+    private func permissionRow(_ text: String, key: String) -> some View {
+        HStack(spacing: 4) {
+            Text(text).font(Magazine.sans(11)).foregroundStyle(Style.caption)
+            Button { permissionHelp = permissionHelp == key ? nil : key } label: { Image(systemName: "questionmark.circle").font(.system(size: 14, weight: .light)).foregroundStyle(Style.caption) }.buttonStyle(.plain).accessibilityLabel("说明")
+        }
     }
 
     // MARK: - 备份

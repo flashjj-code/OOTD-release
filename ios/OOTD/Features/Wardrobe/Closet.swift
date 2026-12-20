@@ -5,6 +5,7 @@ private let closetSpread = Array(repeating: GridItem(.flexible(), spacing: 16), 
 @MainActor
 struct Closet: View {
     @EnvironmentObject var book: Catalog
+    @Binding var settings: Bool
     @State private var filter: ClothingGroup?
     @State private var editor: EditTarget?
     @State private var failure = ""
@@ -43,14 +44,19 @@ struct Closet: View {
             HStack(spacing: 12) {
                 Text("衣橱").font(Magazine.serif(34)).tracking(1.2).foregroundStyle(Color.ink)
                 Spacer(minLength: 4)
-                if book.closetSegment == "全部" {
-                    trashEntry
-                    photoEntry
-                    Button { book.closetSelecting.toggle(); book.closetSelection.removeAll() } label: {
-                        Text(book.closetSelecting ? "取消" : "多选")
-                            .font(Magazine.sans(11)).tracking(1.4).foregroundStyle(Color.ink)
-                            .target()
+                Menu {
+                    Button("选择") { book.closetSelecting.toggle() }
+                    Button("拍照批量删除") { failure = ""; cover = .photo }
+                    Button("最近删除") { book.closetRoute = [TrashView.route] }
+                } label: {
+                    Image(systemName: "ellipsis").font(.system(size: 17, weight: .light)).target()
+                }
+                Button { settings = true } label: { Image(systemName: "gearshape").font(.system(size: 17, weight: .light)).target() }
+                if book.closetSelecting {
+                    Button { book.closetSelecting = false; book.closetSelection.removeAll() } label: {
+                        Text("取消").font(Magazine.sans(11)).tracking(1.4).foregroundStyle(Color.ink).target()
                     }
+                    Text("已选 \(book.closetSelection.count) 件").font(Magazine.sans(11)).foregroundStyle(Color.captionInk)
                 }
             }
             VStack(spacing: 0) {
@@ -158,14 +164,14 @@ struct Closet: View {
             failure = ""
             cover = .photo
         } label: {
-            Text("拍合照删多件")
+            Text("拍照批量删除")
                 .font(Magazine.sans(11)).tracking(1.2).foregroundStyle(Color.ink)
                 .lineLimit(1).minimumScaleFactor(0.8)
                 .target()
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("closet-photo-delete")
-        .accessibilityLabel("拍合照删多件")
+        .accessibilityLabel("拍照批量删除")
     }
 
     @ViewBuilder var allItems: some View {
@@ -216,7 +222,7 @@ struct Closet: View {
 
     func category(_ group: ClothingGroup?) -> some View {
         let on = filter == group
-        return Button { filter = group } label: {
+        return Button { filter = group; if group != nil { book.closetSelecting = false; book.closetSelection.removeAll() } } label: {
             VStack(spacing: 5) {
                 Text(group?.title ?? "全部")
                     .font(Magazine.sans(12)).tracking(0.8)
@@ -263,7 +269,7 @@ struct Closet: View {
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
-                .accessibilityLabel("拍合照删多件")
+                .accessibilityLabel("拍照批量删除")
                 .accessibilityIdentifier("closet-photo-delete-toolbar")
                 // 红色垃圾桶：不再用系统 confirmationDialog，改为打开确认清单页（DeleteConfirmSheet）。
                 Button(role: .destructive) { openDeleteConfirm() } label: {

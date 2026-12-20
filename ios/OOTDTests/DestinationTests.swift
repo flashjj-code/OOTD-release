@@ -13,16 +13,12 @@ final class DestinationTests: XCTestCase {
 
     func testMenuTitlesFollowPage() {
         let inspiration = AddPhotos.menuTitles(for: .look)
-        XCTAssertEqual(inspiration.camera, "拍照存灵感")
-        XCTAssertEqual(inspiration.library, "从相册选灵感")
-        XCTAssertTrue(inspiration.camera.contains("灵感"))
-        XCTAssertTrue(inspiration.library.contains("灵感"))
+        XCTAssertEqual(inspiration.camera, "拍照")
+        XCTAssertEqual(inspiration.library, "从相册选")
 
         let wardrobe = AddPhotos.menuTitles(for: .wardrobe)
-        XCTAssertEqual(wardrobe.camera, "拍单品")
-        XCTAssertEqual(wardrobe.library, "从相册选单品")
-        XCTAssertTrue(wardrobe.camera.contains("单品"))
-        XCTAssertTrue(wardrobe.library.contains("单品"))
+        XCTAssertEqual(wardrobe.camera, "拍照")
+        XCTAssertEqual(wardrobe.library, "从相册选")
     }
 
     func testAcceptanceMenuTitlesStayTestPhotos() {

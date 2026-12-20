@@ -133,13 +133,26 @@ struct Covers: View {
 struct LibraryView: View {
     @EnvironmentObject var book: Catalog
     @Binding var settings: Bool
+    @State private var deleteConfirmation = false
+    @State private var deleteFailure = ""
     var body: some View {
         VStack(spacing: 12) {
             HStack(spacing: 2) {
                 Text("灵感库").font(Magazine.serif(34)).tracking(1.2)
                 Spacer()
+                Menu {
+                    Button("选择") { book.lookSelecting = true; book.lookSelection.removeAll() }
+                } label: {
+                    Image(systemName: "ellipsis").font(.system(size: 17, weight: .light)).target()
+                }
                 Button { settings = true } label: {
                     Image(systemName: "gearshape").font(.system(size: 17, weight: .light)).target()
+                }
+                if book.lookSelecting {
+                    Button("取消") { book.lookSelecting = false; book.lookSelection.removeAll() }
+                        .font(Magazine.sans(11)).foregroundStyle(Color.ink)
+                    Text("已选 \(book.lookSelection.count) 张")
+                        .font(Magazine.sans(11)).foregroundStyle(Color.captionInk)
                 }
             }
             SeasonBar()
@@ -152,15 +165,26 @@ struct LibraryView: View {
                         let rows = book.looks.enumerated().compactMap { $0.offset % 2 == column ? $0.element : nil }
                         LazyVStack(spacing: 18) {
                             ForEach(rows) { row in
-                                NavigationLink(value: row.id) {
+                                Button {
+                                    if book.lookSelecting {
+                                        if book.lookSelection.contains(row.id) { book.lookSelection.remove(row.id) }
+                                        else { book.lookSelection.insert(row.id) }
+                                    } else { book.open(row.id) }
+                                } label: {
                                     VStack(alignment: .leading, spacing: 6) {
                                         Photo(paths: [row.preview_image_path, row.thumb_image_path], naturalSize: true,
                                               identifier: "look-cover")
-                                        Text(row.counts.caption)
+                                        Text(row.counts.libraryCaption)
                                             .font(Magazine.sans(10.5)).tracking(1.1)
                                             .foregroundStyle(Color.captionInk)
                                             .lineLimit(1).minimumScaleFactor(0.7)
                                             .frame(maxWidth: .infinity, alignment: .leading)
+                                    }
+                                    .overlay(alignment: .topTrailing) {
+                                        if book.lookSelecting {
+                                            Image(systemName: book.lookSelection.contains(row.id) ? "checkmark.circle.fill" : "circle")
+                                                .foregroundStyle(Color.ink).padding(8)
+                                        }
                                     }
                                 }.buttonStyle(.plain)
                                     .accessibilityIdentifier("look-card")
@@ -172,7 +196,30 @@ struct LibraryView: View {
             .refreshable {
                 await book.refreshLooks()
             }
-        }.paperPage()
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if book.isLookBatchEditing {
+                VStack(spacing: 4) {
+                Button(role: .destructive) { deleteFailure = ""; deleteConfirmation = true } label: {
+                    Text("删除所选灵感").frame(maxWidth: .infinity, minHeight: 48)
+                }.padding(.horizontal, 16).background(Color.paper)
+                if !deleteFailure.isEmpty { Text(deleteFailure).font(Magazine.sans(11)).foregroundStyle(Color.red) }
+                }
+            }
+        }
+        .confirmationDialog("确认删除 \(book.lookSelection.count) 张灵感？", isPresented: $deleteConfirmation, titleVisibility: .visible) {
+            Button("删除 \(book.lookSelection.count) 张灵感", role: .destructive) {
+                var failed = 0
+                for id in Array(book.lookSelection) {
+                    do { try book.deleteLook(id); book.lookSelection.remove(id) }
+                    catch { failed += 1 }
+                }
+                if failed > 0 { deleteFailure = "删除失败，请重试" }
+                else { book.lookSelecting = false }
+            }
+            Button("取消", role: .cancel) {}
+        }
+        .paperPage()
     }
 }
 
@@ -185,7 +232,7 @@ struct Shopping: View {
             SeasonBar()
             if let rows = book.needs {
                 ScrollView {
-                    if rows.isEmpty { Text("暂无缺失").note().padding(.top, 12) }
+                    if rows.isEmpty { EmptyView() }
                     ForEach(rows.indices, id: \.self) { index in
                         let row = rows[index]
                         Button {
@@ -196,7 +243,7 @@ struct Shopping: View {
                                 VStack(alignment: .leading, spacing: 6) {
                                     Text(row.color_name + row.style_type)
                                         .font(Magazine.serif(13)).foregroundStyle(Color.ink)
-                                    Text("\(labelFor(row.layer)) · \(row.lookCount) 套")
+                                    Text("\(labelFor(row.layer)) @ \(row.lookCount)套灵感")
                                         .font(Magazine.sans(10)).tracking(0.8).foregroundStyle(Color.captionInk)
                                     GeometryReader { geo in
                                         ZStack(alignment: .leading) {

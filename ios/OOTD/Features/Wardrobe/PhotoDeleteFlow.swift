@@ -93,8 +93,6 @@ struct PhotoDeleteFlow: View {
     private var sourceView: some View {
         VStack(alignment: .leading, spacing: 14) {
             topBar(closeEnabled: true)
-            Text("选一张多件平铺合照，识别后逐件确认移出；移出的单品 30 天内可在「最近删除」找回")
-                .font(Magazine.sans(11)).tracking(0.6).foregroundStyle(Color.captionInk)
             Spacer()
             Button {
                 Task { await openCamera() }
@@ -111,7 +109,7 @@ struct PhotoDeleteFlow: View {
             Button {
                 library = true
             } label: {
-                Text("从相册选择")
+                Text("从相册选")
                     .font(Magazine.sans(12)).tracking(1.6).foregroundStyle(Color.ink)
                     .frame(maxWidth: .infinity, minHeight: 48)
                     .overlay(Rectangle().strokeBorder(Color.hairlineStrong, lineWidth: 1))
@@ -152,8 +150,6 @@ struct PhotoDeleteFlow: View {
                 Text(reason.isEmpty ? "识别失败" : reason)
                     .font(Magazine.serif(15)).tracking(0.6).foregroundStyle(Color.ink)
                     .accessibilityIdentifier("photo-delete-failure")
-                Text("可以重新识别，或返回多选手动移出")
-                    .font(Magazine.sans(11)).tracking(0.6).foregroundStyle(Color.captionInk)
                 Button {
                     Task { await retry() }
                 } label: {
@@ -189,7 +185,7 @@ struct PhotoDeleteFlow: View {
 
     private func topBar(closeEnabled: Bool) -> some View {
         HStack {
-            Text("拍合照删多件")
+            Text("拍照批量删除")
                 .font(Magazine.serif(26)).tracking(1.0).foregroundStyle(Color.ink)
             Spacer()
             Button("关闭") { dismiss() }

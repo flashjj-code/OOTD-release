@@ -81,16 +81,6 @@ struct BottomTab: View {
             }
             .frame(maxWidth: .infinity, minHeight: 44)
             .contentShape(Rectangle())
-            .overlay(alignment: .top) {
-                // 当前页目标也要有可见反馈：指向时在标签上方压一道墨色短线。
-                if pointing {
-                    Rectangle().fill(Color.ink)
-                        .frame(width: 14, height: 1)
-                        .padding(.top, 2)
-                        .opacity(blinking ? 0.3 : 1)
-                        .accessibilityHidden(true)
-                }
-            }
         }
         .buttonStyle(.plain)
         .onChange(of: pointing) {

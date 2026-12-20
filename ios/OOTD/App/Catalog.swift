@@ -30,6 +30,8 @@ final class Catalog: ObservableObject {
     @Published var showingIngest = false
     @Published var closetSelecting = false
     @Published var closetSelection = Set<String>()
+    @Published var lookSelecting = false
+    @Published var lookSelection = Set<String>()
     /// 最近删除清理/读取失败后的不可用状态：保持到一次成功清理（重试成功）才恢复。
     /// 用于 Closet 角标保持「最近删除 未知」、TrashView 保留错误态（③，不被 revision 刷新误清）。
     @Published var trashUnavailable = false
@@ -44,6 +46,7 @@ final class Catalog: ObservableObject {
     /// 多选操作态：进入多选并已选中至少 1 件时为真。
     /// 常规双 Tab 底栏必须让位给多选操作栏（否则两个底栏会叠在同一条安全区里互相盖住）。
     var isBatchEditing: Bool { closetSelecting && !closetSelection.isEmpty }
+    var isLookBatchEditing: Bool { lookSelecting && !lookSelection.isEmpty }
 
     init(store: LocalStore, media: MediaStore) {
         self.store = store
@@ -616,7 +619,7 @@ struct Album: View {
             .allowsHitTesting(book.tab == 0)
             .accessibilityHidden(book.tab != 0)
             NavigationStack(path: $book.closetRoute) {
-                Closet().navigationDestination(for: String.self) { route in
+                Closet(settings: $settings).navigationDestination(for: String.self) { route in
                     // 最近删除页与现有详情页一致：压栈进入，底栏/加号随 closetRoute 非空隐藏。
                     if route == TrashView.route {
                         TrashView()
@@ -632,7 +635,7 @@ struct Album: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             // 二级推送页（灵感详情）按剧本隐藏全局底栏；
             // 衣橱多选操作态（≥1 件选中）也隐藏，把底部安全区整条让给多选操作栏。
-            if book.route.isEmpty && book.closetRoute.isEmpty && !book.isBatchEditing {
+            if book.route.isEmpty && book.closetRoute.isEmpty && !book.isBatchEditing && !book.isLookBatchEditing {
                 HStack(alignment: .top, spacing: 0) {
                     tab("灵感库", 0)
                         .anchorPreference(key: AddPhotosAnchorKey.self, value: .bounds) { [.tab(0): $0] }

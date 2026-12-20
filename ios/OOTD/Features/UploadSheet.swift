@@ -36,6 +36,7 @@ final class Ingest: ObservableObject {
         var pieces = [Garment]()
         var slots = [Garment]()
         var season: String
+        var recognitionFailed = false
     }
 
     /// 识图未开启时的提示：**不算识别失败**，直接进手动表单、不弹窗（B9 第 6 点）。
@@ -58,6 +59,8 @@ final class Ingest: ObservableObject {
     @Published var image: UIImage?
     @Published var notice = ""
     @Published var failures = 0
+    @Published private(set) var prepareFailures = 0
+    @Published private(set) var recognitionFailures = 0
     /// 识别失败态：识图服务存在，但请求失败/超时，或 `classify == .unknown`、`recognizeLook == nil`。
     @Published var recognitionFailed = false
     /// 头部文案：失败时为 `识别失败`，识图未开启时为提示语（非失败态，不弹窗）。
@@ -134,6 +137,8 @@ final class Ingest: ObservableObject {
         preparing = true
         notice = ""
         failures = 0
+        prepareFailures = 0
+        recognitionFailures = 0
         recognitionFailed = false
         recognitionProblem = ""
         recognitionAttempts = 0
@@ -148,18 +153,18 @@ final class Ingest: ObservableObject {
             do {
                 // 解码/方向归正/三档编码在后台完成（不占主线程）；主线程只做临时文件落地。
                 result.append(try await ImagePipeline.prepareAsync(image: camera, store: media))
-            } catch { failures += 1 }
+            } catch { failures += 1; prepareFailures += 1 }
         }
         #if DEBUG && targetEnvironment(simulator)
         for data in fixtureImages {
             do { result.append(try await ImagePipeline.prepareAsync(data: data, store: media)) }
-            catch { failures += 1 }
+            catch { failures += 1; prepareFailures += 1 }
         }
         #endif
         for pick in picks {
             do {
                 guard let file = try await pick.loadTransferable(type: PickedPhoto.self) else {
-                    failures += 1
+                    failures += 1; prepareFailures += 1
                     continue
                 }
                 let url = file.url
@@ -167,17 +172,20 @@ final class Ingest: ObservableObject {
                 let photo = try await ImagePipeline.prepareAsync(url: url, store: media)
                 result.append(photo)
             } catch {
-                failures += 1
+                failures += 1; prepareFailures += 1
             }
         }
         guard !result.isEmpty else {
             preparing = false
-            notice = "识图失败"
+            recognitionFailed = false
+            recognitionProblem = ""
+            drafts = []
+            notice = "图片载入失败"
             return
         }
         prepared = result
         await recognizeDestination()
-        await waitForSplitHint()
+        if destination == .wardrobe { await waitForSplitHint() }
         preparing = false
     }
 
@@ -186,6 +194,7 @@ final class Ingest: ObservableObject {
         guard !preparing, !prepared.isEmpty, drafts.isEmpty else { return }
         preparing = true
         recognitionFailed = false
+        recognitionFailures = 0
         recognitionProblem = makeService() == nil ? Self.manualHint : ""
         notice = ""
         splitRecognitionFailed = false
@@ -261,7 +270,7 @@ final class Ingest: ObservableObject {
         image = nil
     }
 
-    /// 灵感表单：`recognizeLook` 返回 nil 视为识别失败；识图未开启只给空表单，不弹窗。
+    /// 灵感表单逐张识别，成功项保留，失败图片留在列表并单独标记。
     private func startLook(service: VisionService?) async {
         mode = "look"
         splitOrigin = nil
@@ -278,14 +287,21 @@ final class Ingest: ObservableObject {
             var draft = Draft(id: photo.id, prepared: photo, position: position, season: settings.season)
             let data = try? await ImagePipeline.downsampledJPEGAsync(url: photo.previewURL, edge: 1024, quality: 0.8)
             guard let data, let look = await service.recognizeLook(imageData: data) else {
-                markFailure()
-                return
+                draft.recognitionFailed = false
+                draft.enabled = true
+                rows.append(draft)
+                continue
             }
             draft.slots = look.slots.map { Self.slot($0) }
             if let season = look.season, seasons.contains(season) { draft.season = season }
             rows.append(draft)
         }
         drafts = rows
+        if recognitionFailures == rows.count {
+            markFailure()
+            return
+        }
+        if recognitionFailures > 0 { notice = "部分图片识别失败" }
         await detectSplitHint()
     }
 
@@ -307,6 +323,11 @@ final class Ingest: ObservableObject {
             let data = try? await ImagePipeline.downsampledJPEGAsync(url: photo.previewURL, edge: 1024, quality: 0.8)
             if let data, let garment = await service.recognizeSingle(imageData: data) {
                 draft.item = Self.garment(garment)
+            } else {
+                draft.recognitionFailed = true
+                draft.enabled = false
+                failures += 1
+                recognitionFailures += 1
             }
             rows.append(draft)
         }
@@ -751,9 +772,9 @@ struct AddPhotos: View {
     static func menuTitles(for destination: IngestDestination) -> MenuTitles {
         switch destination {
         case .look:
-            return MenuTitles(camera: "拍照存灵感", library: "从相册选灵感")
+            return MenuTitles(camera: "拍照", library: "从相册选")
         case .wardrobe:
-            return MenuTitles(camera: "拍单品", library: "从相册选单品")
+            return MenuTitles(camera: "拍照", library: "从相册选")
         }
     }
 
@@ -916,7 +937,7 @@ struct UploadSheet: View {
         switch confirmation {
         case .discard: return "放弃未保存内容？"
         case .retry: return ingest.recognitionProblem
-        case .split: return "拆多件"
+        case .split: return "一图多件"
         case nil: return ""
         }
     }
@@ -1002,7 +1023,7 @@ struct UploadSheet: View {
                     Button("重新识别") { Task { await ingest.retryRecognition() } }
                     Button("放弃识别", role: .destructive) { ingest.abandonRecognition() }
                 case .split:
-                    Button(ingest.mode == "multi" ? "关闭" : "拆多件", role: .destructive) {
+                            Button(ingest.mode == "multi" ? "关闭" : "一图多件", role: .destructive) {
                         requestSplitToggle()
                     }
                 }
@@ -1051,23 +1072,8 @@ struct UploadSheet: View {
                 .frame(maxWidth: .infinity)
                 .accessibilityIdentifier("ingest-destination")
             if ingest.preparing { ProgressView().accessibilityIdentifier("recognizing") }
-            if ingest.splitHint {
-                HStack(spacing: 10) {
-                    Text("这像是多件平铺合照，要拆多件存进衣橱吗？").note()
-                    // 与「拆多件」开关共用同一个确认框：取消即保留原状态（复审 ①）。
-                    Button("拆多件") { confirmation = .split }
-                        .accessibilityIdentifier("ingest-split-action")
-                    Button { ingest.dismissSplitHint() } label: {
-                        Image(systemName: "xmark").font(.system(size: 11, weight: .light))
-                            .frame(width: 28, height: 28)
-                    }
-                    .accessibilityLabel("忽略提示")
-                }
-                .frame(maxWidth: .infinity)
-                .accessibilityIdentifier("ingest-split-hint")
-            }
-            if !ingest.drafts.isEmpty && (ingest.mode != "look" || ingest.prepared.count == 1) {
-                Toggle("拆多件", isOn: Binding(get: { ingest.mode == "multi" }, set: { _ in confirmation = .split }))
+            if ingest.destination == .wardrobe && !ingest.drafts.isEmpty && (ingest.mode != "look" || ingest.prepared.count == 1) {
+                Toggle("一图多件", isOn: Binding(get: { ingest.mode == "multi" }, set: { _ in confirmation = .split }))
                     .target()
                     .disabled(ingest.preparing || ingest.saving || (ingest.mode != "multi" && ingest.prepared.count > 1))
             }
@@ -1099,7 +1105,13 @@ struct UploadSheet: View {
     @ViewBuilder
     func draftView(_ binding: Binding<Ingest.Draft>) -> some View {
         let draft = binding.wrappedValue
-        if ingest.mode == "multi", let image = ingest.image {
+        if draft.recognitionFailed {
+            VStack(alignment: .leading, spacing: 8) {
+                Photo(paths: [book.media.relativePath(for: draft.prepared.previewURL)], ratio: 1.3,
+                      identifier: "draft-photo-\(draft.position)")
+                Text("识别失败").note()
+            }
+        } else if ingest.mode == "multi", let image = ingest.image {
             Toggle("入库", isOn: binding.enabled).target().accessibilityIdentifier("ingest-enabled-\(draft.position)")
             if binding.wrappedValue.enabled {
                 MultiCropEditorView(pieces: binding.pieces, dragging: $dragging, image: image) {
