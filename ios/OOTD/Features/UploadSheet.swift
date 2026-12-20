@@ -1093,13 +1093,7 @@ struct UploadSheet: View {
     @ViewBuilder
     func draftView(_ binding: Binding<Ingest.Draft>) -> some View {
         let draft = binding.wrappedValue
-        if draft.recognitionFailed {
-            VStack(alignment: .leading, spacing: 8) {
-                Photo(paths: [book.media.relativePath(for: draft.prepared.previewURL)], ratio: 1.3,
-                      identifier: "draft-photo-\(draft.position)")
-                Text("识别失败").note()
-            }
-        } else if ingest.mode == "multi", let image = ingest.image {
+        if ingest.mode == "multi", let image = ingest.image {
             Toggle("入库", isOn: binding.enabled).target().accessibilityIdentifier("ingest-enabled-\(draft.position)")
             if binding.wrappedValue.enabled {
                 MultiCropEditorView(pieces: binding.pieces, dragging: $dragging, image: image) {
@@ -1124,6 +1118,9 @@ struct UploadSheet: View {
                         ingest.removeSlot(key, from: draft.id)
                     }
                 } else {
+                    if draft.recognitionFailed {
+                        Text("单品识别失败，请重试或手动填写").note()
+                    }
                     Fields(item: binding.item)
                 }
             }
