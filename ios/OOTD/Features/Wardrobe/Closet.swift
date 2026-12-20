@@ -41,24 +41,7 @@ struct Closet: View {
 
     var body: some View {
         VStack(spacing: 12) {
-            HStack(spacing: 12) {
-                Text("衣橱").font(Magazine.serif(34)).tracking(1.2).foregroundStyle(Color.ink)
-                Spacer(minLength: 4)
-                Menu {
-                    Button("选择") { book.closetSelecting.toggle() }
-                    Button("拍照批量删除") { failure = ""; cover = .photo }
-                    Button("最近删除") { book.closetRoute = [TrashView.route] }
-                } label: {
-                    Image(systemName: "ellipsis").font(.system(size: 17, weight: .light)).target()
-                }
-                Button { settings = true } label: { Image(systemName: "gearshape").font(.system(size: 17, weight: .light)).target() }
-                if book.closetSelecting {
-                    Button { book.closetSelecting = false; book.closetSelection.removeAll() } label: {
-                        Text("取消").font(Magazine.sans(11)).tracking(1.4).foregroundStyle(Color.ink).target()
-                    }
-                    Text("已选 \(book.closetSelection.count) 件").font(Magazine.sans(11)).foregroundStyle(Color.captionInk)
-                }
-            }
+            header
             VStack(spacing: 0) {
                 HStack(spacing: 0) {
                     ForEach(["全部", "出游", "添置", "断舍离"], id: \.self) { name in
@@ -134,45 +117,64 @@ struct Closet: View {
         }
     }
 
-    // MARK: - 全部页入口
-
-    /// 「全部」页右上角：最近删除（状态 = 回收站件数，与「多选」并列）。
-    /// ③ 清理/读失败后由 Catalog 保持 `trashUnavailable`，角标保持「最近删除 未知」直到一次成功清理（重试成功），
-    /// 不会把失败/残留件数当已知 0/已知件数显示；进入后 TrashView 展示错误态与重试。
-    private var trashEntry: some View {
-        let badge = book.trashBadge()
-        return Button {
-            // 保留多选态与已选集合：进入最近删除再返回后仍恢复多选（不丢选择）。
-            failure = ""
-            book.closetRoute = [TrashView.route]
-        } label: {
-            Text(badge.title)
-                .font(Magazine.sans(11)).tracking(1.2).foregroundStyle(Color.ink)
-                .lineLimit(1).minimumScaleFactor(0.8)
-                .target()
+    /// 顶部表头：普通态是大标题「衣橱」+ 更多菜单 + 齿轮；
+    /// 选择态整体替换为「取消 / 已选 N 件 / 右侧留白」选择条（N=0 不显示已选文案），
+    /// 下方仍显示大标题「衣橱」与分段栏，菜单与齿轮隐藏。
+    @ViewBuilder private var header: some View {
+        if book.closetSelecting {
+            VStack(spacing: 8) {
+                ZStack {
+                    HStack {
+                        Button {
+                            book.closetSelecting = false
+                            book.closetSelection.removeAll()
+                            failure = ""
+                        } label: {
+                            Text("取消")
+                                .font(Magazine.sans(11)).tracking(1.4)
+                                .foregroundStyle(Color.ink)
+                                .target()
+                        }
+                        .accessibilityIdentifier("closet-select-cancel")
+                        Spacer()
+                    }
+                    if !book.closetSelection.isEmpty {
+                        Text("已选 \(book.closetSelection.count) 件")
+                            .font(Magazine.sans(11)).foregroundStyle(Color.captionInk)
+                    }
+                }
+                Text("衣橱").font(Magazine.serif(34)).tracking(1.2).foregroundStyle(Color.ink)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        } else {
+            HStack(spacing: 12) {
+                Text("衣橱").font(Magazine.serif(34)).tracking(1.2).foregroundStyle(Color.ink)
+                Spacer(minLength: 4)
+                Menu {
+                    // 「选择」只在「全部」分段提供；固定进入选择态并清空已选（不做 toggle）。
+                    if book.closetSegment == "全部" {
+                        Button("选择") {
+                            book.closetSelecting = true
+                            book.closetSelection.removeAll()
+                        }
+                    }
+                    Button("拍照批量删除") { failure = ""; cover = .photo }
+                    Button("最近删除") { book.closetRoute = [TrashView.route] }
+                } label: {
+                    Image(systemName: "ellipsis").font(.system(size: 17, weight: .light)).target()
+                }
+                .accessibilityLabel("更多")
+                .accessibilityIdentifier("closet-more-menu")
+                Button { settings = true } label: {
+                    Image(systemName: "gearshape").font(.system(size: 17, weight: .light)).target()
+                }
+                .accessibilityLabel("设置")
+                .accessibilityIdentifier("settings-gear")
+            }
         }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("closet-trash-entry")
-        .accessibilityLabel("最近删除")
-        .accessibilityValue(badge.accessibilityValue)
     }
 
-    /// 「全部」页右上角：拍合照删多件入口（与「多选」「最近删除」并列；多选操作栏相机图标同一动作）。
-    /// 进拍合照不清多选态/已选集合：取消/失败返回后仍保持多选；删除成功才由 `finish()` 退出多选。
-    private var photoEntry: some View {
-        Button {
-            failure = ""
-            cover = .photo
-        } label: {
-            Text("拍照批量删除")
-                .font(Magazine.sans(11)).tracking(1.2).foregroundStyle(Color.ink)
-                .lineLimit(1).minimumScaleFactor(0.8)
-                .target()
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("closet-photo-delete")
-        .accessibilityLabel("拍照批量删除")
-    }
+    // MARK: - 全部页
 
     @ViewBuilder var allItems: some View {
         HStack(spacing: 0) {

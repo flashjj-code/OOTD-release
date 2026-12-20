@@ -508,7 +508,8 @@ final class AcceptanceTests: XCTestCase {
         tap(save, "seed-two-items-through-ingest", toast: "已放进衣橱 · 2 件")
         gone(button("ingest-close"), "seed-sheet-dismissed")
         assertCards(2)
-        openClosetMoreMenu("start-multiselect"); tap(button("选择"), "start-multiselect")
+        openClosetMenu("start-multiselect-menu")
+        tapClosetMenuItem("选择", "start-multiselect")
         for index in 0..<2 { tap(card(at: index), "select-\(index)") }
         visible(text("2 件"), "two-selected")
         for (label, option, name) in [("功能层", "中层", "layers"), ("颜色", "酒红色", "color")] {
@@ -524,6 +525,9 @@ final class AcceptanceTests: XCTestCase {
         tap(navButton("取消"), "cancel-batch-fit")
         tap(cancelButton(), "leave-multiselect")
         assertCards(2)
+        // V2.3 第三版：选择态不再常驻「多选」按钮；取消退出后回到普通态，更多菜单回来。
+        XCTAssertTrue(waitUntil(Wait.value) { self.moreMenuButton("closet-more-menu").exists },
+                      "取消退出选择态后衣橱更多菜单应回来")
         for index in 0..<2 {
             tap(card(at: index), "inspect-original-\(index)")
             checkShirt()
@@ -532,7 +536,8 @@ final class AcceptanceTests: XCTestCase {
             tap(navButton("取消"), "close-item-\(index)")
         }
         // V2.3 B3：多选删除改走确认清单（DeleteConfirmSheet），不再用系统 confirmationDialog。
-        openClosetMoreMenu("restart-multiselect"); tap(button("选择"), "restart-multiselect")
+        openClosetMenu("restart-multiselect-menu")
+        tapClosetMenuItem("选择", "restart-multiselect")
         for index in 0..<2 { tap(card(at: index), "reselect-\(index)") }
         visible(text("2 件"), "two-selected-again")
         tap(button("删除所选单品"), "open-delete-confirm")
@@ -545,20 +550,31 @@ final class AcceptanceTests: XCTestCase {
         gone(element("delete-confirm-title"), "confirm-list-dismissed")
         visible(text("2 件"), "both-still-selected")
         assertCards(2)
-        XCTAssertTrue(waitUntil(Wait.value) { (self.button("最近删除").value as? String) == "0" },
-                      "取消确认清单不应改变最近删除")
-        // 再打开确认清单并「移出 2 件」：衣橱减 2、最近删除多 2 件
+        // 最近删除不再有菜单角标：退出选择态后从更多菜单进最近删除页核对为空（仍 0 件），再返回。
+        tap(cancelButton(), "leave-multiselect-for-trash-check")
+        openClosetMenu("trash-check-menu")
+        tapClosetMenuItem("最近删除", "open-trash-check")
+        visible(element("trash-title"), "trash-opened-empty")
+        XCTAssertTrue(waitUntil(Wait.value) { self.trashItemCount == 0 },
+                      "取消确认清单不应改变最近删除（仍 0 件）")
+        visible(element("trash-empty"), "trash-empty-before-delete")
+        tap(button("返回"), "back-from-trash-check")
+        // 重新选 2 件并打开确认清单「移出 2 件」：衣橱减 2、最近删除多 2 件
+        openClosetMenu("reselect-after-trash-menu")
+        tapClosetMenuItem("选择", "reselect-after-trash")
+        for index in 0..<2 { tap(card(at: index), "reselect-after-trash-\(index)") }
+        visible(text("2 件"), "two-selected-before-remove")
         tap(button("删除所选单品"), "reopen-delete-confirm")
         visible(element("delete-confirm-title"), "delete-confirm-reopened")
         XCTAssertEqual(element("delete-confirm-submit").label, "移出 2 件")
         tap(element("delete-confirm-submit"), "confirm-remove-two", toast: "已移出衣橱 · 2 件")
         gone(element("delete-confirm-title"), "confirm-list-closed")
         cleanCloset()
-        XCTAssertTrue(waitUntil(Wait.value) { (self.button("最近删除").value as? String) == "2" },
-                      "删除后最近删除应多 2 件（0 → 2）")
-        tap(button("最近删除"), "open-trash")
+        openClosetMenu("trash-after-delete-menu")
+        tapClosetMenuItem("最近删除", "open-trash")
         visible(element("trash-title"), "trash-opened")
-        XCTAssertTrue(waitUntil(Wait.cards) { self.trashItemCount == 2 }, "最近删除页应有 2 件")
+        XCTAssertTrue(waitUntil(Wait.cards) { self.trashItemCount == 2 },
+                      "删除后最近删除应有 2 件（0 → 2）")
         captureEvidence("trash-two-items")
     }
 
@@ -688,7 +704,8 @@ final class AcceptanceTests: XCTestCase {
         XCTAssertTrue(waitUntil(Wait.cards) { self.cards.count >= 4 }, "种子衣橱应加载出卡片")
         XCTAssertTrue(cards.matching(NSPredicate(format: "label CONTAINS %@", "大衣")).firstMatch.exists, "应有黑大衣卡")
         XCTAssertTrue(cards.matching(NSPredicate(format: "label CONTAINS %@", "针织衫")).firstMatch.exists, "应有酒红上装卡")
-        openClosetMoreMenu("start-multiselect"); tap(button("选择"), "start-multiselect")
+        openClosetMenu("start-multiselect-menu")
+        tapClosetMenuItem("选择", "start-multiselect")
         let coatCard = cards.matching(NSPredicate(format: "label CONTAINS %@", "大衣")).firstMatch
         let topCard = cards.matching(NSPredicate(format: "label CONTAINS %@", "针织衫")).firstMatch
         tap(coatCard, "select-black-coat")
@@ -731,15 +748,29 @@ final class AcceptanceTests: XCTestCase {
         XCTAssertTrue(element("delete-confirm-minimum").exists, "N=0 时应提示「至少留一件」")
         XCTAssertFalse(element("delete-confirm-submit").isEnabled, "N=0 时移出按钮应禁用")
         captureEvidence("zero-selected")
-        // 取消不删：回到衣橱仍 5 件、最近删除仍 2 件。
+        // 取消不删：回到衣橱仍 5 件、保留多选与 2 件已选。
         tap(element("delete-confirm-cancel"), "cancel-delete")
         gone(element("delete-confirm-title"), "confirm-list-closed")
         XCTAssertTrue(waitUntil(Wait.cards) { self.cards.count >= 4 }, "取消确认清单后衣橱卡片应仍在")
         XCTAssertTrue(cards.matching(NSPredicate(format: "label CONTAINS %@", "大衣")).firstMatch.exists, "取消后黑大衣应仍在")
         XCTAssertTrue(cards.matching(NSPredicate(format: "label CONTAINS %@", "针织衫")).firstMatch.exists, "取消后酒红上装应仍在")
-        XCTAssertTrue(waitUntil(Wait.value) { (self.button("最近删除").value as? String) == "2" },
+        XCTAssertTrue(waitUntil(Wait.value) { self.text("2 件").exists && self.button("删除所选单品").exists },
+                      "取消确认清单后应保留多选与 2 件已选")
+        // 最近删除不再有菜单角标：退出选择态后从更多菜单进最近删除页核对仍为 2 件，再返回。
+        tap(cancelButton(), "leave-multiselect-for-trash-check")
+        openClosetMenu("trash-check-menu")
+        tapClosetMenuItem("最近删除", "open-trash-check")
+        visible(element("trash-title"), "trash-opened-check")
+        XCTAssertTrue(waitUntil(Wait.cards) { self.trashItemCount == 2 },
                       "取消确认清单后最近删除应仍为 2 件")
-        // 重新打开并确认移出 2 件：衣橱减 2、最近删除 +2（2 → 4）。
+        tap(button("返回"), "back-from-trash-check")
+        // 重新选择并确认移出 2 件：衣橱减 2、最近删除 +2（2 → 4）。
+        XCTAssertTrue(waitUntil(Wait.cards) { self.cards.count >= 4 }, "从最近删除返回后衣橱卡片应仍在")
+        openClosetMenu("reselect-menu")
+        tapClosetMenuItem("选择", "reselect")
+        tap(cards.matching(NSPredicate(format: "label CONTAINS %@", "大衣")).firstMatch, "reselect-black-coat")
+        tap(cards.matching(NSPredicate(format: "label CONTAINS %@", "针织衫")).firstMatch, "reselect-wine-top")
+        visible(text("2 件"), "two-selected-again")
         tap(button("删除所选单品"), "reopen-delete-confirm")
         visible(element("delete-confirm-title"), "confirm-list-reopened")
         XCTAssertTrue(waitUntil(Wait.value) { self.element("delete-confirm-submit").label == "移出 2 件" })
@@ -747,11 +778,11 @@ final class AcceptanceTests: XCTestCase {
         tap(element("delete-confirm-submit"), "confirm-remove-two", toast: "已移出衣橱 · 2 件")
         gone(element("delete-confirm-title"), "confirm-list-dismissed")
         assertCards(3)
-        XCTAssertTrue(waitUntil(Wait.value) { (self.button("最近删除").value as? String) == "4" },
-                      "确认移出后最近删除应多 2 件（2 → 4）")
-        tap(button("最近删除"), "open-trash")
+        openClosetMenu("trash-after-delete-menu")
+        tapClosetMenuItem("最近删除", "open-trash")
         visible(element("trash-title"), "trash-opened")
-        XCTAssertTrue(waitUntil(Wait.cards) { self.trashItemCount == 4 }, "最近删除页应有 4 件")
+        XCTAssertTrue(waitUntil(Wait.cards) { self.trashItemCount == 4 },
+                      "确认移出后最近删除应多 2 件（2 → 4）")
         captureEvidence("trash-four-items")
     }
 
@@ -760,9 +791,9 @@ final class AcceptanceTests: XCTestCase {
         launch("U5", "trash-seed", lookCards: 2)
         tap(button("衣橱"), "wardrobe")
         XCTAssertTrue(waitUntil(Wait.cards) { self.cards.count >= 4 }, "种子衣橱应加载出卡片")
-        XCTAssertTrue(waitUntil(Wait.value) { (self.button("最近删除").value as? String) == "2" },
-                      "最近删除入口角标应为 2")
-        tap(button("最近删除"), "open-trash")
+        // 最近删除入口在「...」菜单里且无角标：直接进最近删除页核对 2 件。
+        openClosetMenu("trash-menu")
+        tapClosetMenuItem("最近删除", "open-trash")
         visible(element("trash-title"), "trash-opened")
         XCTAssertTrue(waitUntil(Wait.value) { self.trashItemCount == 2 }, "最近删除应有 2 件")
         XCTAssertTrue(text("保留 30 天，到期后下次打开自动清理").exists, "最近删除副标题文案")
@@ -777,9 +808,7 @@ final class AcceptanceTests: XCTestCase {
         XCTAssertFalse(element("trash-restore-seed_trash_gray_sweater").exists, "找回的单品应移出最近删除")
         captureEvidence("after-restore")
         tap(button("返回"), "back-to-closet")
-        // P4 第 2 轮 ③：找回后衣橱角标随 reload 刷新（2 → 1）。
-        XCTAssertTrue(waitUntil(Wait.value) { (self.button("最近删除").value as? String) == "1" },
-                      "找回后最近删除角标应刷新为 1")
+        // P4 第 2 轮 ③：找回后最近删除随 reload 刷新（2 → 1）；入口无角标，改为稍后重进最近删除页核对。
         let restored = cards.matching(NSPredicate(format: "label CONTAINS %@", "毛衣")).firstMatch
         XCTAssertTrue(waitUntil(Wait.cards) { restored.exists }, "找回后衣橱应出现毛衣卡片（衣橱 +1）")
         visible(restored, "restored-card")
@@ -794,9 +823,11 @@ final class AcceptanceTests: XCTestCase {
         captureEvidence("restored-item-fields")
         tap(navButton("取消"), "close-restored-item")
         // 彻底删除需两步：第一次变为「确认彻底删除？」，再点一次才真正删除；删完空态。
-        tap(button("最近删除"), "reopen-trash")
+        openClosetMenu("reopen-trash-menu")
+        tapClosetMenuItem("最近删除", "reopen-trash")
         visible(element("trash-title"), "trash-reopened")
-        XCTAssertTrue(waitUntil(Wait.value) { self.trashItemCount == 1 }, "最近删除应剩 1 件")
+        XCTAssertTrue(waitUntil(Wait.value) { self.trashItemCount == 1 },
+                      "找回后最近删除应刷新为 1 件")
         let purge = element("trash-purge-seed_trash_black_trousers")
         visible(purge, "purge-button")
         XCTAssertEqual(purge.label, "彻底删除")
@@ -813,8 +844,13 @@ final class AcceptanceTests: XCTestCase {
         captureEvidence("trash-empty")
         tap(button("返回"), "back-to-closet-final")
         XCTAssertTrue(waitUntil(Wait.cards) { restored.exists }, "彻底删除回收站项不应影响已找回的单品")
-        XCTAssertTrue(waitUntil(Wait.value) { (self.button("最近删除").value as? String) == "0" },
-                      "最近删除角标应回 0")
+        // 入口无角标：再进最近删除页核对为空（0 件）。
+        openClosetMenu("trash-final-menu")
+        tapClosetMenuItem("最近删除", "open-trash-final")
+        visible(element("trash-title"), "trash-final-opened")
+        XCTAssertTrue(waitUntil(Wait.value) { self.trashItemCount == 0 }, "彻底删除后最近删除应为空")
+        visible(element("trash-empty"), "trash-empty-final")
+        tap(button("返回"), "back-to-closet-after-empty-check")
     }
 
     /// U6 拍照批量删除（`multi-delete`：衣橱预置 5 件，合照 `group_02.jpg` = `delete_01` 识别 3 件）：
@@ -825,7 +861,8 @@ final class AcceptanceTests: XCTestCase {
         launch("U6", "multi-delete")
         tap(button("衣橱"), "wardrobe")
         XCTAssertTrue(waitUntil(Wait.cards) { self.cards.count >= 4 }, "种子衣橱应加载出卡片")
-        tap(button("拍照批量删除"), "open-photo-delete")
+        openClosetMenu("photo-menu")
+        tapClosetMenuItem("拍照批量删除", "open-photo-delete")
         XCTAssertTrue(element("delete-confirm-title").waitForExistence(timeout: Wait.cards),
                       "拍照批量删除应进入确认清单")
         XCTAssertTrue(waitUntil(Wait.value) { self.deleteConfirmRows.count == 3 }, "拍合照确认清单恒为 3 行")
@@ -913,13 +950,14 @@ final class AcceptanceTests: XCTestCase {
         tap(element("delete-confirm-submit"), "confirm-photo-delete", toast: "已移出衣橱 · 3 件")
         gone(element("delete-confirm-title"), "photo-confirm-dismissed")
         assertCards(2)
-        XCTAssertTrue(waitUntil(Wait.value) { (self.button("最近删除").value as? String) == "3" },
-                      "拍合照移出 3 件后最近删除应收 3 件")
         // P4-R2 ④：拍合照成功路径临时三档/裁切临时文件全部清理。
         assertTemporaryFilesCleared()
-        tap(button("最近删除"), "open-trash")
+        // 最近删除入口无角标：从更多菜单进最近删除页核对收 3 件。
+        openClosetMenu("trash-menu")
+        tapClosetMenuItem("最近删除", "open-trash")
         visible(element("trash-title"), "trash-opened")
-        XCTAssertTrue(waitUntil(Wait.cards) { self.trashItemCount == 3 }, "最近删除页应有 3 件")
+        XCTAssertTrue(waitUntil(Wait.cards) { self.trashItemCount == 3 },
+                      "拍合照移出 3 件后最近删除应收 3 件")
         captureEvidence("trash-three-items")
     }
 
@@ -1103,10 +1141,54 @@ final class AcceptanceTests: XCTestCase {
         XCTAssertEqual(read.value as? String, "1", "全新安装：允许 AI 查看默认开")
         XCTAssertEqual(write.value as? String, "0", "全新安装：允许 AI 改动默认关")
         XCTAssertTrue(text("AI 助手").exists, "设置页应有「AI 助手」区块标题")
-        XCTAssertTrue(text("快捷指令等可以读取衣橱、灵感库和出游方案，只读。").exists, "查看开关提示文案")
-        XCTAssertTrue(text("可以存灵感、存单品、移出衣橱。移出的单品在「最近删除」保留 30 天。").exists, "改动开关提示文案")
-        XCTAssertTrue(text("关闭后，动作在快捷指令里仍然可见，但运行会被拒绝。").exists, "区块底部说明文案")
+        // V2.3 第三版定稿：说明只在点问号后出现在对应行下方（不再常显），旧文案与底部灰字都不存在。
+        let readHelpText = "允许 AI 看你的衣橱和灵感，只看不改。"
+        let writeHelpText = "允许 AI 帮你添加和删除衣服，删掉的 30 天内能找回。"
+        let legacyTexts = [
+            "快捷指令等可以读取衣橱、灵感库和出游方案，只读。",
+            "可以存灵感、存单品、移出衣橱。移出的单品在「最近删除」保留 30 天。",
+            "关闭后，动作在快捷指令里仍然可见，但运行会被拒绝。",
+        ]
+        XCTAssertFalse(text(readHelpText).exists, "未点问号时查看说明不应常显")
+        XCTAssertFalse(text(writeHelpText).exists, "未点问号时改动说明不应常显")
+        for legacy in legacyTexts {
+            XCTAssertFalse(text(legacy).exists, "旧说明文案不应出现：\(legacy)")
+        }
         capture("ai-defaults")
+        // 点问号依次出现两段定稿说明，同时只展开一个；再点问号收起。
+        let readHelp = element("ai-read-help")
+        let writeHelp = element("ai-write-help")
+        XCTAssertTrue(readHelp.waitForExistence(timeout: Wait.value), "应能定位查看说明问号 ai-read-help")
+        XCTAssertTrue(writeHelp.exists, "应能定位改动说明问号 ai-write-help")
+        XCTAssertEqual(readHelp.label, "说明", "查看问号无障碍标签应为「说明」")
+        XCTAssertEqual(writeHelp.label, "说明", "改动问号无障碍标签应为「说明」")
+        tap(readHelp, "open-read-help")
+        XCTAssertTrue(waitUntil(Wait.value) { self.text(readHelpText).exists }, "点查看问号后行下方应出现定稿说明")
+        XCTAssertFalse(text(writeHelpText).exists, "同时只应展开一个说明")
+        XCTAssertTrue(text("AI 助手").exists, "区块标题仍在")
+        captureEvidence("read-help-visible")
+        tap(element("ai-write-help"), "open-write-help")
+        XCTAssertTrue(waitUntil(Wait.value) { self.text(writeHelpText).exists }, "点改动问号后行下方应出现定稿说明")
+        XCTAssertFalse(text(readHelpText).exists, "展开改动说明时查看说明应收起")
+        for legacy in legacyTexts {
+            XCTAssertFalse(text(legacy).exists, "展开说明时旧文案仍不应出现：\(legacy)")
+        }
+        captureEvidence("write-help-visible")
+        // 点说明文字本身不收起说明。
+        let helpText = text(writeHelpText)
+        reveal(helpText)
+        helpText.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        poll(0.4)
+        XCTAssertTrue(text(writeHelpText).exists, "点说明文字不应立即收起说明")
+        // 再点问号收起；外部点击也能收起。
+        tap(element("ai-write-help"), "close-write-help")
+        XCTAssertTrue(waitUntil(Wait.value) { !self.text(writeHelpText).exists }, "再点问号应收起说明")
+        tap(element("ai-write-help"), "reopen-write-help")
+        XCTAssertTrue(waitUntil(Wait.value) { self.text(writeHelpText).exists }, "再次点问号应重新展开说明")
+        let sectionTitle = text("AI 助手")
+        reveal(sectionTitle)
+        sectionTitle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(waitUntil(Wait.value) { !self.text(writeHelpText).exists }, "点说明以外区域应收起说明")
         // 切换即时反映，两个开关相互独立。
         setSwitch(write, to: "1", "enable-ai-write")
         XCTAssertEqual(read.value as? String, "1", "改动开关不应影响查看开关")
@@ -1288,8 +1370,16 @@ final class AcceptanceTests: XCTestCase {
                            "\(kind)：重试后休闲裤应恰好 1 件（无重复）")
             XCTAssertEqual(cards.matching(NSPredicate(format: "label CONTAINS %@", "围巾")).count, 1,
                            "\(kind)：重试后围巾应恰好 1 件（无重复）")
-            XCTAssertTrue(waitUntil(Wait.value) { (self.button("最近删除").value as? String) == "0" },
+            // 最近删除入口无角标：从更多菜单进最近删除页核对为空（失败半批不进回收站），再返回。
+            openClosetMenu("trash-check-menu-\(kind)")
+            tapClosetMenuItem("最近删除", "open-trash-\(kind)")
+            visible(element("trash-title"), "trash-opened-\(kind)")
+            XCTAssertTrue(waitUntil(Wait.value) { self.trashItemCount == 0 },
                           "\(kind)：失败回滚不应把半批放进最近删除")
+            visible(element("trash-empty"), "trash-empty-\(kind)")
+            tap(button("返回"), "back-from-trash-\(kind)")
+            XCTAssertTrue(waitUntil(Wait.cards) { self.cards.count == 3 },
+                          "\(kind)：返回衣橱后 3 件卡片应仍在")
             assertTemporaryFilesCleared()
             captureEvidence("retry-wardrobe-\(kind)")
             tap(button("灵感库"), "library-untouched-\(kind)")
@@ -1298,33 +1388,45 @@ final class AcceptanceTests: XCTestCase {
         }
     }
 
-    /// U14 P4 第 2/3 轮对接（①⑥⑤④）：`trash-seed` 多选 2 件 → 进入最近删除再返回仍保留多选与已选；
+    /// U14 P4 第 2/3 轮对接（①⑥⑤④）：`trash-seed` 普通态进最近删除再返回 → 多选 2 件（选态表头取消/已选 2 件、无更多/无齿轮）；
     /// 拍合照入口（`trash-seed` 自动识别 2 件：夹克/牛仔裤，与种子黑大衣 A/B、驼色裤均为**异色低置信**）：
+    /// 选态下菜单隐藏，改由多选工具栏相机（`closet-photo-delete-toolbar`）打开；
     /// 两行默认都不勾（并列异色 + 单候选异色）、点整行跳过未决、必须点具体 chip；
     /// **P4-R3：两行均未决 → 无任何可操作项 → `delete-confirm-select-all` 存在且禁用（不 tap）**，
     /// 显式点选 chip 后全选仍禁用且显式选择保留；有可选项时全选可操作/保留显式选择见 U6；
-    /// 取消拍合照后仍保留多选与已选；离开多选后拍合照临时文件（原稿三档 + 裁切临时图）清零。
+    /// 取消拍合照后仍保留多选与已选；退出选择后更多菜单回来且含「选择」；拍合照临时文件清零。
     func testU14LowConfidencePhotoDeleteAndMultiSelectRetention() {
         launch("U14", "trash-seed", lookCards: 2)
         tap(button("衣橱"), "wardrobe")
         XCTAssertTrue(waitUntil(Wait.cards) { self.cards.count >= 4 }, "种子衣橱应加载出卡片")
-        openClosetMoreMenu("start-multiselect"); tap(button("选择"), "start-multiselect")
+        // 普通态：最近删除走更多菜单进入再返回（新 UI 选态表头无菜单入口，故在进选态前覆盖该往返）。
+        openClosetMenu("trash-before-select-menu")
+        tapClosetMenuItem("最近删除", "open-trash-before-select")
+        visible(element("trash-title"), "trash-opened-before-select")
+        XCTAssertTrue(waitUntil(Wait.value) { self.trashItemCount == 2 }, "最近删除应有 2 件")
+        tap(button("返回"), "back-before-select")
+        XCTAssertTrue(waitUntil(Wait.value) { self.moreMenuButton("closet-more-menu").exists },
+                      "从最近删除返回后应保持普通态（更多菜单存在）")
+        openClosetMenu("start-multiselect-menu")
+        tapClosetMenuItem("选择", "start-multiselect")
         let coatCard = cards.matching(NSPredicate(format: "label CONTAINS %@", "大衣")).firstMatch
         let topCard = cards.matching(NSPredicate(format: "label CONTAINS %@", "针织衫")).firstMatch
         tap(coatCard, "select-black-coat")
         tap(topCard, "select-wine-top")
         visible(text("2 件"), "two-selected")
-        // P4-R2 ⑤：进入最近删除再返回，保留多选与已选集合（不丢选择）。
-        tap(button("最近删除"), "open-trash-retain-selection")
-        visible(element("trash-title"), "trash-opened-while-selecting")
-        XCTAssertTrue(waitUntil(Wait.value) { self.trashItemCount == 2 }, "最近删除应有 2 件")
-        tap(button("返回"), "back-retain-selection")
-        XCTAssertTrue(waitUntil(Wait.value) { self.text("2 件").exists && self.button("删除所选单品").exists },
-                      "从最近删除返回后应保留多选与 2 件已选")
-        XCTAssertFalse(button("选择").exists, "保留多选时头部应显示「取消」而不是「多选」")
-        captureEvidence("multiselect-kept-after-trash")
-        // 拍合照入口：不清多选；自动识别 2 件 → 异色低置信未决行（默认全不勾）。
-        tap(button("拍照批量删除"), "open-photo-delete-retain-selection")
+        // 第三版原型选态表头：取消 + 已选 2 件，下方仍是大标题「衣橱」与分段栏；更多菜单/齿轮隐藏。
+        XCTAssertTrue(waitUntil(Wait.value) { self.button("取消").exists }, "选态表头应有「取消」")
+        XCTAssertTrue(waitUntil(Wait.value) { self.text("已选 2 件").exists }, "选态表头应显示「已选 2 件」")
+        XCTAssertTrue(text("衣橱").exists, "选态表头下方仍应显示大标题「衣橱」")
+        XCTAssertTrue(button("全部").exists, "选态阶段栏仍应显示")
+        XCTAssertFalse(button("选择").exists, "选态下不应出现「选择」入口")
+        XCTAssertFalse(moreMenuButton("closet-more-menu").exists, "选态下更多菜单应隐藏")
+        XCTAssertFalse(button("更多").exists, "选态下更多菜单应隐藏")
+        XCTAssertFalse(element("settings-gear").exists, "选态下齿轮应隐藏")
+        XCTAssertFalse(button("最近删除").exists, "选态下菜单入口隐藏，不应有最近删除按钮")
+        captureEvidence("multiselect-header-no-menu")
+        // 拍合照入口：选态下从多选工具栏相机打开（菜单隐藏）；不清多选；自动识别 2 件 → 异色低置信未决行（默认全不勾）。
+        tap(element("closet-photo-delete-toolbar"), "open-photo-delete-retain-selection")
         XCTAssertTrue(element("delete-confirm-title").waitForExistence(timeout: Wait.cards),
                       "拍照批量删除应进入确认清单")
         XCTAssertTrue(waitUntil(Wait.value) { self.deleteConfirmRows.count == 2 }, "2 个识别件应显示 2 行")
@@ -1392,24 +1494,33 @@ final class AcceptanceTests: XCTestCase {
         XCTAssertTrue(waitUntil(Wait.value) { self.text("2 件").exists && self.button("删除所选单品").exists },
                       "取消拍合照后应保留多选与 2 件已选")
         XCTAssertTrue(cards.count >= 4, "取消拍合照不应删除衣橱卡片")
-        XCTAssertTrue(waitUntil(Wait.value) { (self.button("最近删除").value as? String) == "2" },
-                      "取消拍合照不应改变最近删除（仍 2 件）")
-        // 离开多选后（触发底栏重算临时文件账本）核对拍合照临时文件清零（原稿三档 + 裁切临时图，P4-R2 ④）。
+        // 离开选择态（触发底栏重算临时文件账本）：更多菜单回来且打开菜单可见「选择」；
+        // 再从菜单进最近删除核对应仍为 2 件（入口无角标），最后核对临时文件清零。
         tap(cancelButton(), "leave-multiselect-after-photo-cancel")
-        XCTAssertTrue(waitUntil(Wait.value) { self.button("选择").exists }, "离开多选后头部应显示「多选」")
+        XCTAssertTrue(waitUntil(Wait.value) { self.moreMenuButton("closet-more-menu").exists },
+                      "离开多选后更多菜单应回来")
+        openClosetMenu("more-menu-after-photo-cancel")
+        XCTAssertNotNil(waitForChoice("选择", timeout: Wait.menu),
+                        "离开多选后更多菜单应包含「选择」")
+        tapClosetMenuItem("最近删除", "open-trash-after-photo-cancel")
+        visible(element("trash-title"), "trash-opened-after-photo-cancel")
+        XCTAssertTrue(waitUntil(Wait.value) { self.trashItemCount == 2 },
+                      "取消拍合照不应改变最近删除（仍 2 件）")
+        tap(button("返回"), "back-from-trash-after-photo-cancel")
         assertTemporaryFilesCleared()
         captureEvidence("photo-cancel-temps-clean")
     }
 
     /// U15 P4 第 2 轮对接（④⑤）：衣橱为空时拍合照（`split-retry`：`recognizeMulti` 首次失败、二次成功）——
     /// [A] 首次失败 → 点「重新识别」（复用已备好的临时三档）→ 2 行无候选（`衣橱里没找到这件`、无 chips、0 件禁用）
-    /// → 取消 → 临时文件清零；[B] 重开后再次失败 → 点「返回多选」→ 回到衣橱进入多选态（头部显示取消、不丢多选）
-    /// → 离开多选 → 临时文件清零。
+    /// → 取消 → 临时文件清零；[B] 重开后再次失败 → 点「返回多选」→ 回到衣橱进入选择态（表头取消、0 选中不显示已选文案、
+    /// 更多菜单/齿轮隐藏）→ 取消退出后更多菜单回来且含「选择」→ 临时文件清零。
     func testU15PhotoDeleteRetryNoCandidateAndFallbackToMultiSelect() {
         // [A] 识别失败 → 重新识别（复用临时档）→ 2 行无候选 → 取消 → 切 tab 触发底栏重算并断言 tmp:0。
         launch("U15", "split-retry")
         tap(button("衣橱"), "wardrobe-retry")
-        tap(button("拍照批量删除"), "open-photo-delete-retry")
+        openClosetMenu("photo-menu-retry")
+        tapClosetMenuItem("拍照批量删除", "open-photo-delete-retry")
         XCTAssertTrue(element("photo-delete-failure").waitForExistence(timeout: Wait.cards),
                       "首次拍合照识别失败应显示失败页")
         XCTAssertEqual(element("photo-delete-failure").label, "识别失败", "失败页标题应为识别失败")
@@ -1444,17 +1555,35 @@ final class AcceptanceTests: XCTestCase {
         // [B] 重开后首次识别再次失败 → 「返回多选」→ 衣橱进入多选态（空已选）→ 离开多选 → tmp:0。
         relaunch("split-retry")
         tap(button("衣橱"), "wardrobe-fallback")
-        tap(button("拍照批量删除"), "open-photo-delete-fallback")
+        openClosetMenu("photo-menu-fallback")
+        tapClosetMenuItem("拍照批量删除", "open-photo-delete-fallback")
         XCTAssertTrue(element("photo-delete-failure").waitForExistence(timeout: Wait.cards),
                       "重开后首次拍合照识别应再次失败")
         captureEvidence("photo-fallback-source-failed")
         tap(element("photo-delete-fallback"), "return-to-multiselect")
-        XCTAssertTrue(waitUntil(Wait.value) { self.button("取消").exists && !self.button("选择").exists },
-                      "返回多选后衣橱应进入多选态（头部显示「取消」）")
+        XCTAssertTrue(waitUntil(Wait.value) { self.button("取消").exists },
+                      "返回多选后衣橱应进入选择态（表头显示「取消」）")
         visible(text("暂无单品"), "wardrobe-empty-fallback")
-        XCTAssertTrue(button("拍照批量删除").exists, "返回多选后仍可继续衣橱操作")
+        // 选态（0 选中）：表头只显示取消，不显示已选文案；更多菜单/齿轮与旧的顶部入口都不在。
+        XCTAssertTrue(text("衣橱").exists, "选态表头下方仍应显示大标题「衣橱」")
+        XCTAssertTrue(button("全部").exists, "选态阶段栏仍应显示")
+        XCTAssertFalse(text("已选 0 件").exists, "0 选中时不应显示已选文案")
+        XCTAssertFalse(button("选择").exists, "选态下不应有「选择」入口")
+        XCTAssertFalse(moreMenuButton("closet-more-menu").exists, "选态下更多菜单应隐藏")
+        XCTAssertFalse(button("更多").exists, "选态下更多菜单应隐藏")
+        XCTAssertFalse(element("settings-gear").exists, "选态下齿轮应隐藏")
+        XCTAssertFalse(button("拍照批量删除").exists, "选态下顶部「拍照批量删除」入口已收进隐藏的更多菜单")
+        captureEvidence("photo-fallback-multiselect-header")
         tap(cancelButton(), "leave-fallback-multiselect")
-        XCTAssertTrue(waitUntil(Wait.value) { self.button("选择").exists }, "退出多选态后头部应显示「多选」")
+        XCTAssertTrue(waitUntil(Wait.value) { self.moreMenuButton("closet-more-menu").exists },
+                      "退出选择态后更多菜单应回来")
+        openClosetMenu("more-menu-after-fallback")
+        XCTAssertNotNil(waitForChoice("选择", timeout: Wait.menu),
+                        "退出选择态后更多菜单应包含「选择」")
+        // 空衣橱页面点空白处收起菜单，再核对临时文件清零。
+        tapWindowPoint(0.5, 0.5, "dismiss-more-menu")
+        XCTAssertTrue(waitUntil(Wait.value) { !self.hasDialogOption(["选择"]) },
+                      "点菜单外空白处应收起菜单")
         assertTemporaryFilesCleared()
         captureEvidence("photo-fallback-temps-clean")
     }
@@ -1824,10 +1953,49 @@ final class AcceptanceTests: XCTestCase {
         }
     }
 
-    /// 用窗口归一化坐标点 + 菜单（实测比原生 tap 可靠）；frame 不可用时退回原生 tap。
-    private func openClosetMoreMenu(_ step: String) {
-        let menu = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'ellipsis' OR label CONTAINS '更多'")).firstMatch
-        tap(menu, step + "-more")
+    /// 更多菜单按钮（closet-more-menu / look-more-menu 或 label 更多）。
+    private func moreMenuButton(_ identifier: String) -> XCUIElement {
+        app.buttons.matching(NSPredicate(
+            format: "identifier == %@ OR label == %@ OR label CONTAINS[c] 'ellipsis' OR label CONTAINS '更多'",
+            identifier, "更多")).firstMatch
+    }
+
+    /// 打开衣橱右上角「...」更多菜单（closet-more-menu / 更多）：先等按钮出现，点后等任一菜单项露出。
+    private func openClosetMenu(_ step: String) {
+        let menu = moreMenuButton("closet-more-menu")
+        guard menu.waitForExistence(timeout: Wait.menu) else {
+            captureInteractionFailure(menu, reason: "closet-menu-unavailable")
+            XCTFail("衣橱更多菜单（closet-more-menu / 更多）未出现")
+            return
+        }
+        tap(menu, step)
+        let labels = ["选择", "拍照批量删除", "最近删除"]
+        let predicate = NSPredicate(format: "label IN %@", labels)
+        let opened = waitUntil(Wait.menu) {
+            self.app.menuItems.matching(predicate).count > 0
+                || self.app.buttons.matching(predicate).count > 0
+        }
+        if !opened {
+            captureInteractionFailure(menu, reason: "closet-menu-did-not-open")
+            XCTFail("衣橱更多菜单未展开")
+        }
+    }
+
+    /// 点衣橱更多菜单里的菜单项（可能暴露为 app.menuItems 或 app.buttons）：
+    /// 点前等出现，点后等菜单关闭（该项从菜单/按钮里消失）。
+    private func tapClosetMenuItem(_ label: String, _ step: String) {
+        guard let item = waitForChoice(label, timeout: Wait.menu) else {
+            let fallback = app.buttons.matching(NSPredicate(format: "label == %@", label)).firstMatch
+            captureInteractionFailure(fallback, reason: "closet-menu-item-missing")
+            XCTFail("衣橱更多菜单里未出现「\(label)」")
+            return
+        }
+        tap(item, step)
+        let closed = waitUntil(Wait.menu) { !self.hasDialogOption([label]) }
+        if !closed {
+            captureInteractionFailure(item, reason: "closet-menu-item-still-present")
+            XCTFail("点「\(label)」后菜单未关闭")
+        }
     }
 
     private func tapAddMenu(_ menu: XCUIElement) {

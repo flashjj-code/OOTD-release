@@ -46,7 +46,8 @@ final class Catalog: ObservableObject {
     /// 多选操作态：进入多选并已选中至少 1 件时为真。
     /// 常规双 Tab 底栏必须让位给多选操作栏（否则两个底栏会叠在同一条安全区里互相盖住）。
     var isBatchEditing: Bool { closetSelecting && !closetSelection.isEmpty }
-    var isLookBatchEditing: Bool { lookSelecting && !lookSelection.isEmpty }
+    /// 灵感库选择态（含 N=0）：全局 Tab 底栏一律收起，把底部让给选择态「删除」底栏。
+    var isLookBatchEditing: Bool { lookSelecting }
 
     init(store: LocalStore, media: MediaStore) {
         self.store = store
@@ -175,6 +176,8 @@ final class Catalog: ObservableObject {
 
     func choose(_ value: String) {
         guard season != value else { return }
+        lookSelecting = false
+        lookSelection.removeAll()
         season = value
         settings.season = value
         store.saveSeason(value)
@@ -692,6 +695,11 @@ struct Album: View {
         }
         .onChange(of: book.tab) {
             book.clearAddingDestination()
+            // 切换 Tab 复位两页选择态并清空已选，避免跨页残留旧选择。
+            book.lookSelecting = false
+            book.lookSelection.removeAll()
+            book.closetSelecting = false
+            book.closetSelection.removeAll()
             if book.tab == 0 { book.refreshLooks() }
             if book.tab == 1 { book.refreshWardrobe() }
         }

@@ -43,7 +43,7 @@ struct SettingsView: View {
                 .padding(.vertical, 18)
             }
             .background(Style.paper.ignoresSafeArea())
-            .onTapGesture { if permissionHelp != nil { permissionHelp = nil } }
+            .modifier(HelpDismissTap(active: permissionHelp != nil) { permissionHelp = nil })
             .navigationTitle("设置")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(Style.paper, for: .navigationBar)
@@ -129,12 +129,18 @@ struct SettingsView: View {
     private var assistantSection: some View {
         VStack(alignment: .leading, spacing: 12) {
             sectionTitle("AI 助手")
-            Toggle("允许 AI 查看", isOn: setting(\.aiReadEnabled))
-                .accessibilityIdentifier("ai-read-toggle")
-            permissionRow("允许 AI 看你的衣橱和灵感，只看不改。", key: "read")
-            Toggle("允许 AI 改动", isOn: setting(\.aiWriteEnabled))
-                .accessibilityIdentifier("ai-write-toggle")
-            permissionRow("允许 AI 帮你添加和删除衣服，删掉的 30 天内能找回。", key: "write")
+            permissionRow(title: "允许 AI 查看",
+                          help: "允许 AI 看你的衣橱和灵感，只看不改。",
+                          key: "read",
+                          isOn: setting(\.aiReadEnabled),
+                          toggleID: "ai-read-toggle",
+                          helpID: "ai-read-help")
+            permissionRow(title: "允许 AI 改动",
+                          help: "允许 AI 帮你添加和删除衣服，删掉的 30 天内能找回。",
+                          key: "write",
+                          isOn: setting(\.aiWriteEnabled),
+                          toggleID: "ai-write-toggle",
+                          helpID: "ai-write-help")
         }
         .font(Magazine.sans(14))
         .tint(Style.ink)
@@ -143,10 +149,39 @@ struct SettingsView: View {
         .hairlineFrame()
     }
 
-    private func permissionRow(_ text: String, key: String) -> some View {
-        HStack(spacing: 4) {
-            Text(text).font(Magazine.sans(11)).foregroundStyle(Style.caption)
-            Button { permissionHelp = permissionHelp == key ? nil : key } label: { Image(systemName: "questionmark.circle").font(.system(size: 14, weight: .light)).foregroundStyle(Style.caption) }.buttonStyle(.plain).accessibilityLabel("说明")
+    /// 设置行：标题紧跟问号按钮，右侧是开关（labelsHidden）；说明只在点问号后显示在该行下方，
+    /// 再点问号收起，且同一时间只展开一个。
+    private func permissionRow(title: String, help: String, key: String,
+                               isOn: Binding<Bool>, toggleID: String, helpID: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 4) {
+                Text(title).font(Magazine.sans(14)).foregroundStyle(Style.ink)
+                Button {
+                    permissionHelp = permissionHelp == key ? nil : key
+                } label: {
+                    Image(systemName: "questionmark.circle")
+                        .font(.system(size: 14, weight: .light))
+                        .foregroundStyle(Style.caption)
+                        .frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("说明")
+                .accessibilityIdentifier(helpID)
+                Spacer()
+                Toggle(title, isOn: isOn)
+                    .labelsHidden()
+                    .accessibilityIdentifier(toggleID)
+            }
+            if permissionHelp == key {
+                Text(help)
+                    .font(Magazine.sans(11))
+                    .foregroundStyle(Style.caption)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        // 点说明文字本身不收起：只有点说明之外的外部区域才收起。
+                    }
+            }
         }
     }
 
@@ -411,4 +446,20 @@ private enum Style {
     static let paper = Color(red: 250 / 255, green: 249 / 255, blue: 246 / 255)
     static let ink = Color(red: 28 / 255, green: 27 / 255, blue: 25 / 255)
     static let caption = Color(red: 110 / 255, green: 106 / 255, blue: 99 / 255)
+}
+
+/// 仅在说明展开时给 ScrollView 挂外部点击收起手势；收起状态完全不挂手势，
+/// 避免抢 Toggle / 问号按钮的点击。
+private struct HelpDismissTap: ViewModifier {
+    let active: Bool
+    let dismiss: () -> Void
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if active {
+            content.onTapGesture(perform: dismiss)
+        } else {
+            content
+        }
+    }
 }

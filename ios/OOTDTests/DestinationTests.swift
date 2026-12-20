@@ -264,18 +264,20 @@ final class DestinationTests: XCTestCase {
         XCTAssertFalse(ingest.drafts[0].item.valid)
     }
 
-    /// 复审 ②：识图关着（手动单张）也要跑本机判断并亮提示条，且不自动改去向。
-    func testMissingVisionStillRunsLocalSplitHint() async throws {
+    /// V2.3 返工 M8：灵感页不再运行本机多件平铺提示判断（识图关着走手动表单也不跑）。
+    func testLookPageNoLongerRunsLocalSplitHintWithoutVision() async throws {
         let book = try makeBook()
         let ingest = book.ingest
         let detector = StubMultiFlatDetector(result: true)
         ingest.multiFlatDetector = detector
         ingest.begin(destination: .look)
         await ingest.prepare([], camera: fakeCameraImage())
+        await ingest.waitForSplitHint()
 
         XCTAssertFalse(ingest.recognitionFailed, "识图关着不算失败")
         XCTAssertEqual(ingest.mode, "look")
-        XCTAssertTrue(ingest.splitHint, "无服务时也要跑本机多件平铺判断")
+        XCTAssertFalse(ingest.splitHint, "灵感页不再运行本机多件平铺提示")
+        XCTAssertEqual(detector.calls, 0, "灵感页不应调用本机多件平铺检测器")
         XCTAssertFalse(ingest.savesToWardrobe, "提示条不自动改去向")
 
         // 忽略提示：只是收掉提示条，去向与形态不变。
@@ -285,12 +287,13 @@ final class DestinationTests: XCTestCase {
         XCTAssertEqual(ingest.mode, "look")
     }
 
-    /// 复审 ②：失败后「放弃识别」进手动表单时同样要跑本机判断。
-    func testAbandonRecognitionStillRunsLocalSplitHint() async throws {
+    /// V2.3 返工 M8：灵感页失败后「放弃识别」进手动表单也不再跑本机多件平铺提示判断。
+    func testLookPageNoLongerRunsLocalSplitHintAfterAbandon() async throws {
         let book = try makeBook()
         let ingest = book.ingest
         ingest.serviceOverride = DestinationVision(kind: .look, lookNil: true)
-        ingest.multiFlatDetector = StubMultiFlatDetector(result: true)
+        let detector = StubMultiFlatDetector(result: true)
+        ingest.multiFlatDetector = detector
         ingest.begin(destination: .look)
         await ingest.prepare([], camera: fakeCameraImage())
         XCTAssertTrue(ingest.recognitionFailed)
@@ -298,7 +301,8 @@ final class DestinationTests: XCTestCase {
         ingest.abandonRecognition()
         await ingest.waitForSplitHint()
         XCTAssertEqual(ingest.mode, "look")
-        XCTAssertTrue(ingest.splitHint, "放弃识别进手动表单也要亮本机提示")
+        XCTAssertFalse(ingest.splitHint, "灵感页放弃识别进手动表单也不再运行本机提示")
+        XCTAssertEqual(detector.calls, 0, "灵感页不应调用本机多件平铺检测器")
         XCTAssertEqual(ingest.destination, .look)
     }
 
@@ -1033,8 +1037,24 @@ private actor DestinationVision: VisionService {
     func testConnection() async -> VisionTestResult { .ok }
 }
 
-/// 本机多件平铺检测替身：固定返回给定结果。
-private struct StubMultiFlatDetector: LocalMultiFlatDetector {
+/// 本机多件平铺检测替身：固定返回给定结果，并记录被调用次数（验证灵感页不再触发判断）。
+private final class StubMultiFlatDetector: LocalMultiFlatDetector, @unchecked Sendable {
     let result: Bool
-    func isMultiFlat(imageData: Data) async -> Bool { result }
+    private let lock = NSLock()
+    private var count = 0
+
+    init(result: Bool) { self.result = result }
+
+    var calls: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return count
+    }
+
+    func isMultiFlat(imageData: Data) async -> Bool {
+        lock.lock()
+        count += 1
+        lock.unlock()
+        return result
+    }
 }

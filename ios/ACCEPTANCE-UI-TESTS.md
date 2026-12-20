@@ -197,3 +197,14 @@ xcodebuild test -project OOTD.xcodeproj -scheme OOTD -configuration Debug \
   -only-testing:OOTDTests/ScreenshotTests \
   -destination 'platform=iOS Simulator,id=<iPhone UDID>'
 ```
+
+## V2.3 第三版返工收尾（7 项补齐；标识与流程变更）
+
+- **衣橱/灵感库表头**：普通态右上角并排「...」更多菜单（`closet-more-menu` / `look-more-menu`，无障碍标签「更多」）与齿轮（`settings-gear`，标签「设置」）；选态顶部整体替换为「取消」（`closet-select-cancel` / `look-select-cancel`）+ 居中「已选 N 张/件」（N=0 不显示），下方保留大标题与季节/分段栏，更多菜单与齿轮隐藏。
+- **衣橱菜单**：原来的顶部 `closet-trash-entry`（最近删除角标）与 `closet-photo-delete`（拍照批量删除文字入口）已删除；「选择」「拍照批量删除」「最近删除」都从「...」菜单进入，「选择」仅在「全部」分段提供且固定进入选择态并清空已选。UI 测试统一用 `openClosetMenu` + `tapClosetMenuItem`（同时兼容 `menuItems` 与 `buttons`）；「最近删除」不再有菜单角标断言，改为实际进入最近删除页核对件数/空态后返回（D10/U4/U5/U6/U13/U14/U15）。
+- **灵感库选择态**：选择态底栏只有「删除」（`look-batch-delete`，N=0 禁用），全局 Tab 底栏在 `lookSelecting`（含 N=0）时收起；删除逐条 `try deleteLook`，失败项留在已选中并显示红字「删除失败，请重试」，全部成功才退出选择态。切换季节（`Catalog.choose`）与切换 Tab（`Album.onChange(of: tab)`）复位选择态并清空已选（同时复位衣橱选择态）。
+- **U14**：改为普通态先经菜单进「最近删除」再返回，再进选态；断言选态表头（取消、已选 2 件、大标题/分段栏、无更多/无齿轮/无最近删除入口）；拍合照改由多选工具栏相机 `closet-photo-delete-toolbar` 打开；取消确认清单后保留 2 件选中与「删除所选单品」，退出选择后更多菜单回来且含「选择」，再从菜单进最近删除核对仍 2 件并核对 `tmp:0`。
+- **U15[B]**：失败「返回多选」进入选态（0 选中）后断言取消存在、大标题/分段栏仍在、不显示「已选 0 件」、更多菜单/齿轮隐藏；取消退出后更多菜单回来且打开可见「选择」，再核对 `tmp:0`。
+- **U10**：不再断言三段旧文案；改为断言它们不存在（含底部灰字），点 `ai-read-help` / `ai-write-help`（无障碍标签「说明」）依次出现定稿说明且同时只展开一个，再点问号收起，点说明文字不收起，点说明外区域收起；开关默认值/切换/重开持久断言保留。
+- **M8**：灵感页不再运行本机多件平铺提示判断（`Ingest` 去掉 `detectSplitHint` / `scheduleSplitHint`，`waitForSplitHint()` 保留为 no-op）；`DestinationTests` 失配用例改为 `testLookPageNoLongerRunsLocalSplitHintWithoutVision` / `testLookPageNoLongerRunsLocalSplitHintAfterAbandon`（断言 `splitHint == false` 且检测器调用次数 0）。
+- **N2**：衣橱单品 `startItems` 在 `recognizeSingle` 返回 nil 或取图失败时保留空白 Draft（enabled、可手填保存），不标失败、不计数、不弹窗；批量灵感 `startLook` 恢复逐张失败标记/计数与全失败 `markFailure`、部分失败 notice「部分图片识别失败」。

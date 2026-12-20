@@ -79,9 +79,6 @@ final class Ingest: ObservableObject {
     /// 识别失败过的形态由 `IngestFlowRules.toggleSplit` 决定作废，避免还原脏数据。
     private var workspace = SplitWorkspace<Draft>()
 
-    /// 本机「多件平铺」判断的异步任务；UI 不等它，测试可 `waitForSplitHint()` 拿确定结果。
-    private var hintTask: Task<Void, Never>?
-
     private(set) var prepared = [PreparedPhoto]()
 
     /// 测试注入：生产默认走 VisionFactory；单测用 mock 覆盖云端识图结果。
@@ -199,7 +196,7 @@ final class Ingest: ObservableObject {
         notice = ""
         splitRecognitionFailed = false
         await recognizeDestination()
-        await waitForSplitHint()
+        if destination == .wardrobe { await waitForSplitHint() }
         preparing = false
     }
 
@@ -287,8 +284,10 @@ final class Ingest: ObservableObject {
             var draft = Draft(id: photo.id, prepared: photo, position: position, season: settings.season)
             let data = try? await ImagePipeline.downsampledJPEGAsync(url: photo.previewURL, edge: 1024, quality: 0.8)
             guard let data, let look = await service.recognizeLook(imageData: data) else {
-                draft.recognitionFailed = false
-                draft.enabled = true
+                draft.recognitionFailed = true
+                draft.enabled = false
+                failures += 1
+                recognitionFailures += 1
                 rows.append(draft)
                 continue
             }
@@ -302,10 +301,11 @@ final class Ingest: ObservableObject {
             return
         }
         if recognitionFailures > 0 { notice = "部分图片识别失败" }
-        await detectSplitHint()
     }
 
-    /// 单品表单：多张时每张一件；`recognizeSingle` 返回 nil 只留空表单，不算识别失败。
+    /// 单品表单：多张时每张一件；`recognizeSingle` 返回 nil 或取图失败只留空白 Draft
+    /// （enabled、item=Garment.blank），不设失败标记、不 disabled、不累加失败计数、不弹窗，用户可手填保存。
+    /// 批量上传失败态只用于灵感图（look）。
     private func startItems(service: VisionService?) async {
         mode = prepared.count == 1 ? "quick" : "single"
         splitOrigin = nil
@@ -323,11 +323,6 @@ final class Ingest: ObservableObject {
             let data = try? await ImagePipeline.downsampledJPEGAsync(url: photo.previewURL, edge: 1024, quality: 0.8)
             if let data, let garment = await service.recognizeSingle(imageData: data) {
                 draft.item = Self.garment(garment)
-            } else {
-                draft.recognitionFailed = true
-                draft.enabled = false
-                failures += 1
-                recognitionFailures += 1
             }
             rows.append(draft)
         }
@@ -382,7 +377,6 @@ final class Ingest: ObservableObject {
                 Draft(id: photo.id, prepared: photo, position: position, season: settings.season)
             }
         }
-        scheduleSplitHint()
     }
 
     private func loadQuickImage() {
@@ -396,31 +390,9 @@ final class Ingest: ObservableObject {
         }
     }
 
-    /// 灵感页本机提示：检测器（可注入）说「无人物的多件平铺」时亮提示条；不自动改去向。
-    private func detectSplitHint() async {
-        guard destination == .look, mode == "look", prepared.count == 1,
-              let detector = multiFlatDetector,
-              let data = try? await ImagePipeline.downsampledJPEGAsync(url: prepared[0].previewURL, edge: 1024, quality: 0.8)
-        else { return }
-        let multi = await detector.isMultiFlat(imageData: data)
-        guard !Task.isCancelled, destination == .look, mode == "look", prepared.count == 1 else { return }
-        splitHint = multi
-    }
-
-    /// 手动表单/识图未开启/失败放弃也要跑本机判断（复审 ②）：这条提示不依赖云端识图。
-    private func scheduleSplitHint() {
-        guard destination == .look, mode == "look", prepared.count == 1, multiFlatDetector != nil else { return }
-        hintTask?.cancel()
-        hintTask = Task { [weak self] in
-            _ = await self?.detectSplitHint()
-        }
-    }
-
-    /// 等本机提示判断落定（UI 不需要等；单测用它消除异步抖动）。
-    func waitForSplitHint() async {
-        guard let hintTask else { return }
-        await hintTask.value
-    }
+    /// 灵感页不再运行本机多件平铺提示判断（V2.3 返工，第三版原型）；
+    /// 保留空实现供旧调用点与单测编译（等待 nil 的 no-op）。
+    func waitForSplitHint() async {}
 
     func dismissSplitHint() {
         splitHint = false
@@ -673,8 +645,6 @@ final class Ingest: ObservableObject {
         splitRecognitionFailed = false
         splitOrigin = nil
         splitHint = false
-        hintTask?.cancel()
-        hintTask = nil
         workspace.removeAll()
         prepared = []
     }

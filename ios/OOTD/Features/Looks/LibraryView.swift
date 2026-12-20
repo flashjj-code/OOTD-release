@@ -137,24 +137,7 @@ struct LibraryView: View {
     @State private var deleteFailure = ""
     var body: some View {
         VStack(spacing: 12) {
-            HStack(spacing: 2) {
-                Text("灵感库").font(Magazine.serif(34)).tracking(1.2)
-                Spacer()
-                Menu {
-                    Button("选择") { book.lookSelecting = true; book.lookSelection.removeAll() }
-                } label: {
-                    Image(systemName: "ellipsis").font(.system(size: 17, weight: .light)).target()
-                }
-                Button { settings = true } label: {
-                    Image(systemName: "gearshape").font(.system(size: 17, weight: .light)).target()
-                }
-                if book.lookSelecting {
-                    Button("取消") { book.lookSelecting = false; book.lookSelection.removeAll() }
-                        .font(Magazine.sans(11)).foregroundStyle(Color.ink)
-                    Text("已选 \(book.lookSelection.count) 张")
-                        .font(Magazine.sans(11)).foregroundStyle(Color.captionInk)
-                }
-            }
+            header
             SeasonBar()
             if book.looks.isEmpty {
                 if book.loaded.contains(0) { Text("本季暂无灵感").note() } else { ProgressView() }
@@ -198,12 +181,22 @@ struct LibraryView: View {
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if book.isLookBatchEditing {
+            if book.lookSelecting {
                 VStack(spacing: 4) {
-                Button(role: .destructive) { deleteFailure = ""; deleteConfirmation = true } label: {
-                    Text("删除所选灵感").frame(maxWidth: .infinity, minHeight: 48)
-                }.padding(.horizontal, 16).background(Color.paper)
-                if !deleteFailure.isEmpty { Text(deleteFailure).font(Magazine.sans(11)).foregroundStyle(Color.red) }
+                    Button(role: .destructive) {
+                        deleteFailure = ""
+                        deleteConfirmation = true
+                    } label: {
+                        Text("删除").frame(maxWidth: .infinity, minHeight: 48)
+                    }
+                    .disabled(book.lookSelection.isEmpty)
+                    .accessibilityIdentifier("look-batch-delete")
+                    .opacity(book.lookSelection.isEmpty ? 0.35 : 1)
+                    .padding(.horizontal, 16)
+                    .background(Color.paper)
+                    if !deleteFailure.isEmpty {
+                        Text(deleteFailure).font(Magazine.sans(11)).foregroundStyle(Color.red)
+                    }
                 }
             }
         }
@@ -215,11 +208,64 @@ struct LibraryView: View {
                     catch { failed += 1 }
                 }
                 if failed > 0 { deleteFailure = "删除失败，请重试" }
-                else { book.lookSelecting = false }
+                else { deleteFailure = ""; book.lookSelecting = false }
             }
             Button("取消", role: .cancel) {}
         }
         .paperPage()
+    }
+
+    /// 顶部表头：普通态是大标题「灵感库」+ 更多菜单 + 齿轮；
+    /// 选择态整体替换为「取消 / 已选 N 张 / 右侧留白」选择条（N=0 不显示已选文案），
+    /// 下方仍显示大标题「灵感库」，菜单与齿轮隐藏。
+    @ViewBuilder private var header: some View {
+        if book.lookSelecting {
+            VStack(spacing: 8) {
+                ZStack {
+                    HStack {
+                        Button {
+                            book.lookSelecting = false
+                            book.lookSelection.removeAll()
+                            deleteFailure = ""
+                        } label: {
+                            Text("取消")
+                                .font(Magazine.sans(11))
+                                .foregroundStyle(Color.ink)
+                                .target()
+                        }
+                        .accessibilityIdentifier("look-select-cancel")
+                        Spacer()
+                    }
+                    if !book.lookSelection.isEmpty {
+                        Text("已选 \(book.lookSelection.count) 张")
+                            .font(Magazine.sans(11)).foregroundStyle(Color.captionInk)
+                    }
+                }
+                Text("灵感库").font(Magazine.serif(34)).tracking(1.2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        } else {
+            HStack(spacing: 2) {
+                Text("灵感库").font(Magazine.serif(34)).tracking(1.2)
+                Spacer()
+                Menu {
+                    Button("选择") {
+                        deleteFailure = ""
+                        book.lookSelecting = true
+                        book.lookSelection.removeAll()
+                    }
+                } label: {
+                    Image(systemName: "ellipsis").font(.system(size: 17, weight: .light)).target()
+                }
+                .accessibilityLabel("更多")
+                .accessibilityIdentifier("look-more-menu")
+                Button { settings = true } label: {
+                    Image(systemName: "gearshape").font(.system(size: 17, weight: .light)).target()
+                }
+                .accessibilityLabel("设置")
+                .accessibilityIdentifier("settings-gear")
+            }
+        }
     }
 }
 
