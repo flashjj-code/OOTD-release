@@ -186,6 +186,18 @@ final class Catalog: ObservableObject {
         revision += 1
     }
 
+    /// 用户点底栏切换 Tab：复位两页选择态并清空已选，避免跨页残留旧选择。
+    /// 只由底栏按钮（`BottomTab`）调用——程序化改 `tab`（截图/单测预置多选态）不应清掉选择状态。
+    func selectTab(_ index: Int) {
+        if tab == index && index == 0 { route = [] }
+        if tab == index && index == 1 { closetRoute = [] }
+        tab = index
+        lookSelecting = false
+        lookSelection.removeAll()
+        closetSelecting = false
+        closetSelection.removeAll()
+    }
+
     func changed() {
         needs = nil
         reload()
@@ -695,11 +707,6 @@ struct Album: View {
         }
         .onChange(of: book.tab) {
             book.clearAddingDestination()
-            // 切换 Tab 复位两页选择态并清空已选，避免跨页残留旧选择。
-            book.lookSelecting = false
-            book.lookSelection.removeAll()
-            book.closetSelecting = false
-            book.closetSelection.removeAll()
             if book.tab == 0 { book.refreshLooks() }
             if book.tab == 1 { book.refreshWardrobe() }
         }

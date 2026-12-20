@@ -69,9 +69,9 @@ struct BottomTab: View {
 
     var body: some View {
         Button {
-            if book.tab == index && index == 0 { book.route = [] }
-            if book.tab == index && index == 1 { book.closetRoute = [] }
-            book.tab = index
+            // 选择态复位放在用户真实点 Tab 的动作里（不再用 `.onChange(of: book.tab)` 监听），
+            // 程序化改 tab（截图/单测预置多选态）不会被误清。
+            book.selectTab(index)
         } label: {
             VStack(spacing: 5) {
                 Text(title).font(Magazine.serif(15)).tracking(0.9)

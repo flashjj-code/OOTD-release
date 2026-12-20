@@ -179,14 +179,26 @@ struct Breakdown: View {
     @Binding var slots: [Garment]
     var accessibilityPrefix = ""
     var removable: (String) -> Void = { _ in }
+    /// 槽位展开状态：按 `slot.selfKey` 显式记录（默认折叠）。
+    /// 不再依赖 DisclosureGroup 的内隐状态：字段编辑/重渲染不会把已展开的槽位自动折叠；
+    /// 删除槽位时同步清掉对应状态。
+    @State private var expandedSlots: Set<String> = []
+
     var body: some View {
         SeasonChoice(value: season) { season = $0 }
         ForEach($slots, id: \.selfKey) { $slot in
+            let key = slot.selfKey
             VStack(spacing: 0) {
-                DisclosureGroup {
+                DisclosureGroup(isExpanded: Binding(
+                    get: { expandedSlots.contains(key) },
+                    set: { expanded in
+                        if expanded { expandedSlots.insert(key) } else { expandedSlots.remove(key) }
+                    }
+                )) {
                     Fields(item: $slot)
                     DeleteButton(title: "移除槽位") {
-                        removable(slot.selfKey)
+                        expandedSlots.remove(key)
+                        removable(key)
                     }
                 } label: {
                     if slot.title.isEmpty {

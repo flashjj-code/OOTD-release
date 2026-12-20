@@ -889,7 +889,15 @@ struct AddPhotos: View {
 @MainActor
 struct UploadSheet: View {
     private enum Confirmation {
-        case discard, retry, split
+        case discard, retry
+        /// `closing` 在弹层弹出时锁定（multi 态点开关 = 关闭、其它 = 开启），
+        /// 避免弹层收起期间 `ingest.mode` 变化导致按钮文案在呈现中断翻。
+        case split(closing: Bool)
+
+        var isSplit: Bool {
+            if case .split = self { return true }
+            return false
+        }
     }
 
     @EnvironmentObject var book: Catalog
@@ -950,6 +958,7 @@ struct UploadSheet: View {
                         }
                     }
                 }
+                .accessibilityIdentifier("ingest-scroll")
                 // S5C：形态切换（quick → multi）时重建滚动容器，从顶部开始排版新内容，
                 // 避免「已滚动位置 + 内容整段替换 + 裁切编辑器内的 GeometryReader」的布局抖动/卡死。
                 .id(ingest.mode)
@@ -983,7 +992,7 @@ struct UploadSheet: View {
                                 isPresented: showingConfirmation,
                                 // S5C：标题可见性不再依赖 ingest.mode——确认「拆多件」时 mode 会由 quick 变 multi，
                                 // 弹层正在收起时改 titleVisibility 会动摇正在 dismiss 的呈现状态（不必要地重配弹层）。
-                                titleVisibility: confirmation == .split ? .hidden : .visible,
+                                titleVisibility: confirmation?.isSplit == true ? .hidden : .visible,
                                 presenting: confirmation) { action in
                 switch action {
                 case .discard:
@@ -992,8 +1001,8 @@ struct UploadSheet: View {
                     // 失败即给两个出口（B9 第 2 点）：重新识别，或放弃识别进手动表单。
                     Button("重新识别") { Task { await ingest.retryRecognition() } }
                     Button("放弃识别", role: .destructive) { ingest.abandonRecognition() }
-                case .split:
-                            Button(ingest.mode == "multi" ? "关闭" : "一图多件", role: .destructive) {
+                case .split(let closing):
+                    Button(closing ? "关闭" : "一图多件", role: .destructive) {
                         requestSplitToggle()
                     }
                 }
@@ -1043,7 +1052,10 @@ struct UploadSheet: View {
                 .accessibilityIdentifier("ingest-destination")
             if ingest.preparing { ProgressView().accessibilityIdentifier("recognizing") }
             if ingest.destination == .wardrobe && !ingest.drafts.isEmpty && (ingest.mode != "look" || ingest.prepared.count == 1) {
-                Toggle("一图多件", isOn: Binding(get: { ingest.mode == "multi" }, set: { _ in confirmation = .split }))
+                Toggle("一图多件", isOn: Binding(
+                    get: { ingest.mode == "multi" },
+                    set: { _ in confirmation = .split(closing: ingest.mode == "multi") }
+                ))
                     .target()
                     .disabled(ingest.preparing || ingest.saving || (ingest.mode != "multi" && ingest.prepared.count > 1))
             }

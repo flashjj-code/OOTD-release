@@ -202,9 +202,17 @@ xcodebuild test -project OOTD.xcodeproj -scheme OOTD -configuration Debug \
 
 - **衣橱/灵感库表头**：普通态右上角并排「...」更多菜单（`closet-more-menu` / `look-more-menu`，无障碍标签「更多」）与齿轮（`settings-gear`，标签「设置」）；选态顶部整体替换为「取消」（`closet-select-cancel` / `look-select-cancel`）+ 居中「已选 N 张/件」（N=0 不显示），下方保留大标题与季节/分段栏，更多菜单与齿轮隐藏。
 - **衣橱菜单**：原来的顶部 `closet-trash-entry`（最近删除角标）与 `closet-photo-delete`（拍照批量删除文字入口）已删除；「选择」「拍照批量删除」「最近删除」都从「...」菜单进入，「选择」仅在「全部」分段提供且固定进入选择态并清空已选。UI 测试统一用 `openClosetMenu` + `tapClosetMenuItem`（同时兼容 `menuItems` 与 `buttons`）；「最近删除」不再有菜单角标断言，改为实际进入最近删除页核对件数/空态后返回（D10/U4/U5/U6/U13/U14/U15）。
-- **灵感库选择态**：选择态底栏只有「删除」（`look-batch-delete`，N=0 禁用），全局 Tab 底栏在 `lookSelecting`（含 N=0）时收起；删除逐条 `try deleteLook`，失败项留在已选中并显示红字「删除失败，请重试」，全部成功才退出选择态。切换季节（`Catalog.choose`）与切换 Tab（`Album.onChange(of: tab)`）复位选择态并清空已选（同时复位衣橱选择态）。
+- **灵感库选择态**：选择态底栏只有「删除」（`look-batch-delete`，N=0 禁用），全局 Tab 底栏在 `lookSelecting`（含 N=0）时收起；删除逐条 `try deleteLook`，失败项留在已选中并显示红字「删除失败，请重试」，全部成功才退出选择态。切换季节（`Catalog.choose`）与用户点底栏 Tab（`BottomTab` → `Catalog.selectTab`）复位选择态并清空已选（同时复位衣橱选择态）；不再用 `Album.onChange(of: tab)` 监听复位，程序化改 `tab`（截图/单测预置多选态）不会被清。
 - **U14**：改为普通态先经菜单进「最近删除」再返回，再进选态；断言选态表头（取消、已选 2 件、大标题/分段栏、无更多/无齿轮/无最近删除入口）；拍合照改由多选工具栏相机 `closet-photo-delete-toolbar` 打开；取消确认清单后保留 2 件选中与「删除所选单品」，退出选择后更多菜单回来且含「选择」，再从菜单进最近删除核对仍 2 件并核对 `tmp:0`。
 - **U15[B]**：失败「返回多选」进入选态（0 选中）后断言取消存在、大标题/分段栏仍在、不显示「已选 0 件」、更多菜单/齿轮隐藏；取消退出后更多菜单回来且打开可见「选择」，再核对 `tmp:0`。
 - **U10**：不再断言三段旧文案；改为断言它们不存在（含底部灰字），点 `ai-read-help` / `ai-write-help`（无障碍标签「说明」）依次出现定稿说明且同时只展开一个，再点问号收起，点说明文字不收起，点说明外区域收起；开关默认值/切换/重开持久断言保留。
 - **M8**：灵感页不再运行本机多件平铺提示判断（`Ingest` 去掉 `detectSplitHint` / `scheduleSplitHint`，`waitForSplitHint()` 保留为 no-op）；`DestinationTests` 失配用例改为 `testLookPageNoLongerRunsLocalSplitHintWithoutVision` / `testLookPageNoLongerRunsLocalSplitHintAfterAbandon`（断言 `splitHint == false` 且检测器调用次数 0）。
 - **N2**：衣橱单品 `startItems` 在 `recognizeSingle` 返回 nil 或取图失败时保留空白 Draft（enabled、可手填保存），不标失败、不计数、不弹窗；批量灵感 `startLook` 恢复逐张失败标记/计数与全失败 `markFailure`、部分失败 notice「部分图片识别失败」。
+
+## 91ed182 快照 CI 修复（run 50638488490；1 单测 + 12 UI 用例）
+
+- **ScreenshotTests.testEightScreens（03 屏多选态）**：把「切换 Tab 复位两页选择态」从 `Album.onChange(of: book.tab)` 移到用户点 Tab 的 `Catalog.selectTab(_:)`（`BottomTab` 调用），程序化 `book.tab = 1` + 预置 `closetSelecting/closetSelection` 不再被渲染 settle 清掉。
+- **D10/U4/U5/U6/U13/U14/U15（`look-more-menu` Not hittable）**：`moreMenuButton` 改为按精确 identifier 查询；两页同有「更多」标签且隐藏页节点仍留在无障碍树里，旧谓词 + `firstMatch` 会跨页命中不可点的 `look-more-menu`。U14/U15 选态隐藏菜单/齿轮断言改为「没有可点的更多菜单/齿轮」（`hasVisibleMoreMenu` / `hasVisibleGear`），`openSettings` 同样优先可点齿轮。
+- **S5C（multi 态点开关无确认弹层）**：确认「一图多件」后 `requestSplitToggle` 延迟切 mode，期间 `ingest.preparing` 使开关禁用；旧脚本在确认后 0.9s 就点开关，点按被吞掉，弹层从未触发。确认弹层文案在弹出时锁定（`Confirmation.split(closing:)`），测试新增 `waitForSplitReady`（recognizing 消失 + 开关=1 + 裁切框就绪）再点开关；`dialogButton("关闭")` 兜底排除导航栏 `ingest-close`。
+- **S1A/U11（手动槽位展开后 `白色` 不可点）**：旧 `scrollSheetUp` 从窗口 (0.5, 0.62) press-drag，起点正好压在 DisclosureGroup 标题行（y≈507–560），标题按钮吃掉手势导致槽位折叠且 ScrollView 没滚动。`Breakdown` 改为显式 `@State expandedSlots: Set<String>`（按 `slot.selfKey` 绑定 `DisclosureGroup(isExpanded:)`，删槽位同步清理），`scrollSheetUp` 改为对入库 sheet 的 ScrollView（`ingest-scroll`）做系统 swipe。
+- **U3/U11/U12（灵感页已无一图多件开关）**：按第三版原型迁移。U3 灵感页确认无该开关（`toggleSwitch("一图多件").exists == false`），改在衣橱页 `item` 场景验证开→关回到来源单品表单、编辑保留、去向仍衣橱；U11 保留手填灵感表单保存与冬季/槽位/详情回读，去掉不可达的灵感页往返段（快照往返由 S5C/U12/U3 覆盖）；U12 迁到衣橱页 `split-retry`（首次失败→关→还原单品原稿并保留手改版型→再开作废脏快照重新识别成功 2 件→保存 2 件不污染灵感库），去掉 `XCTSkip` 兜底改为硬断言。

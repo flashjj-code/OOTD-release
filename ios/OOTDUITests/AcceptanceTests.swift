@@ -287,7 +287,7 @@ final class AcceptanceTests: XCTestCase {
         value(toggle, "0")
         checkShirt()
         split()
-        value(toggle, "1")
+        waitForSplitReady(toggle, "首次一图多件应完成形态切换并进入 multi 编辑态")
         dragCrop("crop-center", dx: 12, dy: 12)
         for corner in 0..<4 {
             dragCrop("crop-corner-\(corner)", dx: corner.isMultiple(of: 2) ? 8 : -8,
@@ -308,9 +308,13 @@ final class AcceptanceTests: XCTestCase {
         capture("two-recognized-crops")
         add()
         split()
+        // 确认弹层收起后 `requestSplitToggle` 才会切 mode，切换/识别期间开关是禁用的（点按会被吞掉）；
+        // 必须等 multi 真正就绪（开关=1、recognizing 消失、裁切画布出现）再点开关，否则弹层不会出现。
+        waitForSplitReady(toggle, "第二次开启一图多件应完成形态切换后再点开关")
         tapSwitch(toggle, "ask-to-return-to-single")
         tap(cancelButton(), "cancel-return")
         value(toggle, "1")
+        XCTAssertTrue(waitUntil(Wait.value) { self.element("crop-canvas").exists }, "取消关闭确认后应保持一图多件编辑态")
         tapSwitch(toggle, "confirm-return-to-single")
         tap(dialogButton("关闭"), "return-to-single")
         value(toggle, "0")
@@ -657,8 +661,9 @@ final class AcceptanceTests: XCTestCase {
         assertTemporaryFilesCleared()
     }
 
-    /// U3 多件平铺 + 灵感页一图多件：衣橱页 `multi` → 一图多件 3 件存 3 件；
-    /// 灵感页本机提示条出现且不自动改去向；点「一图多件」→ 模式 multi + 去向变衣橱；再关开关 → 回灵感表单。
+    /// U3 多件平铺 + 一图多件开关往返：衣橱页 `multi` → 一图多件 3 件存 3 件；
+    /// 灵感页（第三版原型定稿）已移除「一图多件」开关：确认灵感表单不再出现该开关；
+    /// 衣橱页 `item` 场景 → 开「一图多件」进裁切编辑器（去向衣橱）→ 关「一图多件」→ 回来源单品表单且编辑保留。
     func testU3MultiFlatAndSplitFromLook() {
         launch("U3", "multi")
         tap(button("衣橱"), "wardrobe")
@@ -677,22 +682,43 @@ final class AcceptanceTests: XCTestCase {
         XCTAssertEqual(cards.matching(NSPredicate(format: "label CONTAINS %@", "围巾")).count, 1)
         XCTAssertEqual(cards.matching(NSPredicate(format: "label CONTAINS %@", "针织衫")).count, 1)
         assertTemporaryFilesCleared()
-        relaunch("multi")
+        // 第三版原型：灵感识别移除「一图多件」开关与引导拆件的提示，旧「灵感页开/关一图多件」路径不可达；
+        // 这里先在灵感页确认真实 UI 没有该开关，再在衣橱页验证开关开→关回到来源表单（去向保持衣橱）。
+        relaunch("look")
         add()
+        XCTAssertTrue(waitUntil(Wait.value) { self.element("draft-0-藏青色夹克").exists }, "灵感页应进入灵感表单")
+        assertLabel("ingest-destination", "存进灵感库", "look-form-destination")
+        XCTAssertFalse(toggleSwitch("一图多件").exists, "灵感页表单不应再提供一图多件开关")
+        captureEvidence("look-form-without-split-toggle")
+        discard()
+        cleanLibrary()
+        relaunch("item")
+        tap(button("衣橱"), "wardrobe-for-split-toggle")
+        add()
+        XCTAssertTrue(waitUntil(Wait.value) { self.button("内搭").exists }, "衣橱 item 场景应进入单品表单")
+        assertLabel("ingest-destination", "存进衣橱", "item-form-destination")
+        chooseFit("修身")
+        fieldValue("版型", "修身", "开一图多件前单品版型应已改为修身")
         split()
         assertLabel("ingest-destination", "存进衣橱", "split-switches-destination")
         XCTAssertTrue(waitUntil(Wait.value) { self.element("crop-canvas").exists }, "一图多件后应进入裁切编辑器")
         XCTAssertTrue(waitUntil(Wait.value) { self.save.exists && self.save.label == "放进衣橱" }, "一图多件保存去向应为衣橱")
-        captureEvidence("look-split-to-wardrobe")
+        captureEvidence("item-split-to-multi")
         let toggle = toggleSwitch("一图多件")
-        tapSwitch(toggle, "ask-to-return-to-look")
-        tap(dialogButton("关闭"), "confirm-return-to-look")
-        assertLabel("ingest-destination", "存进灵感库", "returned-to-look-form")
-        XCTAssertTrue(waitUntil(Wait.value) { self.element("draft-0-藏青色夹克").exists }, "关掉一图多件应回到灵感表单（不是单品）")
-        XCTAssertTrue(waitUntil(Wait.value) { self.save.exists && self.save.label == "存为灵感" }, "回到灵感表单后保存去向应为灵感库")
-        captureEvidence("restored-look-form")
+        waitForSplitReady(toggle, "衣橱 item 场景开启一图多件应完成形态切换")
+        tapSwitch(toggle, "ask-to-return-to-single")
+        tap(dialogButton("关闭"), "confirm-return-to-single")
+        assertLabel("ingest-destination", "存进衣橱", "returned-to-item-form")
+        XCTAssertTrue(waitUntil(Wait.value) { self.button("内搭").exists }, "关掉一图多件应回到来源单品表单")
+        XCTAssertTrue(waitUntil(Wait.value) { self.save.exists && self.save.label == "放进衣橱" }, "回到单品表单后保存去向仍应为衣橱")
+        fieldValue("版型", "修身", "关掉一图多件后单品表单手改版型应保留")
+        XCTAssertTrue(waitUntil(Wait.value) {
+            toggle.exists && (toggle.value as? String) == "0"
+        }, "关掉一图多件后开关应回到关")
+        captureEvidence("restored-item-form")
         discard()
-        cleanLibrary()
+        cleanCloset()
+        assertTemporaryFilesCleared()
     }
 
     /// U4 多选删除确认清单（`trash-seed`：5 件衣橱 + 2 件最近删除）：行数、原图与 `originalImagePath` 对应、
@@ -1210,8 +1236,9 @@ final class AcceptanceTests: XCTestCase {
     // MARK: - V2.3 追加验收场景 U11–U13（总监 msg_33804d5418c0）+ P4-R2 对接 U14–U15（coordinator msg_8b069ae09368）
 
     /// U11 手填稿回读（季节槽位及去向）：灵感页识别失败 → 放弃识别 → 手动灵感表单手填（季节=冬、槽位=外层/夹克/常规/白色）
-    /// → 开一图多件（去向变衣橱）→ 关一图多件（直接还原原稿）→ 回读：去向回灵感库、季节仍冬、槽位内容仍在
     /// → 保存 → 只在灵感库（冬季）出现且详情回读季节/槽位一致，衣橱仍空。
+    /// 第三版原型定稿：灵感页已移除「一图多件」开关，旧「开一图多件→关掉还原灵感原稿」往返段在灵感页不可达；
+    /// 拆多件快照往返（关掉开关还原来源表单且保留编辑）改由衣橱页覆盖（S5C / U12 / U3），本用例保留手填稿真实回读覆盖。
     func testU11ManualDraftReadback() {
         launch("U11", "failure")
         add()
@@ -1224,29 +1251,17 @@ final class AcceptanceTests: XCTestCase {
         XCTAssertTrue(seasonButton("冬").isSelected, "手填季节应为冬")
         fillManualSlot()
         XCTAssertTrue(waitUntil(Wait.value) { self.element("draft-0-白色夹克").exists }, "手填槽位标题应更新为白色夹克")
-        // 开一图多件（failure 场景 recognizeMulti 走默认 2 件成功）→ 去向变衣橱；再关掉 → 直接还原手填原稿。
-        split()
-        assertLabel("ingest-destination", "存进衣橱", "split-destination")
-        XCTAssertTrue(waitUntil(Wait.value) { self.element("crop-canvas").exists }, "开一图多件应进入裁切编辑器")
-        XCTAssertTrue(waitUntil(Wait.value) { self.save.exists && self.save.label == "放进衣橱" }, "一图多件保存去向应为衣橱")
-        captureEvidence("manual-to-multi")
-        let toggle = toggleSwitch("一图多件")
-        tapSwitch(toggle, "ask-to-return-to-look")
-        tap(dialogButton("关闭"), "confirm-return-to-look")
-        // 回读：去向、季节、槽位内容（P3 复审 ① 快照还原，不重新识别、不覆盖手填）。
-        assertLabel("ingest-destination", "存进灵感库", "readback-destination")
-        XCTAssertTrue(waitUntil(Wait.value) { self.save.exists && self.save.label == "存为灵感" }, "回读后保存去向应为灵感库")
-        XCTAssertTrue(waitUntil(Wait.value) { self.seasonButton("冬").isSelected }, "回读后季节应仍为冬")
-        XCTAssertTrue(waitUntil(Wait.value) { self.element("draft-0-白色夹克").exists }, "回读后槽位标题应仍为白色夹克")
+        // 保存前核对：手填内容（去向 / 季节 / 槽位字段）在表单里真实成立。
+        // 用非阻塞读值（色板与色名在滚动后可能已在屏外，不依赖 reveal 滚动方向）。
+        assertLabel("ingest-destination", "存进灵感库", "manual-destination-kept")
         if !field("款式").exists {
-            tap(breakdownSlot("白色夹克"), "expand-restored-slot", direction: .down)
+            tap(breakdownSlot("白色夹克"), "expand-filled-slot", direction: .down)
         }
-        // 回读用非阻塞读值（弹层里元素可能已在屏外，不依赖 reveal 滚动方向）。
-        fieldValue("款式", "夹克", "回读后款式应仍为夹克")
-        fieldValue("版型", "常规", "回读后版型应仍为常规")
-        fieldValue("色名", "白色", "回读后色名应仍为白色")
-        XCTAssertTrue(waitUntil(Wait.value) { self.button("外层").isSelected }, "回读后层应仍为外层")
-        captureEvidence("readback-slot")
+        fieldValue("款式", "夹克", "保存前手填款式应仍为夹克")
+        fieldValue("版型", "常规", "保存前手填版型应仍为常规")
+        fieldValue("色名", "白色", "保存前手填色名应仍为白色")
+        XCTAssertTrue(waitUntil(Wait.value) { self.save.exists && self.save.isEnabled }, "手填槽位完整时保存应可用")
+        captureEvidence("manual-draft-ready")
         // 保存：只进灵感库；库当前是春秋，切到冬回读季节与槽位。
         tap(save, "save-readback-look", toast: "已存为灵感")
         gone(button("ingest-close"), "readback-look-saved")
@@ -1267,52 +1282,50 @@ final class AcceptanceTests: XCTestCase {
         assertTemporaryFilesCleared()
     }
 
-    /// U12 关拆分再开重新识别（拆分失败后关再开可重试、手填内容保留）：
-    /// 灵感页 `split-retry`（`recognizeMulti` 首次失败、第二次成功）：先手填（季节=冬、槽位改 大衣/修身）→ 开一图多件首次失败
-    /// → 关一图多件还原灵感稿（季节/槽位保留、去向回灵感库）→ 再开一图多件：失败过的 multi 脏快照必须作废 → 重新识别成功 2 件
-    /// → 去向衣橱、保存 2 件，不污染灵感库。
-    /// 依赖 P3 r2（`af357ed`，失败过的 `multi` 快照作废）；未合入时观察到旧行为（还原空白失败快照、保存仍禁用）→ 附诊断后 XCTSkip（不算通过）。
-    func testU12SplitReopenReRecognizesAndKeepsEdits() throws {
+    /// U12 关拆分再开重新识别（拆分失败后关再开可重试、编辑保留）：
+    /// 第三版原型定稿：灵感页已移除「一图多件」开关，拆件只在衣橱页提供；原「灵感表单→开一图多件失败→关→再开」
+    /// 在灵感页不可达，这里按新 UI 迁到衣橱页 `split-retry`（`recognizeMulti` 首次失败、第二次成功）：
+    /// 衣橱单品表单先改版型（修身）→ 开一图多件首次失败（保存禁用）→ 关一图多件还原单品原稿（版型仍修身、去向仍衣橱）
+    /// → 再开一图多件：失败过的 multi 脏快照必须作废 → 重新识别成功 2 件 → 保存 2 件，不污染灵感库。
+    /// 仓库已含 P3 r2（`SplitWorkspace` / `IngestFlowRules` 失败过的 multi 快照作废），不再用 XCTSkip 兜底。
+    func testU12SplitReopenReRecognizesAndKeepsEdits() {
         launch("U12", "split-retry")
+        tap(button("衣橱"), "wardrobe")
         add()
-        // 手填内容：季节改冬；外层槽位改为 大衣/修身。
-        tap(seasonButton("冬"), "manual-season-winter")
-        XCTAssertTrue(seasonButton("冬").isSelected, "手填季节应为冬")
-        lookFields("藏青色夹克", draft: 0)
-        chooseStyle("大衣", step: "edit-slot-style")
+        XCTAssertTrue(waitUntil(Wait.value) { self.button("内搭").exists }, "衣橱 split-retry 应进入单品表单")
+        assertLabel("ingest-destination", "存进衣橱", "item-destination")
+        // 手填编辑：版型改修身（关掉一图多件还原原稿时要保留）。
         chooseFit("修身")
-        value(field("版型"), "修身")
-        XCTAssertTrue(waitUntil(Wait.value) { self.element("draft-0-藏青色大衣").exists }, "编辑后槽位标题应更新为藏青色大衣")
+        fieldValue("版型", "修身", "开一图多件前单品版型应已改为修身")
         // 开一图多件：split-retry 首次 recognizeMulti 失败 → 失败态（不点「重试识别」，直接关掉再开）。
         split()
         XCTAssertTrue(waitUntil(Wait.value) { self.text("识别失败，请手动调整裁切框").exists }, "首次一图多件识别应失败")
         XCTAssertFalse(save.isEnabled, "拆分失败后保存应禁用")
         visible(element("crop-center"), "split-failed-fallback-box")
-        captureEvidence("split-retry-failed")
-        // 关掉一图多件 → 直接还原灵感原稿（手填季节/槽位保留、去向回灵感库）。
         let toggle = toggleSwitch("一图多件")
-        tapSwitch(toggle, "ask-to-return-to-look")
-        tap(dialogButton("关闭"), "confirm-return-to-look")
-        assertLabel("ingest-destination", "存进灵感库", "restored-destination")
-        XCTAssertTrue(waitUntil(Wait.value) { self.save.exists && self.save.label == "存为灵感" }, "还原后保存去向应为灵感库")
-        XCTAssertTrue(waitUntil(Wait.value) { self.seasonButton("冬").isSelected }, "关掉一图多件后手填季节应保留为冬")
-        XCTAssertTrue(waitUntil(Wait.value) { self.element("draft-0-藏青色大衣").exists }, "关掉一图多件后手填槽位应保留（藏青色大衣）")
-        if !field("款式").exists {
-            tap(breakdownSlot("藏青色大衣"), "expand-restored-slot", direction: .down)
-        }
-        fieldValue("款式", "大衣", "关掉一图多件后手填款式应仍为大衣")
-        fieldValue("版型", "修身", "关掉一图多件后手填版型应仍为修身")
+        waitForSplitReady(toggle, "首次一图多件（失败态）应完成形态切换后再操作开关")
+        captureEvidence("split-retry-failed")
+        // 关掉一图多件 → 直接还原来源单品原稿（手改版型保留、去向仍衣橱）。
+        tapSwitch(toggle, "ask-to-return-to-single")
+        tap(dialogButton("关闭"), "confirm-return-to-single")
+        assertLabel("ingest-destination", "存进衣橱", "restored-destination")
+        XCTAssertTrue(waitUntil(Wait.value) { self.button("内搭").exists }, "关掉一图多件应还原到来源单品表单")
+        XCTAssertTrue(waitUntil(Wait.value) { self.save.exists && self.save.label == "放进衣橱" }, "还原后保存去向应为衣橱")
+        fieldValue("版型", "修身", "关掉一图多件后手填版型应保留为修身")
+        XCTAssertTrue(waitUntil(Wait.value) {
+            toggle.exists && (toggle.value as? String) == "0"
+        }, "关掉一图多件后开关应回到关")
         captureEvidence("edits-preserved-after-split-fail")
         // 再开一图多件：失败过的 multi 脏缓存必须作废 → 重新识别 → 第二次成功 2 件。
         split()
         assertLabel("ingest-destination", "存进衣橱", "reopened-destination")
-        XCTAssertFalse(text("识别失败，请手动调整裁切框").exists, "重新识别成功后不应仍显示失败文案")
         XCTAssertTrue(waitUntil(Wait.value) { self.element("crop-picker").exists }, "再开一图多件应进入裁切编辑器")
         let ready = waitUntil(Wait.value) { self.save.exists && self.save.isEnabled }
         if !ready {
             captureInteractionFailure(save, reason: "reopen-not-re-recognized")
-            throw XCTSkip("P3 r2（af357ed：SplitWorkspace/IngestFlowRules 失败过的 multi 快照作废）未合入主线：再开一图多件还原了旧的空白失败快照（保存仍禁用），无法验证「关拆分再开重新识别」；前段手填保留/去向/还原断言已通过，合入后本用例自动全量断言")
         }
+        XCTAssertTrue(ready, "再开一图多件应作废失败过的 multi 快照并重新识别成功（保存可用）")
+        XCTAssertFalse(text("识别失败，请手动调整裁切框").exists, "重新识别成功后不应仍显示失败文案")
         tap(element("crop-picker"), "open-reopened-pieces")
         visible(choice("牛仔蓝牛仔裤"), "reopened-second-piece")
         visible(choice("藏青色夹克"), "reopened-first-piece")
@@ -1320,7 +1333,6 @@ final class AcceptanceTests: XCTestCase {
         captureEvidence("reopened-recognized")
         tap(save, "save-reopened-pieces", toast: "已放进衣橱 · 2 件")
         gone(button("ingest-close"), "reopened-save-closed")
-        tap(button("衣橱"), "switch-to-wardrobe")
         assertCards(2)
         XCTAssertEqual(cards.matching(NSPredicate(format: "label CONTAINS %@", "夹克")).count, 1, "应存入 1 件夹克")
         XCTAssertEqual(cards.matching(NSPredicate(format: "label CONTAINS %@", "牛仔裤")).count, 1, "应存入 1 件牛仔裤")
@@ -1421,8 +1433,9 @@ final class AcceptanceTests: XCTestCase {
         XCTAssertTrue(button("全部").exists, "选态阶段栏仍应显示")
         XCTAssertFalse(button("选择").exists, "选态下不应出现「选择」入口")
         XCTAssertFalse(moreMenuButton("closet-more-menu").exists, "选态下更多菜单应隐藏")
-        XCTAssertFalse(button("更多").exists, "选态下更多菜单应隐藏")
-        XCTAssertFalse(element("settings-gear").exists, "选态下齿轮应隐藏")
+        // 另一页（灵感库）仍在无障碍树里（不可点）：断言「没有可点的更多菜单/齿轮」，而不是树里没有同 label 节点。
+        XCTAssertFalse(hasVisibleMoreMenu(), "选态下更多菜单应隐藏")
+        XCTAssertFalse(hasVisibleGear(), "选态下齿轮应隐藏")
         XCTAssertFalse(button("最近删除").exists, "选态下菜单入口隐藏，不应有最近删除按钮")
         captureEvidence("multiselect-header-no-menu")
         // 拍合照入口：选态下从多选工具栏相机打开（菜单隐藏）；不清多选；自动识别 2 件 → 异色低置信未决行（默认全不勾）。
@@ -1570,8 +1583,9 @@ final class AcceptanceTests: XCTestCase {
         XCTAssertFalse(text("已选 0 件").exists, "0 选中时不应显示已选文案")
         XCTAssertFalse(button("选择").exists, "选态下不应有「选择」入口")
         XCTAssertFalse(moreMenuButton("closet-more-menu").exists, "选态下更多菜单应隐藏")
-        XCTAssertFalse(button("更多").exists, "选态下更多菜单应隐藏")
-        XCTAssertFalse(element("settings-gear").exists, "选态下齿轮应隐藏")
+        // 另一页（灵感库）仍在无障碍树里（不可点）：断言「没有可点的更多菜单/齿轮」，而不是树里没有同 label 节点。
+        XCTAssertFalse(hasVisibleMoreMenu(), "选态下更多菜单应隐藏")
+        XCTAssertFalse(hasVisibleGear(), "选态下齿轮应隐藏")
         XCTAssertFalse(button("拍照批量删除").exists, "选态下顶部「拍照批量删除」入口已收进隐藏的更多菜单")
         captureEvidence("photo-fallback-multiselect-header")
         tap(cancelButton(), "leave-fallback-multiselect")
@@ -1750,7 +1764,15 @@ final class AcceptanceTests: XCTestCase {
     private func dialogButton(_ label: String) -> XCUIElement {
         let deadline = Date().addingTimeInterval(Wait.menu)
         while Date() < deadline {
-            if let button = firstHittable([.sheets, .alerts, .allButtons], label) {
+            if let button = firstHittable([.sheets, .alerts], label) {
+                return button
+            }
+            // 普通按钮兜底时排除入库 sheet 导航栏的「关闭」（ingest-close）：
+            // 确认弹层的「关闭」与它同名，不能把导航栏关闭当确认按钮点。
+            let predicate = NSPredicate(format: "(identifier == %@ OR label == %@) AND identifier != %@",
+                                        label, label, "ingest-close")
+            if let button = app.buttons.matching(predicate).allElementsBoundByIndex
+                .first(where: { isPlacedAndHittable($0) }) {
                 return button
             }
             poll(0.25)
@@ -1953,11 +1975,24 @@ final class AcceptanceTests: XCTestCase {
         }
     }
 
-    /// 更多菜单按钮（closet-more-menu / look-more-menu 或 label 更多）。
+    /// 更多菜单按钮：按精确 identifier 查（`closet-more-menu` / `look-more-menu`）。
+    /// 不再用「label 更多 / ellipsis」谓词 + firstMatch：灵感库与衣橱两页各有一个「更多」按钮，
+    /// 另一页（隐藏页）的节点仍在无障碍树里但不可点，跨页 firstMatch 会命中隐藏页菜单。
     private func moreMenuButton(_ identifier: String) -> XCUIElement {
-        app.buttons.matching(NSPredicate(
-            format: "identifier == %@ OR label == %@ OR label CONTAINS[c] 'ellipsis' OR label CONTAINS '更多'",
-            identifier, "更多")).firstMatch
+        app.buttons.matching(identifier: identifier).firstMatch
+    }
+
+    /// 当前是否真有「可点」的更多菜单按钮（选态隐藏菜单时，另一页隐藏节点仍在树里但不可点，不算可见）。
+    private func hasVisibleMoreMenu() -> Bool {
+        let predicate = NSPredicate(format: "identifier == %@ OR identifier == %@ OR label == %@",
+                                    "closet-more-menu", "look-more-menu", "更多")
+        return app.buttons.matching(predicate).allElementsBoundByIndex.contains { isPlacedAndHittable($0) }
+    }
+
+    /// 当前是否真有「可点」的设置齿轮（隐藏页残留的 gear 节点存在但不可点，不算可见）。
+    private func hasVisibleGear() -> Bool {
+        app.buttons.matching(identifier: "settings-gear").allElementsBoundByIndex
+            .contains { isPlacedAndHittable($0) }
     }
 
     /// 打开衣橱右上角「...」更多菜单（closet-more-menu / 更多）：先等按钮出现，点后等任一菜单项露出。
@@ -2416,6 +2451,17 @@ final class AcceptanceTests: XCTestCase {
         }
     }
 
+    /// 等一图多件形态切换真正完成：识别中结束（recognizing 消失）、开关值为 1、裁切画布/裁切框就绪。
+    /// 确认弹层收起后 `requestSplitToggle` 才会切 mode；切换/识别期间开关是禁用的，抢点是空点、
+    /// 不会弹出「关闭」确认弹层（CI S5C 在确认后 0.9s 就点开关，弹层从未出现）。
+    private func waitForSplitReady(_ toggle: XCUIElement, _ message: String) {
+        let ready = waitUntil(Wait.value) {
+            guard !self.element("recognizing").exists, self.element("crop-center").exists else { return false }
+            return toggle.exists && (toggle.value as? String) == "1"
+        }
+        XCTAssertTrue(ready, message)
+    }
+
     /// 等弹层里的确认按钮真正可点（sheets/alerts 优先），最多等 25s。
     private func confirmSplitIfPossible() -> Bool {
         let deadline = Date().addingTimeInterval(Wait.menu)
@@ -2661,12 +2707,25 @@ final class AcceptanceTests: XCTestCase {
         capture("manual-item-ready")
     }
 
-    /// 在弹层内容上滑一段（起点取屏幕中部偏下，避开导航栏与底部固定按钮），把色板/色名滚进可视区。
+    /// 在入库 sheet 的内容滚动区上滑到底，把色板/色名滚进可视区。
+    /// 旧实现从窗口坐标 (0.5, 0.62) press-drag：起点正好落在已展开槽位的 DisclosureGroup 标题行
+    /// （手动表单里标题行约 y=507–560），按拖被标题按钮吃掉 → 槽位被折叠且 ScrollView 完全没滚动。
+    /// 这里直接对 sheet 的 ScrollView（`ingest-scroll`）做系统 swipe，起点不落在标题行上。
     private func scrollSheetUp() {
-        let window = app.windows.firstMatch
-        let start = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.62))
-        let end = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.28))
-        start.press(forDuration: 0.05, thenDragTo: end)
+        // 优先按 identifier 定位入库 sheet 的 ScrollView；退而取树里最后一个 ScrollView（sheet 在页面之上）。
+        let identified = app.scrollViews.matching(identifier: "ingest-scroll").firstMatch
+        let all = app.scrollViews
+        let scroll = identified.exists ? identified : (all.count > 0 ? all.element(boundBy: all.count - 1) : identified)
+        if scroll.exists {
+            // 色板与色名在表单最下方，滑两次确保滚到底部。
+            scroll.swipeUp()
+            scroll.swipeUp()
+        } else {
+            let window = app.windows.firstMatch
+            let start = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.42))
+            let end = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12))
+            start.press(forDuration: 0.05, thenDragTo: end)
+        }
         poll(0.4)
     }
 
@@ -2754,9 +2813,18 @@ final class AcceptanceTests: XCTestCase {
 
     /// 打开设置页（灵感库右上角 gearshape）：优先点元素，定位不到时退回窗口右上角坐标点击。
     private func openSettings() {
-        let gear = app.buttons.matching(NSPredicate(
-            format: "label CONTAINS[c] 'gear' OR identifier CONTAINS[c] 'gear' OR label CONTAINS '设置'")).firstMatch
-        if gear.waitForExistence(timeout: 2), isPlacedAndHittable(gear) {
+        let matches = app.buttons.matching(NSPredicate(
+            format: "label CONTAINS[c] 'gear' OR identifier CONTAINS[c] 'gear' OR label CONTAINS '设置'"))
+        let deadline = Date().addingTimeInterval(2)
+        var gear: XCUIElement?
+        while Date() < deadline {
+            if let hit = matches.allElementsBoundByIndex.first(where: { isPlacedAndHittable($0) }) {
+                gear = hit
+                break
+            }
+            poll(0.2)
+        }
+        if let gear {
             tap(gear, "open-settings")
         } else {
             tapWindowPoint(0.91, 0.08, "open-settings-coordinate")
