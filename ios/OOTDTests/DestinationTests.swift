@@ -160,8 +160,8 @@ final class DestinationTests: XCTestCase {
         XCTAssertTrue(book.store.wardrobeItems().isEmpty)
     }
 
-    /// 衣橱页：classify 为 item → 单品表单；classify 为 multi → 直接进拆多件。
-    func testWardrobeClassifyRoutesItemAndMulti() async throws {
+    /// 衣橱页单张直接识别单品，多件只有用户开启“一图多件”才执行。
+    func testWardrobeSingleAndExplicitMulti() async throws {
         let itemBook = try makeBook()
         itemBook.ingest.serviceOverride = DestinationVision(kind: .item)
         itemBook.ingest.begin(destination: .wardrobe)
@@ -175,33 +175,29 @@ final class DestinationTests: XCTestCase {
         multiBook.ingest.serviceOverride = DestinationVision(kind: .multi)
         multiBook.ingest.begin(destination: .wardrobe)
         await multiBook.ingest.prepare([], camera: fakeCameraImage())
+        XCTAssertEqual(multiBook.ingest.mode, "quick")
+        let vision = DestinationVision(kind: .multi)
+        multiBook.ingest.serviceOverride = vision
+        let calls = await vision.classifyCalls
+        XCTAssertEqual(calls, 0)
+        await multiBook.ingest.toggleSplit()
         XCTAssertEqual(multiBook.ingest.mode, "multi")
         XCTAssertEqual(multiBook.ingest.drafts.first?.pieces.count, 2)
-        XCTAssertNil(multiBook.ingest.splitOrigin, "classify 直接判 multi 不算用户开拆多件")
     }
 
-    /// 衣橱页 classify == unknown：识别失败 → 重新识别仍失败 → 放弃识别进手动单品表单且能保存。
-    func testWardrobeFailureThenAbandonSavesManually() async throws {
+    /// 衣橱页不再因分类 unknown 拦截，直接保留单品识别结果。
+    func testWardrobeUnknownClassificationDoesNotBlockSingle() async throws {
         let book = try makeBook()
         let ingest = book.ingest
         ingest.serviceOverride = DestinationVision(kind: .unknown)
         ingest.begin(destination: .wardrobe)
         await ingest.prepare([], camera: fakeCameraImage())
 
-        XCTAssertTrue(ingest.recognitionFailed)
-        XCTAssertEqual(ingest.recognitionProblem, "识别失败")
-        XCTAssertEqual(ingest.recognitionAttempts, 1)
-        XCTAssertTrue(ingest.drafts.isEmpty)
-
-        await ingest.retryRecognition()
-        XCTAssertTrue(ingest.recognitionFailed)
-        XCTAssertEqual(ingest.recognitionAttempts, 2)
-
-        ingest.abandonRecognition()
         XCTAssertFalse(ingest.recognitionFailed)
         XCTAssertEqual(ingest.recognitionProblem, "")
-        XCTAssertEqual(ingest.mode, "quick")
         XCTAssertEqual(ingest.drafts.count, 1)
+        XCTAssertFalse(ingest.drafts[0].recognitionFailed)
+
 
         ingest.drafts[0].item = try XCTUnwrap(manualItem())
         XCTAssertTrue(ingest.canSave)

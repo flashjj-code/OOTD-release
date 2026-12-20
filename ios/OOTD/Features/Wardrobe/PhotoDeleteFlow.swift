@@ -302,9 +302,13 @@ struct PhotoDeleteFlow: View {
             phase = .failed("识别失败")
             return
         }
+        if service is LocalServerVisionClient {
+            phase = .failed("本机识图不支持拍照批量删除，请切换云端识图")
+            return
+        }
         let result = await service.recognizeMulti(imageData: data)
         guard let result, !result.isEmpty else {
-            phase = .failed("识别失败")
+            phase = .failed("合照识别失败，请重试或检查图片")
             return
         }
         // ② 清单读取失败与「无匹配」区分：读失败 → 错误提示（可重试），不把读失败当空衣橱 → 全部「没找到这件」。

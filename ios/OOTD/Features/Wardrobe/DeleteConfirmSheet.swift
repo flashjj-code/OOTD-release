@@ -151,7 +151,7 @@ struct DeleteConfirmSheet: View {
                                 .lineLimit(1).minimumScaleFactor(0.8)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                             if let item {
-                                Text("\(item.colorName) · \(item.fit) · \(Self.layersLabel(item.layers))")
+                                Text("\(item.colorName) · \(Self.layersLabel(item.layers))")
                                     .font(Magazine.sans(10)).tracking(0.5).foregroundStyle(Color.captionInk)
                                     .lineLimit(1).minimumScaleFactor(0.7)
                                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -210,7 +210,7 @@ struct DeleteConfirmSheet: View {
                                 .lineLimit(1).minimumScaleFactor(0.8)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                             if let piece {
-                                Text("\(piece.colorName) · \(piece.fit) · \(Self.layersLabel(piece.layers))")
+                                Text("\(piece.colorName) · \(Self.layersLabel(piece.layers))")
                                     .font(Magazine.sans(10)).tracking(0.5).foregroundStyle(Color.captionInk)
                                     .lineLimit(1).minimumScaleFactor(0.7)
                                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -432,12 +432,12 @@ struct DeleteConfirmSheet: View {
 
     private func multiRowLabel(_ item: WardrobeItem?) -> String {
         guard let item else { return "已不在衣橱" }
-        return "\(item.title)，\(item.colorName)，\(item.fit)，\(Self.layersLabel(item.layers))"
+        return "\(item.title)，\(item.colorName)，\(Self.layersLabel(item.layers))"
     }
 
     private func photoRowLabel(_ row: DeleteConfirmRow) -> String {
         guard let piece = row.piece else { return "识别件" }
-        var parts = [piece.colorName + piece.styleType, piece.colorName, piece.fit, Self.layersLabel(piece.layers)]
+        var parts = [piece.colorName + piece.styleType, piece.colorName, Self.layersLabel(piece.layers)]
         if row.candidateIds.isEmpty { parts.append(DeleteListNotice.noCandidate) }
         return parts.joined(separator: "，")
     }

@@ -258,21 +258,6 @@ struct Closet: View {
                     .font(Magazine.sans(11)).tracking(0.8).foregroundStyle(Color.captionInk)
                     .padding(.leading, 16)
                 Spacer()
-                ForEach(["功能层", "颜色", "版型"], id: \.self) { key in
-                    Button { editor = EditTarget(item: .blank, section: key) } label: {
-                        Text(key).font(Magazine.sans(11)).tracking(0.8).foregroundStyle(Color.ink).target()
-                    }
-                }
-                // 拍合照删多件：多选操作栏里、红色垃圾桶左边的相机图标（规格 B3；与顶部文字入口同一动作）。
-                Button { failure = ""; cover = .photo } label: {
-                    Image(systemName: "camera")
-                        .font(.system(size: 16, weight: .regular))
-                        .foregroundStyle(Color.ink)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .accessibilityLabel("拍照批量删除")
-                .accessibilityIdentifier("closet-photo-delete-toolbar")
                 // 红色垃圾桶：不再用系统 confirmationDialog，改为打开确认清单页（DeleteConfirmSheet）。
                 Button(role: .destructive) { openDeleteConfirm() } label: {
                     Image(systemName: "trash")
@@ -397,7 +382,6 @@ struct GarmentLabel: View {
                         .overlay(Circle().strokeBorder(Color.hairline, lineWidth: 0.5))
                 }
                 Text(item.color_name ?? "").tracking(0.8)
-                Text(item.fit ?? "").tracking(0.8)
             }
             .font(Magazine.sans(10))
             .foregroundStyle(Color.captionInk)

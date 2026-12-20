@@ -90,7 +90,7 @@ final class PhotoDeleteMatcherTests: XCTestCase {
         XCTAssertFalse(matches[1].isLowConfidence)
         XCTAssertEqual(matches[1].defaultItemId, "seed_wine_top")
         XCTAssertEqual(matches[1].topScore,
-                       PhotoDeleteMatcher.colorScore + PhotoDeleteMatcher.exactStyleScore + PhotoDeleteMatcher.fitScore)
+                       PhotoDeleteMatcher.colorScore + PhotoDeleteMatcher.exactStyleScore)
 
         // 驼色下装：唯一命中（休闲裤 + 常规 + 驼色），默认勾选。
         XCTAssertEqual(matches[2].candidates.map(\.itemId), ["seed_camel_bottom"])
@@ -200,7 +200,7 @@ final class PhotoDeleteMatcherTests: XCTestCase {
         XCTAssertEqual(match.candidates.map(\.itemId), ["same_color_base", "cross_color_exact"])
         XCTAssertEqual(match.candidates.map(\.score),
                        [PhotoDeleteMatcher.colorScore,
-                        PhotoDeleteMatcher.exactStyleScore + PhotoDeleteMatcher.fitScore])
+                        PhotoDeleteMatcher.exactStyleScore])
         XCTAssertEqual(match.candidates.map(\.colorMatched), [true, false])
         XCTAssertEqual(match.topCandidates.map(\.itemId), ["same_color_base"])
         XCTAssertEqual(match.defaultItemId, "same_color_base")

@@ -89,9 +89,7 @@ enum SimilarityEngine {
             let ls = lhs.styleType == target.styleType
             let rs = rhs.styleType == target.styleType
             if ls != rs { return ls }
-            let lf = lhs.fit == target.fit
-            let rf = rhs.fit == target.fit
-            if lf != rf { return lf }
+
             let lc = sharedCount(lhs)
             let rc = sharedCount(rhs)
             if lc != rc { return lc > rc }

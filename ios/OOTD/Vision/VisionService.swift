@@ -192,22 +192,32 @@ private func cleanHex(_ value: Any?) -> String? {
 
 /// bbox 必须是 4 个有限数：左上角落在 [0,1)，宽高在 (0,1]，且右下角不越界。
 private func cleanBBox(_ value: Any?) -> [Double]? {
-    guard let rows = value as? [Any], rows.count == 4 else { return nil }
+    let rows: [Any]
+    if let array = value as? [Any] { rows = array }
+    else if let text = value as? String {
+        rows = text.split { $0 == "," || $0 == " " || $0 == "[" || $0 == "]" }.map(String.init)
+    } else { return nil }
+    guard rows.count == 4 else { return nil }
     var numbers = [Double]()
     for row in rows {
         let number: Double?
-        if let value = row as? Double {
-            number = value
-        } else if let value = row as? NSNumber {
-            number = value.doubleValue
-        } else {
-            number = nil
-        }
+        if let value = row as? Double { number = value }
+        else if let value = row as? NSNumber { number = value.doubleValue }
+        else if let value = row as? String { number = Double(value.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        else { number = nil }
         guard let number, number.isFinite else { return nil }
         numbers.append(number)
     }
     let x = numbers[0], y = numbers[1], width = numbers[2], height = numbers[3]
-    guard x >= 0, x < 1, y >= 0, y < 1, width > 0, width <= 1, height > 0, height <= 1 else { return nil }
-    guard x + width <= 1.000_001, y + height <= 1.000_001 else { return nil }
-    return numbers
+    guard x >= -0.02, x < 1.02, y >= -0.02, y < 1.02,
+          width > 0, width <= 1.02, height > 0, height <= 1.02,
+          x + width <= 1.02, y + height <= 1.02 else { return nil }
+    let safeX = max(0, x), safeY = max(0, y)
+    let safeWidth = width + min(0, x)
+    let safeHeight = height + min(0, y)
+    guard safeWidth > 0, safeHeight > 0 else { return nil }
+    let normalizedWidth = min(safeWidth, 1 - safeX)
+    let normalizedHeight = min(safeHeight, 1 - safeY)
+    guard normalizedWidth > 0, normalizedHeight > 0 else { return nil }
+    return [safeX, safeY, normalizedWidth, normalizedHeight]
 }

@@ -70,7 +70,7 @@ struct Garment: Codable, Equatable {
         }
     }
     var valid: Bool {
-        [style_type, fit, color_name].allSatisfy(Self.filled)
+        [style_type, color_name].allSatisfy(Self.filled)
             && (Self.filled(layer) || !(layers ?? []).isEmpty)
     }
     mutating func pickColor(_ hex: String) {

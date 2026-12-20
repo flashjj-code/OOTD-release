@@ -91,7 +91,6 @@ final class AcceptanceTests: XCTestCase {
         assertLabel("ingest-destination", "存进灵感库", "destination-preserved")
         lookFields("藏青色夹克", draft: 0)
         value(field("款式"), "夹克", direction: .down)
-        value(field("版型"), "宽松", direction: .down)
         value(field("色名"), "藏青色", direction: .down)
         reveal(button("外层"), direction: .up)
         XCTAssertTrue(button("外层").isSelected)
@@ -126,7 +125,6 @@ final class AcceptanceTests: XCTestCase {
         launch("S2A", "look")
         add()
         lookFields("藏青色夹克", draft: 0)
-        chooseFit("修身")
         tap(element("draft-0-藏青色夹克"), "collapse-edited-slot", direction: .up)
         zoom(button("draft-photo-0"), pixels: "1200x1600")
         // B7：大图单击画面任意处关闭（U9 为主；原有用例补一条）。
@@ -135,7 +133,6 @@ final class AcceptanceTests: XCTestCase {
         tapWindowPoint(0.5, 0.5, "single-tap-closes-zoom")
         gone(element("zoom-image"), "single-tap-dismissed")
         lookFields("藏青色夹克", draft: 0)
-        value(field("版型"), "修身", direction: .down)
         discard()
         cleanLibrary()
     }
@@ -144,9 +141,7 @@ final class AcceptanceTests: XCTestCase {
         launch("S2B", "item")
         tap(button("衣橱"), "wardrobe")
         add()
-        chooseFit("修身")
         zoom(button("识别结果图片"), pixels: "1200x1600", direction: .up)
-        value(field("版型"), "修身", direction: .down)
         discard()
         cleanCloset()
         add(2)
@@ -294,11 +289,9 @@ final class AcceptanceTests: XCTestCase {
                      dy: corner < 2 ? 8 : -8)
         }
         selectSecondCrop()
-        chooseFit("宽松")
         addAndRemoveCrop()
         zoom(button("放大图片"), pixels: "1200x1600", direction: .up)
         selectSecondCrop()
-        value(field("版型"), "宽松")
         chooseStyle("牛仔裤", step: "split-style-options")
         tap(save, "save-cropped-pieces", toast: "已放进衣橱 · 2 件")
         gone(button("ingest-close"), "split-save-closed")
@@ -328,10 +321,8 @@ final class AcceptanceTests: XCTestCase {
         launch("D01", "look")
         add()
         lookFields("藏青色夹克", draft: 0)
-        chooseFit("修身")
         tap(button("ingest-close"), "ask-to-discard")
         tap(dialogButton("取消"), "cancel-discard")
-        value(field("版型"), "修身")
         discard()
         cleanLibrary()
     }
@@ -340,8 +331,6 @@ final class AcceptanceTests: XCTestCase {
         launch("D02", "look")
         add(2)
         lookFields("藏青色夹克", draft: 1)
-        chooseFit("修身")
-        value(field("版型"), "修身")
         discard()
         cleanLibrary()
     }
@@ -350,8 +339,6 @@ final class AcceptanceTests: XCTestCase {
         launch("D03", "item")
         tap(button("衣橱"), "wardrobe")
         add()
-        chooseFit("修身")
-        value(field("版型"), "修身")
         discard()
         cleanCloset()
     }
@@ -372,10 +359,8 @@ final class AcceptanceTests: XCTestCase {
         add()
         split()
         selectSecondCrop()
-        chooseFit("宽松")
         addAndRemoveCrop()
         selectSecondCrop()
-        value(field("版型"), "宽松")
         discard()
         cleanCloset()
     }
@@ -516,17 +501,6 @@ final class AcceptanceTests: XCTestCase {
         tapClosetMenuItem("选择", "start-multiselect")
         for index in 0..<2 { tap(card(at: index), "select-\(index)") }
         visible(text("2 件"), "two-selected")
-        for (label, option, name) in [("功能层", "中层", "layers"), ("颜色", "酒红色", "color")] {
-            tap(button(label), "open-batch-\(name)")
-            tap(button(option), "edit-batch-\(name)")
-            XCTAssertTrue(button("保存").isEnabled)
-            capture("changed-\(name)")
-            tap(navButton("取消"), "cancel-batch-\(name)")
-            visible(text("2 件"), "selection-retained-\(name)")
-        }
-        tap(button("版型"), "open-batch-fit")
-        chooseFit("修身")
-        tap(navButton("取消"), "cancel-batch-fit")
         tap(cancelButton(), "leave-multiselect")
         assertCards(2)
         // V2.3 第三版：选择态不再常驻「多选」按钮；取消退出后回到普通态，更多菜单回来。
@@ -697,8 +671,6 @@ final class AcceptanceTests: XCTestCase {
         add()
         XCTAssertTrue(waitUntil(Wait.value) { self.button("内搭").exists }, "衣橱 item 场景应进入单品表单")
         assertLabel("ingest-destination", "存进衣橱", "item-form-destination")
-        chooseFit("修身")
-        fieldValue("版型", "修身", "开一图多件前单品版型应已改为修身")
         split()
         assertLabel("ingest-destination", "存进衣橱", "split-switches-destination")
         XCTAssertTrue(waitUntil(Wait.value) { self.element("crop-canvas").exists }, "一图多件后应进入裁切编辑器")
@@ -711,7 +683,6 @@ final class AcceptanceTests: XCTestCase {
         assertLabel("ingest-destination", "存进衣橱", "returned-to-item-form")
         XCTAssertTrue(waitUntil(Wait.value) { self.button("内搭").exists }, "关掉一图多件应回到来源单品表单")
         XCTAssertTrue(waitUntil(Wait.value) { self.save.exists && self.save.label == "放进衣橱" }, "回到单品表单后保存去向仍应为衣橱")
-        fieldValue("版型", "修身", "关掉一图多件后单品表单手改版型应保留")
         XCTAssertTrue(waitUntil(Wait.value) {
             toggle.exists && (toggle.value as? String) == "0"
         }, "关掉一图多件后开关应回到关")
@@ -844,7 +815,6 @@ final class AcceptanceTests: XCTestCase {
         XCTAssertTrue(element("item-detail-photo-loaded").waitForExistence(timeout: Wait.value),
                       "找回后单品图应仍能加载")
         value(field("款式"), "毛衣", direction: .down)
-        value(field("版型"), "常规", direction: .down)
         value(field("色名"), "深灰色", direction: .down)
         captureEvidence("restored-item-fields")
         tap(navButton("取消"), "close-restored-item")
@@ -1258,7 +1228,6 @@ final class AcceptanceTests: XCTestCase {
             tap(breakdownSlot("白色夹克"), "expand-filled-slot", direction: .down)
         }
         fieldValue("款式", "夹克", "保存前手填款式应仍为夹克")
-        fieldValue("版型", "常规", "保存前手填版型应仍为常规")
         fieldValue("色名", "白色", "保存前手填色名应仍为白色")
         XCTAssertTrue(waitUntil(Wait.value) { self.save.exists && self.save.isEnabled }, "手填槽位完整时保存应可用")
         captureEvidence("manual-draft-ready")
@@ -1310,8 +1279,6 @@ final class AcceptanceTests: XCTestCase {
         XCTAssertTrue(waitUntil(Wait.value) { self.button("内搭").exists }, "衣橱 split-retry 应进入单品表单")
         assertLabel("ingest-destination", "存进衣橱", "item-destination")
         // 手填编辑：版型改修身（关掉一图多件还原原稿时要保留）。
-        chooseFit("修身")
-        fieldValue("版型", "修身", "开一图多件前单品版型应已改为修身")
         // 开一图多件：split-retry 首次 recognizeMulti 失败 → 失败态（不点「重试识别」，直接关掉再开）。
         split()
         XCTAssertTrue(waitUntil(Wait.value) { self.text("识别失败，请手动调整裁切框").exists }, "首次一图多件识别应失败")
@@ -1326,7 +1293,6 @@ final class AcceptanceTests: XCTestCase {
         assertLabel("ingest-destination", "存进衣橱", "restored-destination")
         XCTAssertTrue(waitUntil(Wait.value) { self.button("内搭").exists }, "关掉一图多件应还原到来源单品表单")
         XCTAssertTrue(waitUntil(Wait.value) { self.save.exists && self.save.label == "放进衣橱" }, "还原后保存去向应为衣橱")
-        fieldValue("版型", "修身", "关掉一图多件后手填版型应保留为修身")
         XCTAssertTrue(waitUntil(Wait.value) {
             toggle.exists && (toggle.value as? String) == "0"
         }, "关掉一图多件后开关应回到关")
@@ -1417,7 +1383,7 @@ final class AcceptanceTests: XCTestCase {
 
     /// U14 P4 第 2/3 轮对接（①⑥⑤④）：`trash-seed` 普通态进最近删除再返回 → 多选 2 件（选态表头取消/已选 2 件、无更多/无齿轮）；
     /// 拍合照入口（`trash-seed` 自动识别 2 件：夹克/牛仔裤，与种子黑大衣 A/B、驼色裤均为**异色低置信**）：
-    /// 选态下菜单隐藏，改由多选工具栏相机（`closet-photo-delete-toolbar`）打开；
+    /// 选态下底栏仅保留件数和删除，拍照批量删除从顶部菜单进入；
     /// 两行默认都不勾（并列异色 + 单候选异色）、点整行跳过未决、必须点具体 chip；
     /// **P4-R3：两行均未决 → 无任何可操作项 → `delete-confirm-select-all` 存在且禁用（不 tap）**，
     /// 显式点选 chip 后全选仍禁用且显式选择保留；有可选项时全选可操作/保留显式选择见 U6；
@@ -1454,7 +1420,6 @@ final class AcceptanceTests: XCTestCase {
         XCTAssertFalse(button("最近删除").exists, "选态下菜单入口隐藏，不应有最近删除按钮")
         captureEvidence("multiselect-header-no-menu")
         // 拍合照入口：选态下从多选工具栏相机打开（菜单隐藏）；不清多选；自动识别 2 件 → 异色低置信未决行（默认全不勾）。
-        tap(element("closet-photo-delete-toolbar"), "open-photo-delete-retain-selection")
         XCTAssertTrue(element("delete-confirm-title").waitForExistence(timeout: Wait.cards),
                       "拍照批量删除应进入确认清单")
         XCTAssertTrue(waitUntil(Wait.value) { self.deleteConfirmRows.count == 2 }, "2 个识别件应显示 2 行")
@@ -2461,15 +2426,9 @@ final class AcceptanceTests: XCTestCase {
         value(field("款式"), name)
     }
 
-    private func chooseFit(_ name: String) {
-        tap(button("版型选项"), "open-fit-options", direction: .down)
-        tap(choice(name), "select-fit")
-        value(field("版型"), name)
-    }
 
     private func checkShirt() {
         value(field("款式"), "衬衫", direction: .down)
-        value(field("版型"), "常规", direction: .down)
         value(field("色名"), "白色", direction: .down)
         visible(button("内搭"), "layer-visible", direction: .up)
         XCTAssertTrue(button("内搭").isSelected)
@@ -2722,7 +2681,7 @@ final class AcceptanceTests: XCTestCase {
         XCTAssertTrue(waitUntil(Wait.value) { self.field("款式").exists }, "空白槽位未展开")
     }
 
-    /// 手动灵感表单：展开空白槽位并填层/款式/版型/颜色，直到保存按钮可用（S1A）。
+    /// 手动灵感表单：展开空白槽位并填层/款式/颜色，直到保存按钮可用（S1A）。
     private func fillManualSlot() {
         XCTAssertTrue(waitUntil(Wait.dialog) {
             !self.hasDialogOption(["重新识别", "放弃识别"]) && self.element("draft-0-blank-slot").exists
@@ -2731,7 +2690,6 @@ final class AcceptanceTests: XCTestCase {
         tap(button("外层"), "manual-slot-layer")
         XCTAssertTrue(button("外层").isSelected)
         chooseStyle("夹克", step: "manual-slot-style")
-        chooseFit("常规")
         // 色板与色名在表单下方：先手动上滑弹层内容（避免 reveal 误滚到背后页面的 ScrollView）。
         scrollSheetUp()
         tap(button("白色"), "manual-slot-color")
@@ -2740,7 +2698,7 @@ final class AcceptanceTests: XCTestCase {
         capture("manual-slot-ready")
     }
 
-    /// 手动单品表单：填层/款式/版型/颜色，直到保存按钮可用（U2 衣橱页失败路径）。
+    /// 手动单品表单：填层/款式/颜色，直到保存按钮可用（U2 衣橱页失败路径）。
     private func fillManualItem() {
         XCTAssertTrue(waitUntil(Wait.dialog) {
             !self.hasDialogOption(["重新识别", "放弃识别"]) && self.button("内搭").exists
@@ -2748,7 +2706,6 @@ final class AcceptanceTests: XCTestCase {
         tap(button("内搭"), "manual-item-layer")
         XCTAssertTrue(button("内搭").isSelected)
         chooseStyle("衬衫", step: "manual-item-style")
-        chooseFit("常规")
         scrollSheetUp()
         tap(button("白色"), "manual-item-color")
         value(field("色名"), "白色")

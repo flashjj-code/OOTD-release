@@ -581,13 +581,23 @@ final class Catalog: ObservableObject {
         return await service.testConnection()
     }
 
-    func exportBackup() {
+    @discardableResult
+    func exportBackup() -> Bool {
+        exportURL = nil
         do {
             let service = BackupService(store: store, media: media)
             exportURL = try service.export()
+            return true
         } catch {
             notify(message(error))
+            return false
         }
+    }
+
+
+    func cancelExport() {
+        if let url = exportURL { try? FileManager.default.removeItem(at: url) }
+        exportURL = nil
     }
 
     func finishExport() {
@@ -598,7 +608,8 @@ final class Catalog: ObservableObject {
         notify("已导出备份")
     }
 
-    func importBackup(url: URL) {
+    @discardableResult
+    func importBackup(url: URL) -> Bool {
         do {
             let service = BackupService(store: store, media: media)
             try service.import(from: url)
@@ -606,8 +617,10 @@ final class Catalog: ObservableObject {
             season = settings.season
             reload()
             notify("已恢复备份")
+            return true
         } catch {
             notify("导入失败")
+            return false
         }
     }
 }

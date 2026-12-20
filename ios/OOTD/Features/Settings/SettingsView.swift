@@ -13,13 +13,20 @@ struct SettingsView: View {
     @State private var revealed = false
     @State private var tapCount = 0
     @State private var lastTap = Date.distantPast
-    @State private var importing = false
-    @State private var exporting = false
+    @State private var backupSheet: BackupSheet?
+    @State private var backupError = ""
+    @State private var presentedExportURL: URL?
     @State private var pendingImport: URL?
     @State private var scopeOpened = false
     @State private var importTrashCount = 0
     @State private var confirming = false
     @State private var permissionHelp: String?
+
+    private enum BackupSheet: Identifiable {
+        case importing
+        case exporting(URL)
+        var id: String { switch self { case .importing: return "import"; case .exporting: return "export" } }
+    }
 
     private enum StepState: Equatable {
         case idle
@@ -66,17 +73,18 @@ struct SettingsView: View {
             // 换厂商时立刻切到该厂商自己的密钥框内容，界面绝不带出别家的 Key。
             apiKey = storedKey(for: provider)
         }
-        .sheet(isPresented: $importing) {
-            ZipImporter { url in receiveImport(url) }
-                .ignoresSafeArea()
-        }
-        .sheet(isPresented: $exporting) {
-            if let url = book.exportURL {
+        .sheet(item: $backupSheet, onDismiss: {
+            if presentedExportURL != nil { book.cancelExport(); presentedExportURL = nil }
+        }) { sheet in
+            switch sheet {
+            case .importing:
+                ZipImporter { url in receiveImport(url) }.ignoresSafeArea()
+            case .exporting(let url):
                 DocumentExporter(url: url) {
                     book.finishExport()
-                    exporting = false
-                }
-                    .ignoresSafeArea()
+                    presentedExportURL = nil
+                    backupSheet = nil
+                }.ignoresSafeArea()
             }
         }
         .alert("覆盖现有数据？", isPresented: $confirming) {
@@ -191,10 +199,15 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 12) {
             sectionTitle("备份")
             wideButton("导出备份") {
-                book.exportBackup()
-                exporting = book.exportURL != nil
+                backupError = ""
+                if book.exportBackup(), let url = book.exportURL {
+                    presentedExportURL = url
+                    backupSheet = .exporting(url)
+                }
+                else { backupError = "导出失败，请检查存储空间后重试" }
             }
-            wideButton("导入备份") { importing = true }
+            wideButton("导入备份") { backupError = ""; backupSheet = .importing }
+            if !backupError.isEmpty { Text(backupError).font(Magazine.sans(12)).foregroundStyle(Style.caption) }
         }
         .padding(16)
         .background(Color.card)
@@ -411,7 +424,7 @@ struct SettingsView: View {
     }
 
     private func receiveImport(_ url: URL?) {
-        importing = false
+        backupSheet = nil
         guard let url else { return }
         scopeOpened = url.startAccessingSecurityScopedResource()
         pendingImport = url
@@ -428,7 +441,9 @@ struct SettingsView: View {
     }
 
     private func runImport() {
-        if let url = pendingImport { book.importBackup(url: url) }
+        if let url = pendingImport, !book.importBackup(url: url) {
+            backupError = "导入失败，请确认备份文件完整且版本受支持"
+        }
         closeImport()
     }
 

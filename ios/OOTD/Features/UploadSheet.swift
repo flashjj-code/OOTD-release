@@ -247,14 +247,8 @@ final class Ingest: ObservableObject {
                 await startItems(service: nil)
                 return
             }
-            switch await classify(prepared) {
-            case .multi:
-                await startMulti(service: service)
-            case .unknown:
-                markFailure()
-            case .item, .look:
-                await startItems(service: service)
-            }
+            // 衣橱单张默认按单品识别。只有用户在表单中开启“一图多件”才调用 recognizeMulti。
+            await startItems(service: service)
         }
     }
 
@@ -303,9 +297,7 @@ final class Ingest: ObservableObject {
         if recognitionFailures > 0 { notice = "部分图片识别失败" }
     }
 
-    /// 单品表单：多张时每张一件；`recognizeSingle` 返回 nil 或取图失败只留空白 Draft
-    /// （enabled、item=Garment.blank），不设失败标记、不 disabled、不累加失败计数、不弹窗，用户可手填保存。
-    /// 批量上传失败态只用于灵感图（look）。
+    /// 单品表单：多张时每张一件。识别失败保留图片但明确标记，避免静默留下空白表单。
     private func startItems(service: VisionService?) async {
         mode = prepared.count == 1 ? "quick" : "single"
         splitOrigin = nil
@@ -323,10 +315,19 @@ final class Ingest: ObservableObject {
             let data = try? await ImagePipeline.downsampledJPEGAsync(url: photo.previewURL, edge: 1024, quality: 0.8)
             if let data, let garment = await service.recognizeSingle(imageData: data) {
                 draft.item = Self.garment(garment)
+            } else {
+                draft.recognitionFailed = true
+                draft.enabled = true
+                recognitionFailures += 1
             }
             rows.append(draft)
         }
         drafts = rows
+        if recognitionFailures == rows.count {
+            recognitionProblem = "单品识别失败，请重试或手动填写"
+        } else if recognitionFailures > 0 {
+            notice = "部分单品识别失败，请逐项重试或手动填写"
+        }
         loadQuickImage()
     }
 
@@ -538,6 +539,11 @@ final class Ingest: ObservableObject {
     /// 逐张识别并写入 `rows`：**不改 `@Published` 的 mode/drafts/image**，由调用方决定一次性提交，
     /// 避免识别等待期间出现形态与草稿/预览图不一致的中间视图。
     private func recognizeRows(_ target: String, service: VisionService, rows: inout [Draft]) async {
+        if target == "multi", service is LocalServerVisionClient {
+            splitRecognitionFailed = true
+            notice = "本机识图不支持一图多件，请切换云端识图"
+            return
+        }
         for index in rows.indices {
             let photo = rows[index].prepared
             guard let data = try? await ImagePipeline.downsampledJPEGAsync(url: photo.previewURL, edge: 1024, quality: 0.8) else { continue }

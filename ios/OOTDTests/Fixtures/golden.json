@@ -721,7 +721,7 @@
           },
           "status": "hit",
           "isEquivalent": true,
-          "fitDifference": "常规 → 宽松",
+          "fitDifference": null,
           "candidates": [
             {
               "id": "i1",
@@ -901,7 +901,7 @@
           },
           "status": "hit",
           "isEquivalent": false,
-          "fitDifference": "常规 → 宽松",
+          "fitDifference": null,
           "candidates": [
             {
               "id": "i1",
@@ -1627,7 +1627,7 @@
           },
           "status": "hit",
           "isEquivalent": false,
-          "fitDifference": "宽松 → 常规",
+          "fitDifference": null,
           "candidates": [
             {
               "id": "i1",

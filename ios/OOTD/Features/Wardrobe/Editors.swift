@@ -128,17 +128,6 @@ struct Fields: View {
                         .accessibilityLabel("款式选项")
                 }
             }
-            if section.isEmpty || section == "版型" {
-                HStack {
-                    TextField("版型", text: $item.fit.text).target()
-                    Menu {
-                        ForEach(["宽松", "常规", "修身", "阔腿", "直筒"], id: \.self) { name in
-                            Button(name) { item.fit = name }
-                        }
-                    } label: { Image(systemName: "chevron.down").target() }
-                        .accessibilityLabel("版型选项")
-                }
-            }
             if section.isEmpty || section == "颜色" { colors }
         }.padding(14).background(Color.card).hairlineFrame()
     }

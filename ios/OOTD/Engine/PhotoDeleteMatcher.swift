@@ -93,7 +93,7 @@ enum PhotoDeleteMatcher {
             guard SimilarityEngine.layersMatch(pieceSubject, subject) else { continue }
             let colorMatched = pieceSubject.colorGroup == subject.colorGroup
             let relation = styleRelation(piece.styleType, item.styleType)
-            let fitMatched = fitMatches(piece.fit, item.fit)
+            let fitMatched = false
             var score = 0
             if colorMatched { score += colorScore }
             switch relation {
@@ -101,7 +101,7 @@ enum PhotoDeleteMatcher {
             case .close: score += closeStyleScore
             case .none: break
             }
-            if fitMatched { score += fitScore }
+
             scored.append(PhotoDeleteCandidate(itemId: item.id,
                                                score: score,
                                                isTop: false,
@@ -120,7 +120,6 @@ enum PhotoDeleteMatcher {
             if lhs.styleRelation.rank != rhs.styleRelation.rank {
                 return lhs.styleRelation.rank > rhs.styleRelation.rank
             }
-            if lhs.fitMatched != rhs.fitMatched { return lhs.fitMatched }
             return lhs.itemId < rhs.itemId
         }
         let candidates = ordered.map { value -> PhotoDeleteCandidate in

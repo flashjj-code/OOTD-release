@@ -34,8 +34,7 @@ enum MatcherEngine {
     private static func score(_ slot: EngineSlot, _ item: EngineItem) -> Int {
         let alt = ColorEngine.status(slot.color, item.color) == MatchStatus.alt ? 1000 : 0
         let styleDiff = item.styleType == slot.styleType ? 0 : 200
-        let fitDiff = item.fit == slot.fit ? 0 : 30
-        return alt + styleDiff + fitDiff
+        return alt + styleDiff
     }
 
     private struct Pool {
@@ -99,7 +98,7 @@ enum MatcherEngine {
                 status = MatchStatus.miss
             }
             let isEquivalent = item.map { slot.styleType != $0.styleType } ?? false
-            let fitDifference: String? = item.flatMap { slot.fit != $0.fit ? slot.fit + " → " + $0.fit : nil }
+            let fitDifference: String? = nil
             return MatchRow(slot: slot,
                             item: item,
                             status: status,

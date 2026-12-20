@@ -121,4 +121,17 @@ final class AISwitchPersistenceTests: XCTestCase {
             XCTAssertFalse(store.settings().aiWriteEnabled)
         }
     }
+
+    @MainActor func testCatalogBackupExportReturnsBoolAndPublishesURL() throws {
+        let root = URL.temporaryDirectory.appendingPathComponent("catalog-backup-" + UUID().uuidString.lowercased())
+        let media = MediaStore(root: root)
+        let store = try LocalStore.inMemory(media: media)
+        let catalog = Catalog(store: store, media: media)
+        XCTAssertTrue(catalog.exportBackup())
+        XCTAssertNotNil(catalog.exportURL)
+        catalog.cancelExport()
+        XCTAssertNil(catalog.exportURL)
+        try? FileManager.default.removeItem(at: root)
+    }
+
 }
