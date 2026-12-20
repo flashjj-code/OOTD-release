@@ -972,7 +972,10 @@ struct UploadSheet: View {
                 // 避免「已滚动位置 + 内容整段替换 + 裁切编辑器内的 GeometryReader」的布局抖动/卡死。
                 .id(ingest.mode)
                 .scrollDisabled(dragging)
-                .disabled(ingest.preparing)
+                // S5C：preparing 时不再对整个已滚动的 ScrollView 切换 `.disabled`（会把里面的
+                // TextField/Menu/ColorPicker 等 UIKit 控件集体置灰，实测在已滚动状态下触发主线程卡死）；
+                // 只关闭命中测试，保留「识别中不可交互」语义。外层 `.disabled(ingest.saving)` 不变。
+                .allowsHitTesting(!ingest.preparing)
                 if !ingest.drafts.isEmpty {
                     Button { Task { await ingest.save() } } label: {
                         Text(ingest.savesToWardrobe ? "放进衣橱" : "存为灵感")
@@ -1059,7 +1062,16 @@ struct UploadSheet: View {
                 .foregroundStyle(Color.captionInk)
                 .frame(maxWidth: .infinity)
                 .accessibilityIdentifier("ingest-destination")
-            if ingest.preparing { ProgressView().accessibilityIdentifier("recognizing") }
+            // S5C：preparing 切换时 header 高度必须恒定（固定 20pt 占位，不插入/移除整行），
+            // 否则上方 header 高度变化会挤压已滚动的 ScrollView，触发布局抖动/主线程卡死。
+            // 非 preparing 时容器里没有 ProgressView，`recognizing` 不在无障碍树中（D06 依赖 exists 判定）。
+            ZStack {
+                if ingest.preparing {
+                    ProgressView().accessibilityIdentifier("recognizing")
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 20)
             if ingest.destination == .wardrobe && !ingest.drafts.isEmpty && (ingest.mode != "look" || ingest.prepared.count == 1) {
                 Toggle("一图多件", isOn: Binding(
                     get: { ingest.mode == "multi" },

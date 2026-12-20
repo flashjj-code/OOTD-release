@@ -671,12 +671,14 @@ final class AcceptanceTests: XCTestCase {
         add()
         XCTAssertTrue(waitUntil(Wait.value) { self.button("内搭").exists }, "衣橱 item 场景应进入单品表单")
         assertLabel("ingest-destination", "存进衣橱", "item-form-destination")
+        // 衣橱单张默认只进单品表单；必须显式开「一图多件」并确认弹层，才会 recognizeMulti 进入裁切编辑器。
+        split()
+        let toggle = toggleSwitch("一图多件")
+        waitForSplitReady(toggle, "衣橱 item 场景开启一图多件应完成形态切换")
         assertLabel("ingest-destination", "存进衣橱", "split-switches-destination")
         XCTAssertTrue(waitUntil(Wait.value) { self.element("crop-canvas").exists }, "一图多件后应进入裁切编辑器")
         XCTAssertTrue(waitUntil(Wait.value) { self.save.exists && self.save.label == "放进衣橱" }, "一图多件保存去向应为衣橱")
         captureEvidence("item-split-to-multi")
-        let toggle = toggleSwitch("一图多件")
-        waitForSplitReady(toggle, "衣橱 item 场景开启一图多件应完成形态切换")
         tapSwitch(toggle, "ask-to-return-to-single")
         tap(dialogButton("关闭"), "confirm-return-to-single")
         assertLabel("ingest-destination", "存进衣橱", "returned-to-item-form")
@@ -1335,7 +1337,7 @@ final class AcceptanceTests: XCTestCase {
             if index == 0 { launch("U13", "multi") } else { relaunch("multi") }
             tap(button("衣橱"), "wardrobe-\(kind)")
             add()
-        split()
+            split()
             XCTAssertTrue(waitUntil(Wait.value) { self.element("crop-picker").exists }, "\(kind)：应进入 3 件一图多件编辑器")
             assertLabel("ingest-destination", "存进衣橱", "destination-\(kind)")
             reveal(save)
@@ -2369,6 +2371,19 @@ final class AcceptanceTests: XCTestCase {
         let ready = waitUntil(Wait.value) {
             guard !self.element("recognizing").exists, self.element("crop-center").exists else { return false }
             return toggle.exists && (toggle.value as? String) == "1"
+        }
+        if !ready {
+            let state = "recognizing=\(element("recognizing").exists) crop-center=\(element("crop-center").exists) "
+                + "crop-canvas=\(element("crop-canvas").exists) toggle.exists=\(toggle.exists) "
+                + "toggle.value=\(String(describing: toggle.value)) save.exists=\(save.exists) "
+                + "save.label=\(save.exists ? save.label : "nil")"
+            let details = XCTAttachment(string: state)
+            details.name = "\(path)-split-not-ready"
+            details.lifetime = .keepAlways
+            add(details)
+            forceCapture("split-not-ready")
+            XCTFail("\(message)（\(state)）")
+            return
         }
         XCTAssertTrue(ready, message)
     }
