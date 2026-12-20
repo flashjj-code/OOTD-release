@@ -350,6 +350,8 @@ final class Ingest: ObservableObject {
                                                                     edge: 1200, quality: 0.82) {
             newImage = UIImage(data: data)
         }
+        // 先结束识别状态，再一次性发布 multi 编辑器状态，避免可访问性树出现「裁切框已显示但仍 recognizing」的中间态。
+        preparing = false
         mode = "multi"
         drafts = rows
         image = newImage
@@ -486,6 +488,7 @@ final class Ingest: ObservableObject {
                 newImage = UIImage(data: data)
             }
             // 一次性提交 mode/drafts/image：不出现「multi 但旧图/无图/无 pieces」的中间视图。
+            preparing = false
             mode = "multi"
             drafts = rows
             image = newImage
