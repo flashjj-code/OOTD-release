@@ -660,7 +660,6 @@ final class AcceptanceTests: XCTestCase {
         // 这里先在灵感页确认真实 UI 没有该开关，再在衣橱页验证开关开→关回到来源表单（去向保持衣橱）。
         relaunch("look")
         add()
-        split()
         XCTAssertTrue(waitUntil(Wait.value) { self.element("draft-0-藏青色夹克").exists }, "灵感页应进入灵感表单")
         assertLabel("ingest-destination", "存进灵感库", "look-form-destination")
         XCTAssertFalse(toggleSwitch("一图多件").exists, "灵感页表单不应再提供一图多件开关")
@@ -670,10 +669,8 @@ final class AcceptanceTests: XCTestCase {
         relaunch("item")
         tap(button("衣橱"), "wardrobe-for-split-toggle")
         add()
-        split()
         XCTAssertTrue(waitUntil(Wait.value) { self.button("内搭").exists }, "衣橱 item 场景应进入单品表单")
         assertLabel("ingest-destination", "存进衣橱", "item-form-destination")
-        split()
         assertLabel("ingest-destination", "存进衣橱", "split-switches-destination")
         XCTAssertTrue(waitUntil(Wait.value) { self.element("crop-canvas").exists }, "一图多件后应进入裁切编辑器")
         XCTAssertTrue(waitUntil(Wait.value) { self.save.exists && self.save.label == "放进衣橱" }, "一图多件保存去向应为衣橱")

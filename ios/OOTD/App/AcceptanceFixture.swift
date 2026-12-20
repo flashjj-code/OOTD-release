@@ -283,6 +283,7 @@ private actor FixtureVision: VisionService {
 
     func recognizeSingle(imageData: Data) async -> RecognizedGarment? {
         guard !imageData.isEmpty else { return nil }
+        if scenario == "failure" { return nil }
         return RecognizedGarment(styleType: "衬衫", fit: "常规", colorName: "白色",
                                  colorHex: "#fbfaf7", layers: ["inner"])
     }
