@@ -1268,12 +1268,27 @@ final class AcceptanceTests: XCTestCase {
         tap(seasonButton("冬"), "library-season-winter")
         XCTAssertTrue(waitUntil(Wait.cards) { self.app.buttons.matching(identifier: "look-card").count == 1 },
                       "手填稿应存进灵感库（冬季 1 套）")
-        XCTAssertTrue(waitUntil(Wait.value) { self.text("1 缺失").exists }, "衣橱为空，手填槽位应计入 1 缺失")
+        // 第三版定稿：灵感库首页移除「缺失」区块/缺失计数，缺失只在灵感详情页槽位出现；
+        // 手填稿在冬季首页应有 1 张卡，首页不应出现任何缺失字样。
+        XCTAssertTrue(waitUntil(Wait.value) { self.app.buttons.matching(identifier: "look-card").firstMatch.exists },
+                      "手填稿应出现在冬季灵感库首页")
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "缺失")).firstMatch.exists,
+                       "灵感库首页不应显示缺失区块或缺失字样")
         captureEvidence("library-winter-look")
         tap(button("look-card"), "open-readback-look")
         XCTAssertTrue(waitUntil(Wait.value) { self.seasonButton("冬").isSelected }, "详情回读季节应为冬")
-        visible(text("缺失"), "detail-slot-missing", direction: .down)
-        XCTAssertTrue(text("白色夹克").exists, "详情应回读手填槽位（白色夹克）")
+        // 详情页槽位行（「白色夹克」+「缺失」）是普通 Button：优先滚它到位，再断言静态文案真实在屏内。
+        let slotRow = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "白色夹克")).firstMatch
+        if slotRow.waitForExistence(timeout: Wait.value) {
+            visible(slotRow, "detail-slot-missing", direction: .down)
+        } else {
+            visible(text("缺失"), "detail-slot-missing", direction: .down)
+        }
+        XCTAssertTrue(waitUntil(Wait.value) {
+            self.text("白色夹克").exists && self.text("缺失").exists
+        }, "详情应回读手填槽位「白色夹克」与「缺失」标记")
+        XCTAssertTrue(isOnScreen(text("白色夹克")) && isOnScreen(text("缺失")),
+                      "详情槽位「白色夹克」与「缺失」标记应在屏内可见")
         captureEvidence("detail-readback")
         tap(button("返回"), "back-from-readback-detail")
         tap(button("衣橱"), "switch-to-wardrobe")
@@ -1417,8 +1432,8 @@ final class AcceptanceTests: XCTestCase {
         visible(element("trash-title"), "trash-opened-before-select")
         XCTAssertTrue(waitUntil(Wait.value) { self.trashItemCount == 2 }, "最近删除应有 2 件")
         tap(button("返回"), "back-before-select")
-        XCTAssertTrue(waitUntil(Wait.value) { self.moreMenuButton("closet-more-menu").exists },
-                      "从最近删除返回后应保持普通态（更多菜单存在）")
+        XCTAssertTrue(waitUntil(Wait.value) { self.hasVisibleMoreMenu("closet-more-menu") },
+                      "从最近删除返回后应保持普通态（更多菜单存在且可见）")
         openClosetMenu("start-multiselect-menu")
         tapClosetMenuItem("选择", "start-multiselect")
         let coatCard = cards.matching(NSPredicate(format: "label CONTAINS %@", "大衣")).firstMatch
@@ -1433,9 +1448,9 @@ final class AcceptanceTests: XCTestCase {
         XCTAssertTrue(button("全部").exists, "选态阶段栏仍应显示")
         XCTAssertFalse(button("选择").exists, "选态下不应出现「选择」入口")
         XCTAssertFalse(moreMenuButton("closet-more-menu").exists, "选态下更多菜单应隐藏")
-        // 另一页（灵感库）仍在无障碍树里（不可点）：断言「没有可点的更多菜单/齿轮」，而不是树里没有同 label 节点。
-        XCTAssertFalse(hasVisibleMoreMenu(), "选态下更多菜单应隐藏")
-        XCTAssertFalse(hasVisibleGear(), "选态下齿轮应隐藏")
+        // 另一页（灵感库）节点仍在无障碍树里：只按本页专属 identifier 断言「屏内没有更多菜单/齿轮」。
+        XCTAssertFalse(hasVisibleMoreMenu("closet-more-menu"), "选态下更多菜单应隐藏")
+        XCTAssertFalse(hasVisibleGear("closet-settings-gear"), "选态下齿轮应隐藏")
         XCTAssertFalse(button("最近删除").exists, "选态下菜单入口隐藏，不应有最近删除按钮")
         captureEvidence("multiselect-header-no-menu")
         // 拍合照入口：选态下从多选工具栏相机打开（菜单隐藏）；不清多选；自动识别 2 件 → 异色低置信未决行（默认全不勾）。
@@ -1510,8 +1525,8 @@ final class AcceptanceTests: XCTestCase {
         // 离开选择态（触发底栏重算临时文件账本）：更多菜单回来且打开菜单可见「选择」；
         // 再从菜单进最近删除核对应仍为 2 件（入口无角标），最后核对临时文件清零。
         tap(cancelButton(), "leave-multiselect-after-photo-cancel")
-        XCTAssertTrue(waitUntil(Wait.value) { self.moreMenuButton("closet-more-menu").exists },
-                      "离开多选后更多菜单应回来")
+        XCTAssertTrue(waitUntil(Wait.value) { self.hasVisibleMoreMenu("closet-more-menu") },
+                      "离开多选后更多菜单应回来且可见")
         openClosetMenu("more-menu-after-photo-cancel")
         XCTAssertNotNil(waitForChoice("选择", timeout: Wait.menu),
                         "离开多选后更多菜单应包含「选择」")
@@ -1583,14 +1598,14 @@ final class AcceptanceTests: XCTestCase {
         XCTAssertFalse(text("已选 0 件").exists, "0 选中时不应显示已选文案")
         XCTAssertFalse(button("选择").exists, "选态下不应有「选择」入口")
         XCTAssertFalse(moreMenuButton("closet-more-menu").exists, "选态下更多菜单应隐藏")
-        // 另一页（灵感库）仍在无障碍树里（不可点）：断言「没有可点的更多菜单/齿轮」，而不是树里没有同 label 节点。
-        XCTAssertFalse(hasVisibleMoreMenu(), "选态下更多菜单应隐藏")
-        XCTAssertFalse(hasVisibleGear(), "选态下齿轮应隐藏")
+        // 另一页（灵感库）节点仍在无障碍树里：只按本页专属 identifier 断言「屏内没有更多菜单/齿轮」。
+        XCTAssertFalse(hasVisibleMoreMenu("closet-more-menu"), "选态下更多菜单应隐藏")
+        XCTAssertFalse(hasVisibleGear("closet-settings-gear"), "选态下齿轮应隐藏")
         XCTAssertFalse(button("拍照批量删除").exists, "选态下顶部「拍照批量删除」入口已收进隐藏的更多菜单")
         captureEvidence("photo-fallback-multiselect-header")
         tap(cancelButton(), "leave-fallback-multiselect")
-        XCTAssertTrue(waitUntil(Wait.value) { self.moreMenuButton("closet-more-menu").exists },
-                      "退出选择态后更多菜单应回来")
+        XCTAssertTrue(waitUntil(Wait.value) { self.hasVisibleMoreMenu("closet-more-menu") },
+                      "退出选择态后更多菜单应回来且可见")
         openClosetMenu("more-menu-after-fallback")
         XCTAssertNotNil(waitForChoice("选择", timeout: Wait.menu),
                         "退出选择态后更多菜单应包含「选择」")
@@ -1982,38 +1997,77 @@ final class AcceptanceTests: XCTestCase {
         app.buttons.matching(identifier: identifier).firstMatch
     }
 
-    /// 当前是否真有「可点」的更多菜单按钮（选态隐藏菜单时，另一页隐藏节点仍在树里但不可点，不算可见）。
-    private func hasVisibleMoreMenu() -> Bool {
-        let predicate = NSPredicate(format: "identifier == %@ OR identifier == %@ OR label == %@",
-                                    "closet-more-menu", "look-more-menu", "更多")
-        return app.buttons.matching(predicate).allElementsBoundByIndex.contains { isPlacedAndHittable($0) }
+    /// 元素是否真实摆在屏内：exists + 非空 frame，且中心点落在窗口内（不读 isHittable）。
+    /// SwiftUI `Menu` 在 XCUITest 里暴露为外层 Button 包内层 Button（identifier 挂在外层）：
+    /// Button(closet-more-menu) → Button → Other → Image(ellipsis)，日志 dump 为 enabled=true placedHittable=false。
+    /// 外层 Button 的 isHittable 恒为 false，所以判断这类表头控件是否可见不能依赖 isHittable。
+    private func isOnScreen(_ target: XCUIElement) -> Bool {
+        guard target.exists else { return false }
+        let frame = target.frame
+        guard !frame.isEmpty, frame.width > 1, frame.height > 1 else { return false }
+        let window = cachedWindowFrame.isEmpty ? app.windows.firstMatch.frame : cachedWindowFrame
+        guard !window.isEmpty, window.intersects(frame) else { return false }
+        return window.contains(CGPoint(x: frame.midX, y: frame.midY))
     }
 
-    /// 当前是否真有「可点」的设置齿轮（隐藏页残留的 gear 节点存在但不可点，不算可见）。
-    private func hasVisibleGear() -> Bool {
-        app.buttons.matching(identifier: "settings-gear").allElementsBoundByIndex
-            .contains { isPlacedAndHittable($0) }
+    /// 本页更多菜单是否可见：只按本页专属 identifier 查（另一页节点仍在无障碍树里），看是否存在且在屏内。
+    private func hasVisibleMoreMenu(_ identifier: String) -> Bool {
+        isOnScreen(moreMenuButton(identifier))
     }
 
-    /// 打开衣橱右上角「...」更多菜单（closet-more-menu / 更多）：先等按钮出现，点后等任一菜单项露出。
+    /// 本页设置齿轮是否可见：每页齿轮有专属 identifier（look-settings-gear / closet-settings-gear），
+    /// 不受另一页残留节点干扰；与菜单同理按「存在且在屏内」判定可见性。
+    private func hasVisibleGear(_ identifier: String) -> Bool {
+        isOnScreen(app.buttons.matching(identifier: identifier).firstMatch)
+    }
+
+    /// 打开衣橱右上角「...」更多菜单（closet-more-menu）：先等按钮存在且在屏内，再用窗口归一化坐标
+    /// 点按中心（与 tapAddMenu 同一做法：SwiftUI Menu 外层 Button isHittable=false，但真实点击可稳定打开）；
+    /// 点后等任一菜单项露出，未展开时重试一次，仍失败保留诊断截图与无障碍树。
     private func openClosetMenu(_ step: String) {
         let menu = moreMenuButton("closet-more-menu")
         guard menu.waitForExistence(timeout: Wait.menu) else {
             captureInteractionFailure(menu, reason: "closet-menu-unavailable")
-            XCTFail("衣橱更多菜单（closet-more-menu / 更多）未出现")
+            XCTFail("衣橱更多菜单（closet-more-menu）未出现")
             return
         }
-        tap(menu, step)
+        guard menu.isEnabled else {
+            captureInteractionFailure(menu, reason: "closet-menu-disabled")
+            XCTFail("衣橱更多菜单不可用")
+            return
+        }
         let labels = ["选择", "拍照批量删除", "最近删除"]
         let predicate = NSPredicate(format: "label IN %@", labels)
-        let opened = waitUntil(Wait.menu) {
+        func menuOpen() -> Bool {
             self.app.menuItems.matching(predicate).count > 0
                 || self.app.buttons.matching(predicate).count > 0
         }
-        if !opened {
+        var opened = menuOpen()
+        for _ in 0..<2 where !opened {
+            guard waitUntil(Wait.value, { self.isOnScreen(menu) }) else { break }
+            tapWindowCenter(of: menu)
+            opened = waitUntil(Wait.menu) { menuOpen() }
+            if !opened { poll(0.3) }
+        }
+        guard opened else {
             captureInteractionFailure(menu, reason: "closet-menu-did-not-open")
             XCTFail("衣橱更多菜单未展开")
+            return
         }
+        capture(step)
+    }
+
+    /// 用窗口归一化坐标点按目标元素中心（真实命中；不依赖 target.isHittable / reveal）。
+    private func tapWindowCenter(of target: XCUIElement) {
+        let window = app.windows.firstMatch
+        let windowFrame = window.exists ? window.frame : cachedWindowFrame
+        let frame = target.frame
+        guard !frame.isEmpty, !windowFrame.isEmpty,
+              windowFrame.contains(CGPoint(x: frame.midX, y: frame.midY)) else { return }
+        let offset = CGVector(dx: (frame.midX - windowFrame.minX) / windowFrame.width,
+                              dy: (frame.midY - windowFrame.minY) / windowFrame.height)
+        window.coordinate(withNormalizedOffset: offset).tap()
+        poll(0.15)
     }
 
     /// 点衣橱更多菜单里的菜单项（可能暴露为 app.menuItems 或 app.buttons）：
@@ -2101,12 +2155,7 @@ final class AcceptanceTests: XCTestCase {
     /// 先看 frame 再看 isHittable：元素还在滚动容器可视区外时 frame 为空或中心在窗口外，
     /// 直接读 isHittable 会让 XCUITest 抛 "Activation point invalid and no suggested hit points"（S3 的 外层 就是这样炸的）。
     private func isPlacedAndHittable(_ target: XCUIElement) -> Bool {
-        guard target.exists else { return false }
-        let frame = target.frame
-        guard !frame.isEmpty, frame.width > 1, frame.height > 1 else { return false }
-        let window = cachedWindowFrame.isEmpty ? app.windows.firstMatch.frame : cachedWindowFrame
-        guard !window.isEmpty, window.intersects(frame) else { return false }
-        guard window.contains(CGPoint(x: frame.midX, y: frame.midY)) else { return false }
+        guard isOnScreen(target) else { return false }
         return target.isHittable
     }
 

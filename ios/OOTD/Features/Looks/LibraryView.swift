@@ -263,7 +263,7 @@ struct LibraryView: View {
                     Image(systemName: "gearshape").font(.system(size: 17, weight: .light)).target()
                 }
                 .accessibilityLabel("设置")
-                .accessibilityIdentifier("settings-gear")
+                .accessibilityIdentifier("look-settings-gear")
             }
         }
     }

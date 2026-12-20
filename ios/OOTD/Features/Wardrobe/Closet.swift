@@ -169,7 +169,7 @@ struct Closet: View {
                     Image(systemName: "gearshape").font(.system(size: 17, weight: .light)).target()
                 }
                 .accessibilityLabel("设置")
-                .accessibilityIdentifier("settings-gear")
+                .accessibilityIdentifier("closet-settings-gear")
             }
         }
     }

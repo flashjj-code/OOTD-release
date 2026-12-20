@@ -200,7 +200,7 @@ xcodebuild test -project OOTD.xcodeproj -scheme OOTD -configuration Debug \
 
 ## V2.3 第三版返工收尾（7 项补齐；标识与流程变更）
 
-- **衣橱/灵感库表头**：普通态右上角并排「...」更多菜单（`closet-more-menu` / `look-more-menu`，无障碍标签「更多」）与齿轮（`settings-gear`，标签「设置」）；选态顶部整体替换为「取消」（`closet-select-cancel` / `look-select-cancel`）+ 居中「已选 N 张/件」（N=0 不显示），下方保留大标题与季节/分段栏，更多菜单与齿轮隐藏。
+- **衣橱/灵感库表头**：普通态右上角并排「...」更多菜单（`closet-more-menu` / `look-more-menu`，无障碍标签「更多」）与齿轮（`closet-settings-gear` / `look-settings-gear`，标签「设置」）；选态顶部整体替换为「取消」（`closet-select-cancel` / `look-select-cancel`）+ 居中「已选 N 张/件」（N=0 不显示），下方保留大标题与季节/分段栏，更多菜单与齿轮隐藏。
 - **衣橱菜单**：原来的顶部 `closet-trash-entry`（最近删除角标）与 `closet-photo-delete`（拍照批量删除文字入口）已删除；「选择」「拍照批量删除」「最近删除」都从「...」菜单进入，「选择」仅在「全部」分段提供且固定进入选择态并清空已选。UI 测试统一用 `openClosetMenu` + `tapClosetMenuItem`（同时兼容 `menuItems` 与 `buttons`）；「最近删除」不再有菜单角标断言，改为实际进入最近删除页核对件数/空态后返回（D10/U4/U5/U6/U13/U14/U15）。
 - **灵感库选择态**：选择态底栏只有「删除」（`look-batch-delete`，N=0 禁用），全局 Tab 底栏在 `lookSelecting`（含 N=0）时收起；删除逐条 `try deleteLook`，失败项留在已选中并显示红字「删除失败，请重试」，全部成功才退出选择态。切换季节（`Catalog.choose`）与用户点底栏 Tab（`BottomTab` → `Catalog.selectTab`）复位选择态并清空已选（同时复位衣橱选择态）；不再用 `Album.onChange(of: tab)` 监听复位，程序化改 `tab`（截图/单测预置多选态）不会被清。
 - **U14**：改为普通态先经菜单进「最近删除」再返回，再进选态；断言选态表头（取消、已选 2 件、大标题/分段栏、无更多/无齿轮/无最近删除入口）；拍合照改由多选工具栏相机 `closet-photo-delete-toolbar` 打开；取消确认清单后保留 2 件选中与「删除所选单品」，退出选择后更多菜单回来且含「选择」，再从菜单进最近删除核对仍 2 件并核对 `tmp:0`。
@@ -216,3 +216,8 @@ xcodebuild test -project OOTD.xcodeproj -scheme OOTD -configuration Debug \
 - **S5C（multi 态点开关无确认弹层）**：确认「一图多件」后 `requestSplitToggle` 延迟切 mode，期间 `ingest.preparing` 使开关禁用；旧脚本在确认后 0.9s 就点开关，点按被吞掉，弹层从未触发。确认弹层文案在弹出时锁定（`Confirmation.split(closing:)`），测试新增 `waitForSplitReady`（recognizing 消失 + 开关=1 + 裁切框就绪）再点开关；`dialogButton("关闭")` 兜底排除导航栏 `ingest-close`。
 - **S1A/U11（手动槽位展开后 `白色` 不可点）**：旧 `scrollSheetUp` 从窗口 (0.5, 0.62) press-drag，起点正好压在 DisclosureGroup 标题行（y≈507–560），标题按钮吃掉手势导致槽位折叠且 ScrollView 没滚动。`Breakdown` 改为显式 `@State expandedSlots: Set<String>`（按 `slot.selfKey` 绑定 `DisclosureGroup(isExpanded:)`，删槽位同步清理），`scrollSheetUp` 改为对入库 sheet 的 ScrollView（`ingest-scroll`）做系统 swipe。
 - **U3/U11/U12（灵感页已无一图多件开关）**：按第三版原型迁移。U3 灵感页确认无该开关（`toggleSwitch("一图多件").exists == false`），改在衣橱页 `item` 场景验证开→关回到来源单品表单、编辑保留、去向仍衣橱；U11 保留手填灵感表单保存与冬季/槽位/详情回读，去掉不可达的灵感页往返段（快照往返由 S5C/U12/U3 覆盖）；U12 迁到衣橱页 `split-retry`（首次失败→关→还原单品原稿并保留手改版型→再开作废脏快照重新识别成功 2 件→保存 2 件不污染灵感库），去掉 `XCTSkip` 兜底改为硬断言。
+
+## 98efde8 快照 CI 修复（run 50646142263；7 条衣橱菜单 + U11）
+
+- **D10/U13/U14/U15/U4/U5/U6（`closet-more-menu` Not hittable）**：失败树显示 SwiftUI `Menu` 暴露为嵌套按钮 `Button(closet-more-menu) → Button → Other → Image(ellipsis)`，外层 Button `enabled=true` 但 `isHittable=false`（命中落到内层 Button）；真实用户可正常点开，隐藏页节点虽仍在无障碍树里但不拦截命中（U4 仅一个窗口仍复现）。`openClosetMenu` 改为与 `tapAddMenu` 一致的窗口归一化坐标点按菜单中心：先等元素存在且在屏内，点后等任一菜单项露出，未展开重试一次，仍失败保留诊断截图/无障碍树；菜单项仍走 `tapClosetMenuItem`（等出现→点→等菜单关闭）。`isOnScreen` 统一判断「exists + 非空 frame + 中心在窗口内」，`hasVisibleMoreMenu` / `hasVisibleGear` 按本页专属 identifier（`closet-more-menu` / `closet-settings-gear`）与屏内可见性判定，不再依赖恒为 false 的 Menu `isHittable`，也不被另一页残留节点误判。
+- **U11（1271 `1 缺失` 断言）**：第三版定稿已从灵感库首页移除缺失区块/缺失计数（`Look.Counts.libraryCaption` 只拼 `已有`/`平替`，`缺失` 只在详情页槽位 `match.tags` 显示）。首页改为断言手填冬季灵感卡存在且首页无任何「缺失」字样；详情页保留并强化回读断言（季节=冬、槽位行「白色夹克」+「缺失」滚动到屏内后断言文案存在且在屏内可见）。衣橱仍空、只进灵感库、临时文件清零断言保持不变。
