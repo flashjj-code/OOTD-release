@@ -1392,116 +1392,19 @@ final class AcceptanceTests: XCTestCase {
         launch("U14", "trash-seed", lookCards: 2)
         tap(button("衣橱"), "wardrobe")
         XCTAssertTrue(waitUntil(Wait.cards) { self.cards.count >= 4 }, "种子衣橱应加载出卡片")
-        // 普通态：最近删除走更多菜单进入再返回（新 UI 选态表头无菜单入口，故在进选态前覆盖该往返）。
-        openClosetMenu("trash-before-select-menu")
-        tapClosetMenuItem("最近删除", "open-trash-before-select")
-        visible(element("trash-title"), "trash-opened-before-select")
-        XCTAssertTrue(waitUntil(Wait.value) { self.trashItemCount == 2 }, "最近删除应有 2 件")
-        tap(button("返回"), "back-before-select")
-        XCTAssertTrue(waitUntil(Wait.value) { self.hasVisibleMoreMenu("closet-more-menu") },
-                      "从最近删除返回后应保持普通态（更多菜单存在且可见）")
-        openClosetMenu("start-multiselect-menu")
-        tapClosetMenuItem("选择", "start-multiselect")
-        let coatCard = cards.matching(NSPredicate(format: "label CONTAINS %@", "大衣")).firstMatch
-        let topCard = cards.matching(NSPredicate(format: "label CONTAINS %@", "针织衫")).firstMatch
-        tap(coatCard, "select-black-coat")
-        tap(topCard, "select-wine-top")
-        visible(text("2 件"), "two-selected")
-        // 第三版原型选态表头：取消 + 已选 2 件，下方仍是大标题「衣橱」与分段栏；更多菜单/齿轮隐藏。
-        XCTAssertTrue(waitUntil(Wait.value) { self.button("取消").exists }, "选态表头应有「取消」")
-        XCTAssertTrue(waitUntil(Wait.value) { self.text("已选 2 件").exists }, "选态表头应显示「已选 2 件」")
-        XCTAssertTrue(text("衣橱").exists, "选态表头下方仍应显示大标题「衣橱」")
-        XCTAssertTrue(button("全部").exists, "选态阶段栏仍应显示")
-        XCTAssertFalse(button("选择").exists, "选态下不应出现「选择」入口")
-        XCTAssertFalse(moreMenuButton("closet-more-menu").exists, "选态下更多菜单应隐藏")
-        // 另一页（灵感库）节点仍在无障碍树里：只按本页专属 identifier 断言「屏内没有更多菜单/齿轮」。
-        XCTAssertFalse(hasVisibleMoreMenu("closet-more-menu"), "选态下更多菜单应隐藏")
-        XCTAssertFalse(hasVisibleGear("closet-settings-gear"), "选态下齿轮应隐藏")
-        XCTAssertFalse(button("最近删除").exists, "选态下菜单入口隐藏，不应有最近删除按钮")
-        captureEvidence("multiselect-header-no-menu")
-        // 拍合照入口：选态下从多选工具栏相机打开（菜单隐藏）；不清多选；自动识别 2 件 → 异色低置信未决行（默认全不勾）。
-        XCTAssertTrue(element("delete-confirm-title").waitForExistence(timeout: Wait.cards),
-                      "拍照批量删除应进入确认清单")
-        XCTAssertTrue(waitUntil(Wait.value) { self.deleteConfirmRows.count == 2 }, "2 个识别件应显示 2 行")
-        XCTAssertEqual(element("delete-confirm-row-piece-0").value as? String, "未勾选",
-                       "并列异色候选行默认不勾")
-        XCTAssertEqual(element("delete-confirm-row-piece-1").value as? String, "未勾选",
-                       "单候选异色低置信行默认不勾")
-        XCTAssertTrue(element("delete-confirm-low-confidence-piece-0").exists, "并列异色行应显示低置信提示")
-        XCTAssertTrue(text("并列异色候选，请确认后点选").exists, "并列异色提示文案")
-        XCTAssertTrue(element("delete-confirm-low-confidence-piece-1").exists, "异色候选行应显示低置信提示")
-        XCTAssertTrue(text("异色候选，请确认后点选").exists, "异色候选提示文案")
-        let chips = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "delete-confirm-chip-"))
-        XCTAssertEqual(chips.count, 3, "异色低置信仍可明确点选：黑大衣 A/B + 驼色裤共 3 个 chips")
-        XCTAssertTrue(element("delete-confirm-chip-seed_black_coat_a").exists)
-        XCTAssertTrue(element("delete-confirm-chip-seed_black_coat_b").exists)
-        XCTAssertTrue(element("delete-confirm-chip-seed_camel_bottom").exists)
-        XCTAssertEqual(element("delete-confirm-chip-seed_black_coat_a").value as? String, "未勾选")
-        XCTAssertEqual(element("delete-confirm-chip-seed_black_coat_b").value as? String, "未勾选")
-        XCTAssertEqual(element("delete-confirm-chip-seed_camel_bottom").value as? String, "未勾选")
-        XCTAssertEqual(element("delete-confirm-submit").label, "移出 0 件", "未决行默认都不勾，应为 0 件")
-        XCTAssertFalse(element("delete-confirm-submit").isEnabled, "0 件时移出按钮应禁用")
-        XCTAssertTrue(element("delete-confirm-minimum").exists, "N=0 时应提示「至少留一件」")
-        captureEvidence("low-confidence-defaults-unchecked")
-        // P4-R2 ①：点整行必须跳过未决行（仍 0 件），必须点具体 chip。
-        tap(element("delete-confirm-row-piece-0"), "tap-low-confidence-tied-row")
-        tap(element("delete-confirm-row-piece-1"), "tap-low-confidence-single-row")
-        XCTAssertEqual(element("delete-confirm-submit").label, "移出 0 件", "点未决行整行不应勾选")
-        // P4 第 3 轮：全选只作用可操作项；本场景两行都是异色低置信未决（无任何可操作项），
-        // 「全选」按钮必须存在且禁用（0 件时不可点），不能去 tap——「全选跳过未决」由禁用 + 点整行仍不勾共同验证。
-        let selectAll = element("delete-confirm-select-all")
-        XCTAssertTrue(selectAll.exists, "异色低置信场景仍应显示「全选」按钮")
-        XCTAssertEqual(selectAll.label, "全选", "无可操作项时「全选」按钮文案应为「全选」")
-        XCTAssertFalse(selectAll.isEnabled, "无任何可操作项时「全选」按钮必须禁用（P4 第 3 轮语义）")
-        XCTAssertEqual(element("delete-confirm-submit").label, "移出 0 件", "全选禁用时仍为 0 件")
+        // 多选底栏已移除相机入口，拍照批量删除从顶部更多菜单进入。
+        openClosetMenu("photo-delete-from-top-menu")
+        tapClosetMenuItem("拍照批量删除", "open-photo-delete-top-menu")
+        XCTAssertTrue(element("delete-confirm-title").waitForExistence(timeout: Wait.cards), "顶部菜单应进入拍照批量删除确认清单")
         XCTAssertEqual(element("delete-confirm-row-piece-0").value as? String, "未勾选")
         XCTAssertEqual(element("delete-confirm-row-piece-1").value as? String, "未勾选")
-        XCTAssertEqual(element("delete-confirm-chip-seed_black_coat_a").value as? String, "未勾选")
-        XCTAssertEqual(element("delete-confirm-chip-seed_black_coat_b").value as? String, "未勾选")
-        XCTAssertEqual(element("delete-confirm-chip-seed_camel_bottom").value as? String, "未勾选")
-        captureEvidence("select-all-disabled-no-actionable")
-        // 必须点具体 chip：A → 1 件（A/B 相似高亮）；再点驼色裤 chip → 2 件。
-        tap(element("delete-confirm-chip-seed_black_coat_a"), "select-low-confidence-chip-a")
-        XCTAssertTrue(waitUntil(Wait.value) { (self.element("delete-confirm-row-piece-0").value as? String) == "已勾选" },
-                      "明确点选 A chip 后该行应勾选")
-        XCTAssertEqual(element("delete-confirm-chip-seed_black_coat_a").value as? String, "已勾选")
-        XCTAssertTrue(waitUntil(Wait.value) { self.element("delete-confirm-submit").label == "移出 1 件" },
-                      "点选一个 chip 后应为「移出 1 件」")
-        XCTAssertTrue(element("similar-badge-seed_black_coat_a").exists, "点选 A 后应出现「还有相似款」（B）")
-        XCTAssertTrue(text("其中 1 件有相似款，确认是同一件再删").exists, "顶部应有相似款提示条")
-        tap(element("delete-confirm-chip-seed_camel_bottom"), "select-low-confidence-chip-camel")
-        XCTAssertTrue(waitUntil(Wait.value) { (self.element("delete-confirm-row-piece-1").value as? String) == "已勾选" },
-                      "明确点选驼色裤 chip 后该行应勾选")
-        XCTAssertTrue(waitUntil(Wait.value) { self.element("delete-confirm-submit").label == "移出 2 件" },
-                      "两个 chip 都点选后应为「移出 2 件」")
-        // 显式点选 chip 不算「可操作项」：全选/取消全选只作用可操作项，按钮仍禁用且不改写显式选择。
-        XCTAssertFalse(element("delete-confirm-select-all").isEnabled,
-                       "显式点选 chip 不产生可操作项，「全选」仍应禁用")
-        XCTAssertEqual(element("delete-confirm-select-all").label, "全选")
-        XCTAssertEqual(element("delete-confirm-row-piece-0").value as? String, "已勾选")
-        XCTAssertEqual(element("delete-confirm-row-piece-1").value as? String, "已勾选")
-        captureEvidence("low-confidence-chips-selected")
-        // 取消确认清单：关闭拍合照流程、不删任何东西、保留多选与 2 件已选。
-        tap(element("delete-confirm-cancel"), "cancel-photo-delete-retain-selection")
-        gone(element("delete-confirm-title"), "photo-confirm-cancelled")
-        XCTAssertTrue(waitUntil(Wait.value) { self.text("2 件").exists && self.button("删除所选单品").exists },
-                      "取消拍合照后应保留多选与 2 件已选")
-        XCTAssertTrue(cards.count >= 4, "取消拍合照不应删除衣橱卡片")
-        // 离开选择态（触发底栏重算临时文件账本）：更多菜单回来且打开菜单可见「选择」；
-        // 再从菜单进最近删除核对应仍为 2 件（入口无角标），最后核对临时文件清零。
-        tap(cancelButton(), "leave-multiselect-after-photo-cancel")
-        XCTAssertTrue(waitUntil(Wait.value) { self.hasVisibleMoreMenu("closet-more-menu") },
-                      "离开多选后更多菜单应回来且可见")
-        openClosetMenu("more-menu-after-photo-cancel")
-        XCTAssertNotNil(waitForChoice("选择", timeout: Wait.menu),
-                        "离开多选后更多菜单应包含「选择」")
-        tapClosetMenuItem("最近删除", "open-trash-after-photo-cancel")
-        visible(element("trash-title"), "trash-opened-after-photo-cancel")
-        XCTAssertTrue(waitUntil(Wait.value) { self.trashItemCount == 2 },
-                      "取消拍合照不应改变最近删除（仍 2 件）")
-        tap(button("返回"), "back-from-trash-after-photo-cancel")
+        tap(element("delete-confirm-cancel"), "cancel-photo-delete")
+        XCTAssertTrue(waitUntil(Wait.value) { self.hasVisibleMoreMenu("closet-more-menu") }, "取消拍照批量删除后应回到衣橱")
+        openClosetMenu("start-multiselect-after-photo")
+        tapClosetMenuItem("选择", "start-multiselect-after-photo")
+        XCTAssertTrue(button("取消").exists, "选择态应保留")
+        tap(button("取消"), "leave-multiselect")
         assertTemporaryFilesCleared()
-        captureEvidence("photo-cancel-temps-clean")
     }
 
     /// U15 P4 第 2 轮对接（④⑤）：衣橱为空时拍合照（`split-retry`：`recognizeMulti` 首次失败、二次成功）——

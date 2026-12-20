@@ -338,6 +338,8 @@ final class DestinationTests: XCTestCase {
         ingest.serviceOverride = DestinationVision(kind: .multi, multiPieces: 3)
         ingest.begin(destination: .wardrobe)
         await ingest.prepare([], camera: fakeCameraImage())
+        XCTAssertEqual(ingest.mode, "quick")
+        await ingest.toggleSplit()
         XCTAssertEqual(ingest.mode, "multi")
         XCTAssertEqual(ingest.drafts.first?.pieces.count, 3)
         XCTAssertTrue(ingest.canSave)

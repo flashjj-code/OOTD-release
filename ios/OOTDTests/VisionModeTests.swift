@@ -235,7 +235,7 @@ final class VisionModeTests: XCTestCase {
     func testSanitizePiecesAcceptsMinorBBoxFormattingDrift() {
         let piece = sanitizePieces(["pieces": [["layers": ["inner"], "style_type": "T恤", "color_name": "白色", "bbox": "[-0.01, 0.1, 0.91, 0.9]"]]])
         XCTAssertEqual(piece?.count, 1)
-        XCTAssertEqual(piece?.first?.bbox, [0, 0.1, 0.91, 0.9])
+        XCTAssertEqual(piece?.first?.bbox, [0, 0.1, 0.9, 0.9])
         XCTAssertNil(sanitizePieces(["pieces": [["layers": ["inner"], "style_type": "T恤", "color_name": "白色", "bbox": [Double.nan, 0, 1, 1]]]]))
         for box in [[1.0, 0.0, 0.1, 0.1], [1.01, 0.0, 0.1, 0.1], [0.0, 0.0, 0.0, 0.1], [0.0, 0.0, -0.1, 0.1], [0.0, 0.0, Double.infinity, 0.1], [0.0, 0.0, 1.5, 0.1]] {
             XCTAssertNil(sanitizePieces(["pieces": [["layers": ["inner"], "style_type": "T恤", "color_name": "白色", "bbox": box]]]))

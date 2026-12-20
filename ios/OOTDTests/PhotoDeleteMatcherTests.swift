@@ -232,22 +232,22 @@ final class PhotoDeleteMatcherTests: XCTestCase {
         // 同色 60：识别件款名「双排扣大衣」→ exact=60+30+10=100；「立领双排扣大衣」包含它 → close=60+20+10=90。
         let match = PhotoDeleteMatcher.match(piece: piece("双排扣大衣", fit: "常规"), items: items)
         XCTAssertEqual(match.candidates.map(\.itemId), ["exact", "close"])
-        XCTAssertEqual(match.candidates.map(\.score), [100, 90])
+        XCTAssertEqual(match.candidates.map(\.score), [90, 80])
         XCTAssertEqual(match.candidates.map(\.styleRelation), [.exact, .close])
         XCTAssertEqual(match.defaultItemId, "exact")
         XCTAssertFalse(match.isTied)
     }
 
-    func testFitBreaksTieWhenStyleAndColorAreSame() {
+    func testSameStyleAndColorTieIgnoresFit() {
         let items = [
             item("regular", style: "针织衫", fit: "常规", layers: ["outer"]),
             item("loose", style: "针织衫", fit: "宽松", layers: ["outer"]),
         ]
         let match = PhotoDeleteMatcher.match(piece: piece("针织衫", fit: "宽松"), items: items)
         XCTAssertEqual(match.candidates.map(\.itemId), ["loose", "regular"])
-        XCTAssertEqual(match.candidates.map(\.score), [100, 90])
-        XCTAssertEqual(match.defaultItemId, "loose")
-        XCTAssertFalse(match.isTied)
+        XCTAssertEqual(match.candidates.map(\.score), [90, 90])
+        XCTAssertNil(match.defaultItemId)
+        XCTAssertTrue(match.isTied)
     }
 
     func testSameScoreOrderIsDeterministicByItemId() {
@@ -259,7 +259,7 @@ final class PhotoDeleteMatcherTests: XCTestCase {
         let match = PhotoDeleteMatcher.match(piece: piece("立领双排扣", fit: "常规"), items: items)
         // a/b 同为「同色 + 款式相近 + 版型相同」= 60+20+10=90，同分按衣橱单品 id 升序；c 同色基础 = 60。
         XCTAssertEqual(match.candidates.map(\.itemId), ["a", "b", "c"])
-        XCTAssertEqual(match.candidates.map(\.score), [90, 90, 60])
+        XCTAssertEqual(match.candidates.map(\.score), [80, 80, 60])
         XCTAssertEqual(match.topCandidates.map(\.itemId), ["a", "b"])
         XCTAssertTrue(match.isTied)
         XCTAssertNil(match.defaultItemId)
