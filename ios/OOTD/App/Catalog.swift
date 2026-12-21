@@ -666,11 +666,9 @@ struct Album: View {
             if book.route.isEmpty && book.closetRoute.isEmpty && !book.isBatchEditing && !book.isLookBatchEditing {
                 HStack(alignment: .top, spacing: 0) {
                     tab("灵感库", 0)
-                        .anchorPreference(key: AddPhotosAnchorKey.self, value: .bounds) { [.tab(0): $0] }
                         .acceptanceTemporaryFiles(book.media)
                     AddPhotos()
                     tab("衣橱", 1)
-                        .anchorPreference(key: AddPhotosAnchorKey.self, value: .bounds) { [.tab(1): $0] }
                 }
                 .padding(.top, 10)
                 .padding(.bottom, 4)
@@ -687,8 +685,20 @@ struct Album: View {
                             AddingLine(state: AddPhotosLineState(destination: destination,
                                                                  hasAnchors: plusRect != nil && targetRect != nil,
                                                                  reduceMotion: reduceMotion),
-                                       start: plusRect.map { CGPoint(x: $0.midX, y: $0.maxY) },
-                                       end: targetRect.map { CGPoint(x: $0.midX, y: $0.minY - 2) })
+                                        // 原型的连线与加号圆心保持同一水平线，从圆圈左右边缘
+                                        // 连接到目标文字的相邻边缘，不能连到上下边缘形成斜线。
+                                        start: plusRect.flatMap { plus in
+                                            targetRect.map { target in
+                                                AddingLine.horizontalEndpoints(plus: plus, target: target,
+                                                                                destination: destination).start
+                                            }
+                                        },
+                                        end: plusRect.flatMap { plus in
+                                            targetRect.map { target in
+                                                AddingLine.horizontalEndpoints(plus: plus, target: target,
+                                                                                destination: destination).end
+                                            }
+                                        })
                                 .id(destination)
                                 .transition(.opacity)
                         }

@@ -1,7 +1,7 @@
 # OOTD V2.3 P2 集成联调报告（AICapture / AIScenarioTests / 双 CutoutQueue 竞态追加轮）
 
 - 分支：`feat/v23-p2int`（基线 `999b6a4`；**未 push、未动 main**）
-- 工作区：`C:<local>/orca/workspaces/OOTD/menhaden`
+- 工作区：`C:/Users/jimmy/orca/workspaces/OOTD/menhaden`
 - 集成 commit（时间顺序）：
 
 | Commit | 内容 |

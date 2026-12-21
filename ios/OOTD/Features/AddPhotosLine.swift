@@ -26,6 +26,15 @@ struct AddingLine: View {
 
     @State private var drawn = false
 
+    /// 与原型一致的底栏水平端点。灵感库在左侧，衣橱在右侧。
+    static func horizontalEndpoints(plus: CGRect, target: CGRect, destination: Int) -> (start: CGPoint, end: CGPoint) {
+        let y = plus.midY
+        if destination == 0 {
+            return (CGPoint(x: plus.minX, y: y), CGPoint(x: target.maxX, y: y))
+        }
+        return (CGPoint(x: plus.maxX, y: y), CGPoint(x: target.minX, y: y))
+    }
+
     var body: some View {
         ZStack(alignment: .topLeading) {
             if state.drawsLine, let start, let end {
@@ -77,6 +86,7 @@ struct BottomTab: View {
                 Text(title).font(Magazine.serif(15)).tracking(0.9)
                     .foregroundStyle(book.tab == index || pointing ? Color.ink : Color.ink.opacity(0.28))
                     .opacity(blinking ? 0.35 : 1)
+                    .anchorPreference(key: AddPhotosAnchorKey.self, value: .bounds) { [.tab(index): $0] }
                 Circle().fill(book.tab == index ? Color.ink : Color.clear).frame(width: 3, height: 3)
             }
             .frame(maxWidth: .infinity, minHeight: 44)

@@ -43,7 +43,7 @@ enum VisionPrompt {
     static let single = "只输出服饰 JSON {\"layers\":[],\"style_type\":\"\",\"fit\":\"\"," +
         "\"color_name\":\"\",\"color_hex\":\"#rrggbb\"}。功能层只能用 " + layerList +
         "。颜色只能用 " + colorList +
-        "（不确定就选最接近的一个，不要自造颜色名）。款式和版型用中文，color_hex 给 6 位色值。"
+        "（不确定就选最接近的一个，不要自造颜色名）。款式和版型用中文，color_hex 给 6 位色值。只返回一个 JSON 对象，不要解释文字、代码围栏或多个结果。"
 
     static let look = "只输出服饰 JSON {\"season\":\"summer|winter|spring_autumn\"," +
         "\"slots\":[{\"layer\":\"\",\"style_type\":\"\",\"fit\":\"\",\"color_name\":\"\"}]}。功能层只能用 " +
@@ -53,7 +53,7 @@ enum VisionPrompt {
     static let multi = "只输出服饰 JSON {\"pieces\":[{\"layers\":[],\"style_type\":\"\",\"fit\":\"\"," +
         "\"color_name\":\"\",\"color_hex\":\"#rrggbb\",\"bbox\":[x,y,w,h]}]}。逐件识别，最多12件。" +
         "bbox 为整图归一化左上角横纵坐标和宽高，范围 0 到 1，不得越界。功能层只能用 " +
-        layerList + "。颜色只能用 " + colorList + "。款式和版型用中文。"
+        layerList + "。颜色只能用 " + colorList + "。款式和版型用中文。只返回一个 JSON 对象，不要解释文字、代码围栏或多个结果。"
 }
 
 /// 送模型前的降采样：方向归正、长边不超过 1024，编码为 JPEG。
@@ -95,6 +95,9 @@ private final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate {
 struct CloudVisionClient: VisionService, Sendable {
     let config: VisionConfig
     let session: URLSession
+    private let diagnostics = VisionDiagnostics()
+
+    var lastFailureStage: VisionFailureStage { diagnostics.stage }
 
     init(config: VisionConfig, session: URLSession? = nil) {
         self.config = config
@@ -127,21 +130,27 @@ struct CloudVisionClient: VisionService, Sendable {
         guard let object = await completion(imageData: imageData,
                                             prompt: VisionPrompt.single,
                                             timeout: 25) else { return nil }
-        return sanitizeGarment(object)
+        let result = sanitizeGarment(object)
+        if result == nil { diagnostics.stage = .validation }
+        return result
     }
 
     func recognizeMulti(imageData: Data) async -> [RecognizedPiece]? {
         guard let object = await completion(imageData: imageData,
                                             prompt: VisionPrompt.multi,
                                             timeout: 25) else { return nil }
-        return sanitizePieces(object)
+        let result = sanitizePieces(object)
+        if result == nil { diagnostics.stage = .validation }
+        return result
     }
 
     func recognizeLook(imageData: Data) async -> RecognizedLook? {
         guard let object = await completion(imageData: imageData,
                                             prompt: VisionPrompt.look,
                                             timeout: 25) else { return nil }
-        return sanitizeLook(object)
+        let result = sanitizeLook(object)
+        if result == nil { diagnostics.stage = .validation }
+        return result
     }
 
     func testConnection() async -> VisionTestResult {
@@ -186,8 +195,8 @@ struct CloudVisionClient: VisionService, Sendable {
 
     private func completion(imageData: Data, prompt: String, timeout: TimeInterval) async -> [String: Any]? {
         guard config.enabled, let key = apiKey, !config.model.isEmpty,
-              let url = rootURL()?.appendingPathComponent("chat/completions"),
-              let jpeg = VisionImage.jpegData(imageData) else { return nil }
+              let url = rootURL()?.appendingPathComponent("chat/completions") else { diagnostics.stage = .network; return nil }
+        guard let jpeg = VisionImage.jpegData(imageData) else { diagnostics.stage = .parse; return nil }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -201,10 +210,15 @@ struct CloudVisionClient: VisionService, Sendable {
         let body: [String: Any] = ["model": config.model, "messages": [message]]
         guard let payload = try? JSONSerialization.data(withJSONObject: body) else { return nil }
         request.httpBody = payload
-        guard let (data, response) = try? await session.data(for: request),
-              response.url == url,
-              (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
-        return CloudVisionClient.object(from: data, apiKey: key)
+        do {
+            let (data, response) = try await session.data(for: request)
+            guard response.url == url, (response as? HTTPURLResponse)?.statusCode == 200 else { diagnostics.stage = .network; return nil }
+            guard let object = CloudVisionClient.object(from: data, apiKey: key) else { diagnostics.stage = .parse; return nil }
+            return object
+        } catch let error as URLError {
+            diagnostics.stage = error.code == .timedOut ? .timeout : .network
+            return nil
+        } catch { diagnostics.stage = .network; return nil }
     }
 
     /// 取 `choices[0].message.content` 里的 JSON；密钥一旦出现在回包里就整单丢弃。
@@ -214,15 +228,29 @@ struct CloudVisionClient: VisionService, Sendable {
               let message = choices.first?["message"] as? [String: Any],
               let raw = message["content"] as? String,
               !raw.contains(apiKey) else { return nil }
-        guard let object = jsonObject(raw),
+        guard let object = parseModelObject(raw),
               let encoded = try? JSONSerialization.data(withJSONObject: object),
               let text = String(data: encoded, encoding: .utf8),
               !text.contains(apiKey) else { return nil }
         return object
     }
 
-    /// 兼容代码块围栏与前后多余文字：先剥围栏，再退化为取第一对花括号之间的内容。
-    private static func jsonObject(_ text: String) -> [String: Any]? {
+    /// 兼容代码围栏、中文标点、解释文本、数组根和多个 JSON 块。
+    /// 解析只返回候选对象，白名单与必填校验仍由 VisionService 统一执行。
+    static func parseModelObject(_ text: String) -> [String: Any]? {
+        if let object = parseModelObjectRaw(text) { return object }
+        let repaired = text
+            .replacingOccurrences(of: "“", with: "\"")
+            .replacingOccurrences(of: "”", with: "\"")
+            .replacingOccurrences(of: "‘", with: "\"")
+            .replacingOccurrences(of: "’", with: "\"")
+            .replacingOccurrences(of: "：", with: ":")
+            .replacingOccurrences(of: "，", with: ",")
+            .replacingOccurrences(of: #",\s*([}\]])"#, with: "$1", options: .regularExpression)
+        return parseModelObjectRaw(repaired)
+    }
+
+    private static func parseModelObjectRaw(_ text: String) -> [String: Any]? {
         var trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.hasPrefix("```") {
             if let newline = trimmed.firstIndex(of: "\n") {
@@ -236,10 +264,44 @@ struct CloudVisionClient: VisionService, Sendable {
         }
         trimmed = trimmed.trimmingCharacters(in: .whitespacesAndNewlines)
         if let object = decodeObject(trimmed) { return object }
-        guard let start = trimmed.firstIndex(of: "{"),
-              let end = trimmed.lastIndex(of: "}"),
-              start < end else { return nil }
-        return decodeObject(String(trimmed[start...end]))
+        if let array = decodeArray(trimmed) { return ["pieces": array] }
+
+        // 逐个提取平衡的对象，避免「解释文本 + 对象 + 另一个日志对象」时把它们
+        // 拼成一个不可解析的大对象。优先含业务字段的候选，兼容多个 JSON 块。
+        var candidates = [[String: Any]]()
+        var starts = [String.Index]()
+        var depth = 0
+        var inString = false
+        var escaped = false
+        for index in trimmed.indices {
+            let character = trimmed[index]
+            if inString {
+                if escaped { escaped = false }
+                else if character == "\\" { escaped = true }
+                else if character == "\"" { inString = false }
+                continue
+            }
+            if character == "\"" { inString = true; continue }
+            if character == "{" {
+                if depth == 0 { starts.append(index) }
+                depth += 1
+            } else if character == "}" {
+                depth -= 1
+                if depth == 0, let start = starts.popLast(), start < index,
+                   let object = decodeObject(String(trimmed[start...index])) {
+                    candidates.append(object)
+                }
+            }
+        }
+        return candidates.first { object in
+            object.keys.contains { ["pieces", "slots", "layers", "style_type", "styleType", "item", "garment"].contains($0) }
+        } ?? candidates.first
+    }
+
+    private static func decodeArray(_ text: String) -> [Any]? {
+        guard text.first == "[", text.last == "]", let data = text.data(using: .utf8),
+              let value = try? JSONSerialization.jsonObject(with: data) else { return nil }
+        return value as? [Any]
     }
 
     private static func decodeObject(_ text: String) -> [String: Any]? {
@@ -258,4 +320,10 @@ struct CloudVisionClient: VisionService, Sendable {
                           delegate: NoRedirectDelegate(),
                           delegateQueue: nil)
     }()
+}
+
+private final class VisionDiagnostics: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: VisionFailureStage = .unknown
+    var stage: VisionFailureStage { get { lock.lock(); defer { lock.unlock() }; return value } set { lock.lock(); value = newValue; lock.unlock() } }
 }

@@ -241,4 +241,72 @@ final class VisionModeTests: XCTestCase {
             XCTAssertNil(sanitizePieces(["pieces": [["layers": ["inner"], "style_type": "T恤", "color_name": "白色", "bbox": box]]]))
         }
     }
+
+    func testVisionParserAcceptsChinesePunctuationExplanationsAndAliases() {
+        let raw = "识别结果：```json\n{\"styleType\":\"夹克\",\"shape\":\"宽松\",\"color\":\"藏青\",\"category\":\"outer\"}\n```\n完成"
+        let object = CloudVisionClient.parseModelObject(raw)
+        let garment = object.flatMap(sanitizeGarment)
+        XCTAssertEqual(garment?.styleType, "夹克")
+        XCTAssertEqual(garment?.fit, "宽松")
+        XCTAssertEqual(garment?.layers, ["outer"])
+    }
+
+    func testVisionParserAcceptsArrayWrappedPiecesAndMultipleJsonBlocks() {
+        let raw = "前置说明 {\"trace\":\"ok\"} 结果 {\"items\":[{\"layer\":\"bottom\",\"style\":\"长裤\",\"color\":\"驼色\",\"bbox\":[0.1,0.2,0.4,0.5]}]}"
+        let object = CloudVisionClient.parseModelObject(raw)
+        let pieces = object.flatMap(sanitizePieces)
+        XCTAssertEqual(pieces?.count, 1)
+        XCTAssertEqual(pieces?.first?.styleType, "长裤")
+        XCTAssertEqual(pieces?.first?.layers, ["bottom"])
+    }
+
+    func testVisionParserAcceptsArrayRoot() {
+        let raw = "[{\"layers\":[\"inner\"],\"style_type\":\"T恤\",\"color_name\":\"白色\",\"bbox\":\"0,0,1,1\"}]"
+        let pieces = CloudVisionClient.parseModelObject(raw).flatMap(sanitizePieces)
+        XCTAssertEqual(pieces?.count, 1)
+    }
+
+    func testAddingLineUsesHorizontalEdgesLikePrototype() {
+        let plus = CGRect(x: 180, y: 10, width: 34, height: 34)
+        let left = CGRect(x: 30, y: 4, width: 70, height: 44)
+        let right = CGRect(x: 290, y: 4, width: 70, height: 44)
+        let toLeft = AddingLine.horizontalEndpoints(plus: plus, target: left, destination: 0)
+        let toRight = AddingLine.horizontalEndpoints(plus: plus, target: right, destination: 1)
+        XCTAssertEqual(toLeft.start.y, toLeft.end.y)
+        XCTAssertEqual(toRight.start.y, toRight.end.y)
+        XCTAssertEqual(toLeft.start.x, plus.minX)
+        XCTAssertEqual(toLeft.end.x, left.maxX)
+        XCTAssertEqual(toRight.start.x, plus.maxX)
+        XCTAssertEqual(toRight.end.x, right.minX)
+    }
+
+    func testLookLayerAliasAndCanonicalFieldPriority() {
+        let look = sanitizeLook(["season": "summer", "slots": [[
+            "layer": "outer", "layers": ["inner"], "style_type": "夹克",
+            "style": "衬衫", "color_name": "藏青"
+        ]]])
+        XCTAssertEqual(look?.slots.first?.layer, "inner")
+        XCTAssertEqual(look?.slots.first?.styleType, "夹克")
+    }
+
+    func testSingleGarmentReadsFirstPieceFromArrayRootWrapper() {
+        let object = CloudVisionClient.parseModelObject("[{\"layers\":[\"inner\"],\"style_type\":\"衬衫\",\"color_name\":\"白色\"}]")
+        let garment = object.flatMap(sanitizeGarment)
+        XCTAssertEqual(garment?.styleType, "衬衫")
+        XCTAssertEqual(garment?.layers, ["inner"])
+    }
+
+    func testParserTriesOriginalPunctuationBeforeRepair() {
+        let original = "前置 {\"style_type\":\"夹克\",\"layers\":[\"outer\"]}"
+        XCTAssertNotNil(CloudVisionClient.parseModelObject(original))
+        let repaired = "结果：{“style_type”：“夹克”， “layers”：[“outer”，]}"
+        XCTAssertNotNil(CloudVisionClient.parseModelObject(repaired))
+    }
+
+    func testVisionFailureStageTagsStayCompact() {
+        XCTAssertEqual(VisionFailureStage.network.promptTag, "［网络］")
+        XCTAssertEqual(VisionFailureStage.timeout.promptTag, "［超时］")
+        XCTAssertEqual(VisionFailureStage.parse.promptTag, "［解析］")
+        XCTAssertEqual(VisionFailureStage.validation.promptTag, "［校验］")
+    }
 }

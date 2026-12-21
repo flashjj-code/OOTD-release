@@ -47,13 +47,25 @@ enum VisionTestResult: Equatable, Sendable {
     case unsupported
 }
 
+enum VisionFailureStage: String, Equatable, Sendable {
+    case network = "网络"
+    case timeout = "超时"
+    case parse = "解析"
+    case validation = "校验"
+    case unknown = "识别"
+    var promptTag: String { "［" + rawValue + "］" }
+}
+
 protocol VisionService: Sendable {
     func classify(imageData: Data) async -> ClassifyKind
     func recognizeSingle(imageData: Data) async -> RecognizedGarment?
     func recognizeMulti(imageData: Data) async -> [RecognizedPiece]?
     func recognizeLook(imageData: Data) async -> RecognizedLook?
     func testConnection() async -> VisionTestResult
+    var lastFailureStage: VisionFailureStage { get }
 }
+
+extension VisionService { var lastFailureStage: VisionFailureStage { .unknown } }
 
 struct VisionConfig: Equatable, Sendable {
     var enabled: Bool
@@ -89,6 +101,10 @@ enum VisionFactory {
 
 /// 单件：款式必填；层只保留 7 个合法值；颜色名归一，归不了一律保留原词。
 func sanitizeGarment(_ raw: [String: Any]) -> RecognizedGarment? {
+    let raw = normalizedVisionObject(raw)
+    if let first = visionObjectArray(raw["pieces"])?.first {
+        return sanitizeGarment(first)
+    }
     guard let styleType = plainText(raw["style_type"]) else { return nil }
     guard let color = cleanColor(raw["color_name"], raw["color_hex"]) else { return nil }
     let layers = cleanLayers(raw["layers"])
@@ -102,10 +118,12 @@ func sanitizeGarment(_ raw: [String: Any]) -> RecognizedGarment? {
 
 /// 整套：季节可缺省；层非法的槽位直接丢弃，全部非法则给 nil。
 func sanitizeLook(_ raw: [String: Any]) -> RecognizedLook? {
-    guard let rows = raw["slots"] as? [[String: Any]] else { return nil }
+    let raw = normalizedVisionObject(raw)
+    guard let rows = visionObjectArray(raw["slots"] ?? raw["pieces"]) else { return nil }
     var slots = [RecognizedSlot]()
     for row in rows {
-        guard let layer = plainText(row["layer"]), EngineLayers.all.contains(layer) else { continue }
+        let row = normalizedVisionObject(row)
+        guard let layer = cleanLayers(row["layers"]).first else { continue }
         guard let styleType = plainText(row["style_type"]) else { continue }
         guard let color = cleanColor(row["color_name"], row["color_hex"]) else { continue }
         slots.append(RecognizedSlot(layer: layer,
@@ -122,9 +140,11 @@ func sanitizeLook(_ raw: [String: Any]) -> RecognizedLook? {
 
 /// 多件：每件都要有合法 bbox（0..1 且不越界），最多 12 件。
 func sanitizePieces(_ raw: [String: Any]) -> [RecognizedPiece]? {
-    guard let rows = raw["pieces"] as? [[String: Any]] else { return nil }
+    let raw = normalizedVisionObject(raw)
+    guard let rows = visionObjectArray(raw["pieces"]) else { return nil }
     var pieces = [RecognizedPiece]()
     for row in rows {
+        let row = normalizedVisionObject(row)
         guard let styleType = plainText(row["style_type"]) else { continue }
         guard let color = cleanColor(row["color_name"], row["color_hex"]) else { continue }
         let layers = cleanLayers(row["layers"])
@@ -139,6 +159,67 @@ func sanitizePieces(_ raw: [String: Any]) -> [RecognizedPiece]? {
         if pieces.count >= 12 { break }
     }
     return pieces.isEmpty ? nil : pieces
+}
+
+/// glm-4v-flash 常把字段写成 camelCase、同义词或中文字段名，并偶尔把单件
+/// 结果包在 `item`/`garment` 对象里。先收敛字段名，再走同一套白名单和必填校验。
+private func normalizedVisionObject(_ input: [String: Any]) -> [String: Any] {
+    var output = [String: Any]()
+    let aliases: [String: String] = [
+        "styletype": "style_type", "style": "style_type", "type": "style_type", "款式": "style_type",
+        "fit": "fit", "shape": "fit", "silhouette": "fit", "版型": "fit",
+        "colorname": "color_name", "colourname": "color_name", "color": "color_name", "colour": "color_name", "颜色": "color_name", "色名": "color_name",
+        "colorhex": "color_hex", "colourhex": "color_hex", "hex": "color_hex", "颜色值": "color_hex",
+        "layers": "layers", "layer": "layers", "category": "layers", "categories": "layers", "功能层": "layers", "层": "layers",
+        "bbox": "bbox", "box": "bbox", "boundingbox": "bbox", "边界框": "bbox",
+        "pieces": "pieces", "items": "pieces", "garments": "pieces", "服饰": "pieces", "单品": "pieces",
+        "slots": "slots", "outfit": "slots", "garmentslots": "slots", "搭配": "slots", "槽位": "slots",
+        "season": "season", "季节": "season"
+    ]
+    let canonicalFields = Set(["style_type", "fit", "color_name", "color_hex", "layers", "bbox", "pieces", "slots", "season"])
+    let entries = input.sorted { lhs, rhs in
+        canonicalFields.contains(lhs.key) && !canonicalFields.contains(rhs.key)
+    }
+    for (key, value) in entries {
+        let compact = key.lowercased().replacingOccurrences(of: "_", with: "")
+            .replacingOccurrences(of: "-", with: "").replacingOccurrences(of: " ", with: "")
+        let canonical = aliases[compact] ?? aliases[key] ?? key
+        // 规范字段优先。字典顺序不稳定时，别名不能覆盖已提供的规范值。
+        if output[canonical] != nil && !canonicalFields.contains(key) { continue }
+        if let nested = value as? [String: Any] {
+            output[canonical] = normalizedVisionObject(nested)
+        } else if let rows = value as? [Any] {
+            output[canonical] = rows.map { row -> Any in
+                if let object = row as? [String: Any] { return normalizedVisionObject(object) }
+                return row
+            }
+        } else {
+            output[canonical] = value
+        }
+    }
+    // 单件模型常返回 {"item": {...}} 或 {"garment": {...}}。
+    for wrapper in ["item", "garment", "服饰", "单品"] {
+        if let nested = input[wrapper] as? [String: Any] {
+            let merged = normalizedVisionObject(nested)
+            for (key, value) in merged where output[key] == nil { output[key] = value }
+        }
+    }
+    return output
+}
+
+private func visionObjectArray(_ value: Any?) -> [[String: Any]]? {
+    if let rows = value as? [[String: Any]] { return rows }
+    if let row = value as? [String: Any] {
+        for key in ["pieces", "slots", "items", "garments", "data", "results"] {
+            if let nested = visionObjectArray(row[key]) { return nested }
+        }
+        return [row]
+    }
+    if let rows = value as? [Any] {
+        let objects = rows.compactMap { $0 as? [String: Any] }
+        return objects.isEmpty ? nil : objects
+    }
+    return nil
 }
 
 private func plainText(_ value: Any?) -> String? {

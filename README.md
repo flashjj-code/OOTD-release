@@ -9,7 +9,7 @@ pnpm.cmd build
 pnpm.cmd start
 ```
 
-Hono 同时提供 API 和 web/dist。默认 0.0.0.0:3210。Windows 保留端口导致 EACCES 时自动尝试 13210。固定端口可先设 `$env:PORT='13210'`，显式配置失败直接报错。只在可信局域网运行，HTTP 无登录。请为电脑保留固定局域网 IP 或使用能解析的主机名，如 `http://demo.local:13210`。手机和电脑同 Wi-Fi，Safari 分享或 Chrome 菜单添加到主屏幕。无 Service Worker。三个主页面：灵感库、我的衣橱、添置参考。识别设置仅在本机（localhost）显示。
+Hono 同时提供 API 和 web/dist。默认 0.0.0.0:3210。Windows 保留端口导致 EACCES 时自动尝试 13210。固定端口可先设 `$env:PORT='13210'`，显式配置失败直接报错。只在可信局域网运行，HTTP 无登录。请为电脑保留固定局域网 IP 或使用能解析的主机名，如 `http://JimmyDesktop.local:13210`。手机和电脑同 Wi-Fi，Safari 分享或 Chrome 菜单添加到主屏幕。无 Service Worker。三个主页面：灵感库、我的衣橱、添置参考。识别设置仅在本机（localhost）显示。
 
 - 测试和构建会从已安装的 imgly 1.4.5 包复制 small 模型、资源清单和上游许可至 models/，该目录仅保留在本机。需要保留 node_modules、scripts 和 models。预览返回后按单队列启动独立短时推理进程，限制网络调用，15 秒超时终止。主服务只开一个端口。进程重启时未完成的已存单品沿用预览，未确认草稿 24 小时后清理。
 - 管理员 PowerShell 可执行 `./scripts/install-autostart.ps1` 注册当前用户 S4U 启动任务，固定端口 13210。可传入 `-TsHost home.demo.ts.net` 或设置 `OOTD_TS_HOST` 指定唯一的 Tailscale Serve 主机名，省略时仅允许本机和局域网访问。卸载用 `./scripts/uninstall-autostart.ps1`。先关闭手动启动的服务。任务不储存密码，受本机批处理登录权限限制。

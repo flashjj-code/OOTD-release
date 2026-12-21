@@ -253,9 +253,9 @@ final class Ingest: ObservableObject {
     }
 
     /// 识别失败：头部显示 `识别失败`，弹「重新识别 / 放弃识别」；不清空已备好的照片，重试要用。
-    private func markFailure() {
+    private func markFailure(stage: VisionFailureStage = .unknown) {
         recognitionFailed = true
-        recognitionProblem = "识别失败"
+        recognitionProblem = "识别失败\(stage.promptTag)"
         recognitionAttempts += 1
         drafts = []
         image = nil
@@ -291,7 +291,7 @@ final class Ingest: ObservableObject {
         }
         drafts = rows
         if recognitionFailures == rows.count {
-            markFailure()
+            markFailure(stage: service.lastFailureStage)
             return
         }
         if recognitionFailures > 0 { notice = "部分图片识别失败" }
@@ -324,7 +324,7 @@ final class Ingest: ObservableObject {
         }
         drafts = rows
         if recognitionFailures == rows.count {
-            recognitionProblem = "单品识别失败，请重试或手动填写"
+            recognitionProblem = "单品识别失败\(service.lastFailureStage.promptTag)，请重试或手动填写"
         } else if recognitionFailures > 0 {
             notice = "部分单品识别失败，请逐项重试或手动填写"
         }
