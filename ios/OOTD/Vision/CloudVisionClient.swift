@@ -40,20 +40,18 @@ enum VisionPrompt {
         "有人物穿着的全身或半身成套穿搭为 look；没有人物的单件衣物平铺、挂拍或实拍为 item；" +
         "没有人物的多件衣物平铺或合照为 multi；混合图或拿不准为 unknown。"
 
-    static let single = "只输出服饰 JSON {\"layers\":[],\"style_type\":\"\",\"fit\":\"\"," +
-        "\"color_name\":\"\",\"color_hex\":\"#rrggbb\"}。功能层只能用 " + layerList +
-        "。颜色只能用 " + colorList +
-        "（不确定就选最接近的一个，不要自造颜色名）。款式和版型用中文，color_hex 给 6 位色值。只返回一个 JSON 对象，不要解释文字、代码围栏或多个结果。"
+    private static let pieceFormat = ##"只返回一个 JSON 对象，格式示例 {"pieces":[{"layers":["inner"],"style_type":"衬衫","fit":"常规","color_name":"白色","color_hex":"#ffffff","bbox":[0.1,0.1,0.8,0.8]}]}。"## +
+        "按实际图片填写，款式和版型用中文。layers 至少选一个：" + layerList +
+        "。颜色选最接近的一种：" + colorList +
+        "。bbox 是整图归一化左上角横纵坐标和宽高，范围 0 到 1，不得越界。不要解释文字或代码围栏。"
+
+    static let single = "只识别最主要的一件服饰，pieces 只放这一件。" + pieceFormat
+    static let multi = "逐件识别服饰，最多12件。" + pieceFormat
 
     static let look = "只输出服饰 JSON {\"season\":\"summer|winter|spring_autumn\"," +
         "\"slots\":[{\"layer\":\"\",\"style_type\":\"\",\"fit\":\"\",\"color_name\":\"\"}]}。功能层只能用 " +
         layerList + "。颜色只能用 " + colorList +
         "（不确定就选最接近的一个，不要自造颜色名）。款式和版型用中文。"
-
-    static let multi = "只输出服饰 JSON {\"pieces\":[{\"layers\":[],\"style_type\":\"\",\"fit\":\"\"," +
-        "\"color_name\":\"\",\"color_hex\":\"#rrggbb\",\"bbox\":[x,y,w,h]}]}。逐件识别，最多12件。" +
-        "bbox 为整图归一化左上角横纵坐标和宽高，范围 0 到 1，不得越界。功能层只能用 " +
-        layerList + "。颜色只能用 " + colorList + "。款式和版型用中文。只返回一个 JSON 对象，不要解释文字、代码围栏或多个结果。"
 }
 
 /// 送模型前的降采样：方向归正、长边不超过 1024，编码为 JPEG。

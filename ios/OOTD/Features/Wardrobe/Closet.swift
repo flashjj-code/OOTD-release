@@ -117,39 +117,27 @@ struct Closet: View {
         }
     }
 
-    /// 顶部表头：普通态是大标题「衣橱」+ 更多菜单 + 齿轮；
-    /// 选择态整体替换为「取消 / 已选 N 件 / 右侧留白」选择条（N=0 不显示已选文案），
-    /// 下方仍显示大标题「衣橱」与分段栏，菜单与齿轮隐藏。
-    @ViewBuilder private var header: some View {
-        if book.closetSelecting {
-            VStack(spacing: 8) {
-                ZStack {
-                    HStack {
-                        Button {
-                            book.closetSelecting = false
-                            book.closetSelection.removeAll()
-                            failure = ""
-                        } label: {
-                            Text("取消")
-                                .font(Magazine.sans(11)).tracking(1.4)
-                                .foregroundStyle(Color.ink)
-                                .target()
-                        }
-                        .accessibilityIdentifier("closet-select-cancel")
-                        Spacer()
-                    }
-                    if !book.closetSelection.isEmpty {
-                        Text("已选 \(book.closetSelection.count) 件")
-                            .font(Magazine.sans(11)).foregroundStyle(Color.captionInk)
-                    }
+    private var header: some View {
+        HStack(spacing: 12) {
+            Text("衣橱").font(Magazine.serif(34)).tracking(1.2).lineLimit(1).fixedSize().foregroundStyle(Color.ink)
+            Spacer(minLength: 4)
+            if book.closetSelecting {
+                if !book.closetSelection.isEmpty {
+                    Text("已选 \(book.closetSelection.count) 件")
+                        .font(Magazine.sans(11)).foregroundStyle(Color.captionInk)
                 }
-                Text("衣橱").font(Magazine.serif(34)).tracking(1.2).foregroundStyle(Color.ink)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-        } else {
-            HStack(spacing: 12) {
-                Text("衣橱").font(Magazine.serif(34)).tracking(1.2).foregroundStyle(Color.ink)
-                Spacer(minLength: 4)
+                Button {
+                    book.closetSelecting = false
+                    book.closetSelection.removeAll()
+                    failure = ""
+                } label: {
+                    Text("取消")
+                        .font(Magazine.sans(11)).tracking(1.4)
+                        .foregroundStyle(Color.ink)
+                        .target()
+                }
+                .accessibilityIdentifier("closet-select-cancel")
+            } else {
                 Menu {
                     // 「选择」只在「全部」分段提供；固定进入选择态并清空已选（不做 toggle）。
                     if book.closetSegment == "全部" {

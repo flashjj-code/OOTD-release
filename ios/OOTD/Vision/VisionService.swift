@@ -101,10 +101,20 @@ enum VisionFactory {
 
 /// 单件：款式必填；层只保留 7 个合法值；颜色名归一，归不了一律保留原词。
 func sanitizeGarment(_ raw: [String: Any]) -> RecognizedGarment? {
-    let raw = normalizedVisionObject(raw)
-    if let first = visionObjectArray(raw["pieces"])?.first {
-        return sanitizeGarment(first)
+    firstGarment(in: normalizedVisionObject(raw))
+}
+
+private func firstGarment(in raw: [String: Any]) -> RecognizedGarment? {
+    if let rows = visionObjectArray(raw["pieces"]) {
+        for row in rows {
+            if let garment = firstGarment(in: row) { return garment }
+        }
     }
+    return garmentFields(raw)
+}
+
+// 只读已归一的字段。整图保存不依赖裁切框。
+private func garmentFields(_ raw: [String: Any]) -> RecognizedGarment? {
     guard let styleType = plainText(raw["style_type"]) else { return nil }
     guard let color = cleanColor(raw["color_name"], raw["color_hex"]) else { return nil }
     let layers = cleanLayers(raw["layers"])
@@ -144,17 +154,12 @@ func sanitizePieces(_ raw: [String: Any]) -> [RecognizedPiece]? {
     guard let rows = visionObjectArray(raw["pieces"]) else { return nil }
     var pieces = [RecognizedPiece]()
     for row in rows {
-        let row = normalizedVisionObject(row)
-        guard let styleType = plainText(row["style_type"]) else { continue }
-        guard let color = cleanColor(row["color_name"], row["color_hex"]) else { continue }
-        let layers = cleanLayers(row["layers"])
-        guard !layers.isEmpty else { continue }
-        guard let box = cleanBBox(row["bbox"]) else { continue }
-        pieces.append(RecognizedPiece(layers: layers,
-                                      styleType: styleType,
-                                      fit: cleanFit(row["fit"]),
-                                      colorName: color.name,
-                                      colorHex: color.hex,
+        guard let item = garmentFields(row), let box = cleanBBox(row["bbox"]) else { continue }
+        pieces.append(RecognizedPiece(layers: item.layers,
+                                      styleType: item.styleType,
+                                      fit: item.fit,
+                                      colorName: item.colorName,
+                                      colorHex: item.colorHex,
                                       bbox: box))
         if pieces.count >= 12 { break }
     }

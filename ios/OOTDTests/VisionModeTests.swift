@@ -296,6 +296,18 @@ final class VisionModeTests: XCTestCase {
         XCTAssertEqual(garment?.layers, ["inner"])
     }
 
+    func testSingleUsesFirstValidGarmentWithoutRequiringCrop() {
+        let first: [String: Any] = ["style": "夹克", "layer": "outer", "color": "黑色"]
+        let next: [String: Any] = ["style": "衬衫", "layer": "inner", "color": "白色", "bbox": [0, 0, 1, 1]]
+        let bad: [String: Any] = ["style": "长裤", "layer": "invalid", "color": "白色"]
+        let raw = ["items": [bad, first, next]]
+        XCTAssertEqual(sanitizeGarment(raw)?.styleType, "夹克")
+        XCTAssertEqual(sanitizePieces(raw)?.map(\.styleType), ["衬衫"])
+        XCTAssertNil(sanitizeGarment(["pieces": [bad]]))
+        XCTAssertTrue(VisionPrompt.single.contains("\"pieces\""))
+        XCTAssertTrue(VisionPrompt.single.contains("一件"))
+    }
+
     func testParserTriesOriginalPunctuationBeforeRepair() {
         let original = "前置 {\"style_type\":\"夹克\",\"layers\":[\"outer\"]}"
         XCTAssertNotNil(CloudVisionClient.parseModelObject(original))

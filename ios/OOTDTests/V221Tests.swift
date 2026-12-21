@@ -291,6 +291,7 @@ final class V221Tests: XCTestCase {
             static var lastBody: Data?
             static var lastURL: URL?
             static var echoKey = false
+            static var wrapped = false
             override class func canInit(with request: URLRequest) -> Bool { true }
             override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
             override func startLoading() {
@@ -300,6 +301,10 @@ final class V221Tests: XCTestCase {
                     "style_type": "衬衫", "color_name": "白色", "color_hex": "#fbfaf7", "layers": ["inner"],
                 ]
                 if Self.echoKey { garment["key"] = "sk-test" }
+                if Self.wrapped {
+                    garment["bbox"] = [0, 0, 1, 1]
+                    garment = ["pieces": [[:], garment]]
+                }
                 let content = String(decoding: try! JSONSerialization.data(withJSONObject: garment), as: UTF8.self)
                 let data = try! JSONSerialization.data(withJSONObject: ["choices": [["message": ["content": content]]]])
                 let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
@@ -346,6 +351,26 @@ final class V221Tests: XCTestCase {
         let imageURL = content?.first(where: { $0["type"] as? String == "image_url" })?["image_url"] as? [String: String]
         XCTAssertTrue(imageURL?["url"]?.hasPrefix("data:image/jpeg;base64,") == true)
 
+        Capture.wrapped = true
+        defer { Capture.wrapped = false }
+        let pieces = await client.recognizeMulti(imageData: image)
+        let single = await client.recognizeSingle(imageData: image)
+        XCTAssertEqual(pieces?.count, 1)
+        XCTAssertEqual(single?.styleType, "衬衫")
+        XCTAssertEqual(single?.layers, pieces?.first?.layers)
+        XCTAssertEqual(single?.colorName, pieces?.first?.colorName)
+        let book = try makeBook()
+        book.ingest.serviceOverride = client
+        await book.ingest.prepare([], camera: try XCTUnwrap(UIImage(data: image)))
+        XCTAssertEqual(book.ingest.mode, "quick")
+        XCTAssertEqual(book.ingest.drafts.count, 1)
+        let draft = try XCTUnwrap(book.ingest.drafts.first)
+        XCTAssertFalse(draft.recognitionFailed)
+        XCTAssertTrue(draft.pieces.isEmpty)
+        XCTAssertNil(draft.item.bbox)
+        XCTAssertTrue(book.ingest.canSave)
+
+        Capture.wrapped = false
         Capture.echoKey = true
         let echoed = await client.recognizeSingle(imageData: image)
         XCTAssertNil(echoed, "回包包含密钥时整单丢弃")

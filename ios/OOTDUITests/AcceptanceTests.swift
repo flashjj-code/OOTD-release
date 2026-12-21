@@ -497,8 +497,10 @@ final class AcceptanceTests: XCTestCase {
         tap(save, "seed-two-items-through-ingest", toast: "已放进衣橱 · 2 件")
         gone(button("ingest-close"), "seed-sheet-dismissed")
         assertCards(2)
+        let titleFrame = app.staticTexts["衣橱"].firstMatch.frame
         openClosetMenu("start-multiselect-menu")
         tapClosetMenuItem("选择", "start-multiselect")
+        assertSelectionHeader("衣橱", prefix: "closet", original: titleFrame)
         for index in 0..<2 { tap(card(at: index), "select-\(index)") }
         visible(text("2 件"), "two-selected")
         tap(cancelButton(), "leave-multiselect")
@@ -573,6 +575,18 @@ final class AcceptanceTests: XCTestCase {
         XCTAssertTrue(waitUntil(Wait.cards) { self.app.buttons.matching(identifier: "look-card").count == 1 },
                       "灵感页入库后灵感库应新增 1 套")
         captureEvidence("library-one-look")
+        let titleFrame = app.staticTexts["灵感库"].firstMatch.frame
+        let more = moreMenuButton("look-more-menu")
+        XCTAssertTrue(waitUntil(Wait.menu) { self.isOnScreen(more) })
+        tapWindowCenter(of: more)
+        guard let select = waitForChoice("选择", timeout: Wait.menu) else {
+            XCTFail("灵感库菜单缺少选择")
+            return
+        }
+        tap(select, "select-looks")
+        assertSelectionHeader("灵感库", prefix: "look", original: titleFrame)
+        tap(button("look-select-cancel"), "cancel-look-selection")
+        XCTAssertTrue(waitUntil(Wait.menu) { self.hasVisibleMoreMenu("look-more-menu") })
         tap(button("衣橱"), "switch-to-wardrobe")
         visible(text("暂无单品"), "wardrobe-untouched")
         XCTAssertEqual(cards.count, 0, "灵感页入库不应写进衣橱")
@@ -1793,6 +1807,20 @@ final class AcceptanceTests: XCTestCase {
             captureInteractionFailure(close, reason: "upload-did-not-open")
             XCTFail("Selecting synthetic photos did not open the upload sheet")
         }
+    }
+
+    private func assertSelectionHeader(_ title: String, prefix: String, original: CGRect) {
+        let cancel = app.buttons[prefix + "-select-cancel"].firstMatch
+        XCTAssertTrue(cancel.waitForExistence(timeout: Wait.menu))
+        let frame = app.staticTexts[title].firstMatch.frame
+        XCTAssertFalse(original.isEmpty)
+        XCTAssertEqual(frame.minX, original.minX, accuracy: 1)
+        XCTAssertEqual(frame.minY, original.minY, accuracy: 1)
+        XCTAssertEqual(frame.height, original.height, accuracy: 1)
+        XCTAssertEqual(frame.width, original.width, accuracy: 1)
+        XCTAssertEqual(cancel.frame.midY, frame.midY, accuracy: 3)
+        XCTAssertGreaterThan(cancel.frame.midX, app.frame.width * 0.75)
+        XCTAssertTrue(cancel.isHittable)
     }
 
     /// U1/U2：点加号后连线元素 `add-photos-line` 出现、目标文案正确、形态为 line/highlight、

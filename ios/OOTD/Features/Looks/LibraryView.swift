@@ -215,39 +215,27 @@ struct LibraryView: View {
         .paperPage()
     }
 
-    /// 顶部表头：普通态是大标题「灵感库」+ 更多菜单 + 齿轮；
-    /// 选择态整体替换为「取消 / 已选 N 张 / 右侧留白」选择条（N=0 不显示已选文案），
-    /// 下方仍显示大标题「灵感库」，菜单与齿轮隐藏。
-    @ViewBuilder private var header: some View {
-        if book.lookSelecting {
-            VStack(spacing: 8) {
-                ZStack {
-                    HStack {
-                        Button {
-                            book.lookSelecting = false
-                            book.lookSelection.removeAll()
-                            deleteFailure = ""
-                        } label: {
-                            Text("取消")
-                                .font(Magazine.sans(11))
-                                .foregroundStyle(Color.ink)
-                                .target()
-                        }
-                        .accessibilityIdentifier("look-select-cancel")
-                        Spacer()
-                    }
-                    if !book.lookSelection.isEmpty {
-                        Text("已选 \(book.lookSelection.count) 张")
-                            .font(Magazine.sans(11)).foregroundStyle(Color.captionInk)
-                    }
+    private var header: some View {
+        HStack(spacing: 2) {
+            Text("灵感库").font(Magazine.serif(34)).tracking(1.2).lineLimit(1).fixedSize()
+            Spacer()
+            if book.lookSelecting {
+                if !book.lookSelection.isEmpty {
+                    Text("已选 \(book.lookSelection.count) 张")
+                        .font(Magazine.sans(11)).foregroundStyle(Color.captionInk)
                 }
-                Text("灵感库").font(Magazine.serif(34)).tracking(1.2)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-        } else {
-            HStack(spacing: 2) {
-                Text("灵感库").font(Magazine.serif(34)).tracking(1.2)
-                Spacer()
+                Button {
+                    book.lookSelecting = false
+                    book.lookSelection.removeAll()
+                    deleteFailure = ""
+                } label: {
+                    Text("取消")
+                        .font(Magazine.sans(11))
+                        .foregroundStyle(Color.ink)
+                        .target()
+                }
+                .accessibilityIdentifier("look-select-cancel")
+            } else {
                 Menu {
                     Button("选择") {
                         deleteFailure = ""

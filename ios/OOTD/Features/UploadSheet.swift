@@ -231,8 +231,7 @@ final class Ingest: ObservableObject {
 
     // MARK: - 识别分派
 
-    /// 按去向识别：灵感页只 `recognizeLook`；衣橱页单张先 `classify`（multi → 拆多件，item/look → 单品），
-    /// 多张每张一件（现状）。`service == nil`（识图未开启）不分类、不报失败，直接进手动表单。
+    /// 灵感页识别穿搭，衣橱页每张只填一件，用户打开拆分后才识别多件。
     private func recognizeDestination() async {
         let service = makeService()
         switch destination {
@@ -778,15 +777,6 @@ struct AddPhotos: View {
                         .overlay(Circle().strokeBorder(Color.hairlineStrong, lineWidth: 1))
                         .target()
                 }
-            }
-            // 当前页去向的常驻可见反馈（复审 ③）：小箭头永远指向本次会存的标签；
-            // 点加号后的 2 秒里加深，兼作连线/高亮被吞时的退化形态。
-            .overlay(alignment: .bottom) {
-                Image(systemName: book.addDestination == .look ? "chevron.left" : "chevron.right")
-                    .font(.system(size: 8, weight: .light))
-                    .foregroundStyle(book.addingDestination == nil ? Color.ink.opacity(0.45) : Color.ink)
-                    .offset(y: 6)
-                    .accessibilityHidden(true)
             }
         }
         .buttonStyle(.plain)
