@@ -294,7 +294,7 @@ struct CloudVisionClient: VisionService, Sendable {
             }
         }
         return candidates.first { object in
-            object.keys.contains { ["pieces", "slots", "layers", "style_type", "styleType", "item", "garment"].contains($0) }
+            object.keys.contains { ["pieces", "slots", "items", "garments", "layers", "style_type", "styleType", "item", "garment"].contains($0) }
         } ?? candidates.first
     }
 

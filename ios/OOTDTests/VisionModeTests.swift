@@ -308,5 +308,6 @@ final class VisionModeTests: XCTestCase {
         XCTAssertEqual(VisionFailureStage.timeout.promptTag, "［超时］")
         XCTAssertEqual(VisionFailureStage.parse.promptTag, "［解析］")
         XCTAssertEqual(VisionFailureStage.validation.promptTag, "［校验］")
+        XCTAssertEqual(VisionFailureStage.unknown.promptTag, "")
     }
 }

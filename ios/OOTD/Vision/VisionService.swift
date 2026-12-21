@@ -53,7 +53,7 @@ enum VisionFailureStage: String, Equatable, Sendable {
     case parse = "解析"
     case validation = "校验"
     case unknown = "识别"
-    var promptTag: String { "［" + rawValue + "］" }
+    var promptTag: String { self == .unknown ? "" : "［" + rawValue + "］" }
 }
 
 protocol VisionService: Sendable {
