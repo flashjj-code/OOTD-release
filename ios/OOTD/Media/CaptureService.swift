@@ -64,6 +64,8 @@ struct CaptureService {
     func saveItem(_ garment: Garment,
                   from photo: PreparedPhoto,
                   fault: FaultInjection? = nil) throws -> String {
+        // 空颜色不能在归一化时被替换为灰色，合法的手动色值仍走原路径。
+        guard Garment.filled(garment.color_name) || Garment.filled(garment.color_hex) else { throw AppFailure.invalid }
         var garment = garment
         Self.normalizeColor(&garment)
         guard garment.valid else { throw AppFailure.invalid }
@@ -92,9 +94,9 @@ struct CaptureService {
                   season: String,
                   from photo: PreparedPhoto,
                   fault: FaultInjection? = nil) throws -> String {
-        guard !slots.isEmpty else { throw AppFailure.invalid }
+        guard !slots.isEmpty, slots.allSatisfy({ $0.valid && Garment.filled($0.layer) }) else { throw AppFailure.invalid }
         var slotDrafts = [SlotDraft]()
-        for original in slots where original.valid {
+        for original in slots {
             var slot = original
             Self.normalizeColor(&slot)
             let color: ColorValue

@@ -95,15 +95,16 @@ extension AIService {
         return try await capture(input) { batch, photo, vision, jpeg in
             let result = try await batch.withTimeout { await vision.recognizeLook(imageData: jpeg) }
             guard let result, !result.slots.isEmpty else { throw AIFailure.vision }
-            let slots = try result.slots.map { slot -> Garment in
-                guard EngineLayers.all.contains(slot.layer), Garment.filled(slot.styleType),
+            let slots = result.slots.compactMap { slot -> Garment? in
+                guard EngineLayers.all.contains(slot.layer), Garment.filled(slot.styleType), Garment.filled(slot.colorName),
                       (try? ColorEngine.color(name: slot.colorName, hex: slot.colorHex)) != nil else {
-                    throw AIFailure.vision
+                    return nil
                 }
                 let fit = Garment.filled(slot.fit) ? slot.fit : "常规"
                 return Garment(layer: slot.layer, layers: [slot.layer], style_type: slot.styleType,
                                fit: fit, color_name: slot.colorName, color_hex: slot.colorHex)
             }
+            guard !slots.isEmpty else { throw AIFailure.vision }
             try batch.check()
             _ = try AIAccess.checked(store, write: true)
             let chosen = season ?? settings.season
@@ -128,7 +129,10 @@ extension AIService {
                 ["layer": $0.layer, "styleType": $0.styleType, "colorName": $0.colorName]
             }
             let count = summary.isEmpty ? slots.count : summary.count
-            return (["lookId": lookID, "slots": summary], "已存为灵感 · \(count) 件单品")
+            let skipped = result.slots.count - slots.count
+            let partial = skipped > 0 ? "，跳过 \(skipped) 件，可在 App 内补充" : ""
+            let warning = result.sourceCount > result.slots.count ? "，可能有漏件" : ""
+            return (["lookId": lookID, "slots": summary], "已存为灵感 · \(count) 件单品" + partial + warning)
         }
     }
 
@@ -148,16 +152,18 @@ extension AIService {
             try batch.check()
             if multi {
                 let result: CaptureService.PiecesResult
+                let sourceCount: Int
                 do {
                     let recognized = try await batch.withTimeout { await vision.recognizeMulti(imageData: jpeg) }
                     let pieces = Array((recognized ?? []).prefix(12))
                     guard !pieces.isEmpty else { throw AIFailure.vision }
+                    sourceCount = pieces.first?.sourceCount ?? pieces.count
                     try batch.check()
                     _ = try AIAccess.checked(store, write: true)
                     let garments = pieces.map { piece in
                         Garment(layers: EngineLayers.normalize(piece.layers), style_type: piece.styleType,
                                 fit: piece.fit, color_name: piece.colorName, color_hex: piece.colorHex,
-                                bbox: piece.bbox)
+                                bbox: piece.bbox.isEmpty ? nil : piece.bbox)
                     }
                     result = try batch.deliver {
                         try CaptureService(store: store, media: store.media)
@@ -181,7 +187,7 @@ extension AIService {
                 for item in saved { AIServiceProvider.enqueue(item.id, store: store) }
                 let skipped = result.skipped.map { ["reason": $0] }
                 return (["items": saved.map(itemJSON), "count": saved.count, "skipped": skipped],
-                        "已存进衣橱 · \(saved.count) 件")
+                        "已存进衣橱 · \(saved.count) 件" + (sourceCount > saved.count ? "，可能有漏件" : ""))
             }
             let recognized = try await batch.withTimeout { await vision.recognizeSingle(imageData: jpeg) }
             guard let item = recognized else { throw AIFailure.vision }

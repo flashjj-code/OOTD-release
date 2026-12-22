@@ -35,6 +35,7 @@ struct PhotoDeleteFlow: View {
     @State private var camera = false
     @State private var captured: UIImage?
     @State private var didAutoStart = false
+    @State private var work: Task<Void, Never>?
 
     init(onDeleted: @escaping (DeleteSubmitOutcome) -> Void,
          onFallbackToMultiSelect: @escaping () -> Void = {}) {
@@ -74,7 +75,7 @@ struct PhotoDeleteFlow: View {
         .fullScreenCover(isPresented: $camera, onDismiss: {
             if let image = captured {
                 captured = nil
-                Task { await start(with: image) }
+                launch { await start(with: image) }
             }
         }) {
             DeleteCamera { image in
@@ -95,7 +96,7 @@ struct PhotoDeleteFlow: View {
             topBar(closeEnabled: true)
             Spacer()
             Button {
-                Task { await openCamera() }
+                launch { await openCamera() }
             } label: {
                 Text("拍照")
                     .font(Magazine.sans(12)).tracking(1.6).foregroundStyle(Color.paper)
@@ -151,7 +152,7 @@ struct PhotoDeleteFlow: View {
                     .font(Magazine.serif(15)).tracking(0.6).foregroundStyle(Color.ink)
                     .accessibilityIdentifier("photo-delete-failure")
                 Button {
-                    Task { await retry() }
+                    launch { await retry() }
                 } label: {
                     Text("重新识别")
                         .font(Magazine.sans(12)).tracking(1.4).foregroundStyle(Color.paper)
@@ -227,21 +228,32 @@ struct PhotoDeleteFlow: View {
     }
     #endif
 
+    private func launch(_ operation: @escaping @MainActor () async -> Void) {
+        work?.cancel()
+        work = Task { @MainActor in
+            guard !Task.isCancelled else { return }
+            await operation()
+        }
+    }
+
     private func loadSelection() {
         guard let pick = selection.first else { return }
         selection = []
         phase = .recognizing
-        Task {
+        launch {
             guard let file = try? await pick.loadTransferable(type: PickedPhoto.self) else {
+                guard !Task.isCancelled else { return }
                 phase = .failed("识别失败")
                 return
             }
             let url = file.url
             defer { try? FileManager.default.removeItem(at: url) }
+            guard !Task.isCancelled else { return }
             do {
                 let data = try Data(contentsOf: url)
                 await start(with: data)
             } catch {
+                guard !Task.isCancelled else { return }
                 phase = .failed("识别失败")
             }
         }
@@ -252,6 +264,7 @@ struct PhotoDeleteFlow: View {
         let decision = await PhotoDeleteCameraGate.evaluate(
             isCameraAvailable: UIImagePickerController.isSourceTypeAvailable(.camera),
             requestAccess: { await AVCaptureDevice.requestAccess(for: .video) })
+        guard !Task.isCancelled else { return }
         if let failure = PhotoDeleteCameraGate.failureMessage(for: decision) {
             phase = .failed(failure)
             return
@@ -265,6 +278,7 @@ struct PhotoDeleteFlow: View {
             let photo = try await scratch.prepareAsync(data: data, media: book.media)
             await recognize(using: photo)
         } catch {
+            guard !Task.isCancelled else { return }
             phase = .failed("识别失败")
         }
     }
@@ -275,30 +289,37 @@ struct PhotoDeleteFlow: View {
             let photo = try await scratch.prepareAsync(image: image, media: book.media)
             await recognize(using: photo)
         } catch {
+            guard !Task.isCancelled else { return }
             phase = .failed("识别失败")
         }
     }
 
     /// 重试：复用已 prepared（不重复落临时三档、不留旧图孤儿）；仅无 prepared 时用原图字节重新 prepare。
     private func retry() async {
+        phase = .recognizing
         do {
             if let photo = try await scratch.prepareForRetryAsync(media: book.media) {
                 await recognize(using: photo)
             } else {
+                guard !Task.isCancelled else { return }
                 phase = .source
             }
         } catch {
+            guard !Task.isCancelled else { return }
             phase = .failed("识别失败")
         }
     }
 
     private func recognize(using photo: PreparedPhoto) async {
+        guard !Task.isCancelled, scratch.prepared?.id == photo.id else { return }
         phase = .recognizing
         guard let service = visionService() else {
             phase = .failed("识图未开启，请在设置里开启识图")
             return
         }
-        guard let data = try? await ImagePipeline.downsampledJPEGAsync(url: photo.previewURL, edge: 1024, quality: 0.8) else {
+        let data = try? await ImagePipeline.downsampledJPEGAsync(url: photo.previewURL, edge: 1024, quality: 0.8)
+        guard !Task.isCancelled, scratch.prepared?.id == photo.id else { return }
+        guard let data else {
             phase = .failed("识别失败")
             return
         }
@@ -306,7 +327,14 @@ struct PhotoDeleteFlow: View {
             phase = .failed("本机识图不支持拍照批量删除，请切换云端识图")
             return
         }
-        let result = await service.recognizeMulti(imageData: data)
+        let cloud = service as? CloudVisionClient
+        let result: [RecognizedPiece]?
+        if let cloud {
+            result = await cloud.recognizePhotoDelete(imageData: data)
+        } else {
+            result = await service.recognizeMulti(imageData: data)
+        }
+        guard !Task.isCancelled, scratch.prepared?.id == photo.id else { return }
         guard let result, !result.isEmpty else {
             phase = .failed("合照识别失败\(service.lastFailureStage.promptTag)，请重试或检查图片")
             return
@@ -316,16 +344,76 @@ struct PhotoDeleteFlow: View {
         do {
             items = try book.deleteCandidates()
         } catch {
+            guard !Task.isCancelled else { return }
             phase = .failed(DeleteListNotice.readFailure)
             return
         }
-        let newRows = DeleteConfirmBuilder.photo(pieces: result, items: items)
+        let newRows: [DeleteConfirmRow]
+        if let cloud, cloud.usesPresetRouting {
+            let confirmed = await PhotoConfirmationRun.run(pieces: result, items: items) { piece, ids in
+                guard scratch.prepared?.id == photo.id else { return nil }
+                return await comparison(data, piece: piece, ids: ids, items: items)
+            } confirm: { jpeg, ids, deadline in
+                guard scratch.prepared?.id == photo.id else { return nil }
+                return await cloud.confirmPhoto(jpeg: jpeg, ids: ids, deadline: deadline)
+            }
+            guard !Task.isCancelled, scratch.prepared?.id == photo.id else { return }
+            newRows = PhotoConfirmation.rows(pieces: result, items: items, confirmed: confirmed)
+        } else {
+            newRows = DeleteConfirmBuilder.photo(pieces: result, items: items)
+        }
+        guard !Task.isCancelled, scratch.prepared?.id == photo.id else { return }
         // 裁切缩略图：后台批量裁切（原图只解码一次），每个临时裁切文件读完即删（成功/失败路径都不留孤儿）。
         let thumbs = await scratch.croppedThumbnailsAsync(from: photo, pieces: result, media: book.media)
+        guard !Task.isCancelled, scratch.prepared?.id == photo.id else { return }
         rows = newRows
         snapshotItems = items
         thumbnails = thumbs
         phase = .confirming
+    }
+
+    private func comparison(_ data: Data, piece: RecognizedPiece, ids: [String],
+                            items: [WardrobeItem]) async -> Data? {
+        guard let source = UIImage(data: data)?.cgImage else { return nil }
+        let query: UIImage
+        if piece.bbox.isEmpty {
+            query = UIImage(cgImage: source)
+        } else {
+            let b = piece.bbox
+            guard b.count == 4, b.allSatisfy({ $0.isFinite }) else { return nil }
+            let w = Double(source.width), h = Double(source.height)
+            let rect = CGRect(x: b[0]*w, y: b[1]*h, width: b[2]*w, height: b[3]*h)
+            guard let crop = source.cropping(to: rect) else { return nil }
+            query = UIImage(cgImage: crop)
+        }
+        var pictures = [query]
+        let root = book.media.mediaRoot.resolvingSymlinksInPath().standardizedFileURL.path + "/"
+        for id in ids {
+            guard !Task.isCancelled, let item = items.first(where: { $0.id == id }) else { return nil }
+            let url = book.media.url(for: item.previewImagePath).standardizedFileURL.resolvingSymlinksInPath()
+            guard url.path.hasPrefix(root),
+                  let jpeg = try? await ImagePipeline.downsampledJPEGAsync(url: url, edge: 1024, quality: 0.8),
+                  let picture = UIImage(data: jpeg) else { return nil }
+            pictures.append(picture)
+        }
+        guard !Task.isCancelled else { return nil }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 1024, height: 1024), format: format)
+        return renderer.jpegData(withCompressionQuality: 0.9) { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 1024, height: 1024))
+            for (i, picture) in pictures.enumerated() {
+                let x = CGFloat(i % 2 * 512), y = CGFloat(i / 2 * 512)
+                let rect = CropBox.fittedImage(picture.size, in: CGSize(width: 488, height: 462))
+                picture.draw(in: rect.offsetBy(dx: x + 12, dy: y + 44))
+                UIColor.gray.setStroke()
+                context.cgContext.stroke(CGRect(x: x, y: y, width: 511, height: 511))
+                (String(i) as NSString).draw(at: CGPoint(x: x + 12, y: y + 2),
+                    withAttributes: [.font: UIFont.systemFont(ofSize: 34), .foregroundColor: UIColor.black])
+            }
+        }
     }
 
     /// 验收模式复用 `FixtureVision` 注入；生产走 `VisionFactory`（与 Ingest 同源，读最新设置与 Keychain）。
@@ -343,6 +431,8 @@ struct PhotoDeleteFlow: View {
 
     /// 清理本次识别用的临时三档与裁切临时文件，避免孤儿文件（成功/取消/失败退出统一走这里，幂等）。
     private func cleanup() {
+        work?.cancel()
+        work = nil
         scratch.discard(media: book.media)
         rows = []
         snapshotItems = []
@@ -393,7 +483,7 @@ final class PhotoDeleteScratch {
         discardPrepared(media: media)
         rawData = data
         let photo = try await ImagePipeline.prepareAsync(data: data, store: media)
-        prepared = photo
+        try keepIfActive(photo, media: media)
         return photo
     }
 
@@ -402,8 +492,16 @@ final class PhotoDeleteScratch {
         discardPrepared(media: media)
         rawData = nil
         let photo = try await ImagePipeline.prepareAsync(image: image, store: media)
-        prepared = photo
+        try keepIfActive(photo, media: media)
         return photo
+    }
+
+    private func keepIfActive(_ photo: PreparedPhoto, media: MediaStore) throws {
+        if Task.isCancelled {
+            media.removeFiles([photo.originalURL, photo.previewURL, photo.thumbURL].map { media.relativePath(for: $0) })
+            throw CancellationError()
+        }
+        prepared = photo
     }
 
     /// 重试：优先复用已 prepared（不重复落临时文件）；仅无 prepared 时后台重新 prepare。
@@ -417,10 +515,11 @@ final class PhotoDeleteScratch {
     func croppedThumbnailsAsync(from photo: PreparedPhoto,
                                 pieces: [RecognizedPiece],
                                 media: MediaStore) async -> [String: UIImage] {
-        let bboxes = pieces.map { CropBox.clamp($0.bbox) }
+        let indices = pieces.indices.filter { !pieces[$0].bbox.isEmpty }
+        let bboxes = indices.map { CropBox.clamp(pieces[$0].bbox) }
         let results = await ImagePipeline.cropBatch(originalURL: photo.originalURL, bboxes: bboxes)
         var thumbs = [String: UIImage]()
-        for (index, result) in results.enumerated() {
+        for (index, result) in zip(indices, results) {
             guard case .success(let cropped) = result else { continue }
             if let image = UIImage(contentsOfFile: cropped.thumbURL.path) {
                 thumbs["piece-\(index)"] = image
@@ -435,7 +534,7 @@ final class PhotoDeleteScratch {
     /// 识别件的裁切缩略图：落临时裁切文件 → 解码成内存图 → 立刻清理裁切临时文件（成功/失败都不留）。
     func croppedThumbnails(from photo: PreparedPhoto, pieces: [RecognizedPiece], media: MediaStore) -> [String: UIImage] {
         var thumbs = [String: UIImage]()
-        for (index, piece) in pieces.enumerated() {
+        for (index, piece) in pieces.enumerated() where !piece.bbox.isEmpty {
             guard let cropped = try? ImagePipeline.crop(originalURL: photo.originalURL,
                                                          bbox: CropBox.clamp(piece.bbox),
                                                          store: media) else { continue }

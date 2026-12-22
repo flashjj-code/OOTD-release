@@ -33,14 +33,14 @@ struct LocalServerVisionClient: VisionService, Sendable {
         guard let created = await send("wardrobe/analyze", imageData: imageData, timeout: 30),
               let draft = await settled(created, timeout: 30),
               let suggestion = draft["suggestion"] as? [String: Any] else { return nil }
-        return sanitizeGarment(suggestion)
+        return sanitizeGarment(suggestion, keepPartial: false)
     }
 
     func recognizeLook(imageData: Data) async -> RecognizedLook? {
         guard let created = await send("looks/analyze", imageData: imageData, timeout: 30),
               let draft = await settled(created, timeout: 30),
               let suggestion = draft["suggestion"] as? [String: Any] else { return nil }
-        return sanitizeLook(suggestion)
+        return sanitizeLook(suggestion, keepPartial: false)
     }
 
     /// 旧后端没有多件拆解的兼容接口，直接给 nil，调用方转手动编辑且不丢图。

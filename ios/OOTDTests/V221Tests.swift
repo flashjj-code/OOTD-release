@@ -10,15 +10,17 @@ final class V221Tests: XCTestCase {
         let kind: ClassifyKind
         let garment: RecognizedGarment?
         let pieces: [RecognizedPiece]
-        init(kind: ClassifyKind, garment: RecognizedGarment?, pieces: [RecognizedPiece] = []) {
+        let look: RecognizedLook?
+        init(kind: ClassifyKind, garment: RecognizedGarment?, pieces: [RecognizedPiece] = [], look: RecognizedLook? = nil) {
             self.kind = kind
             self.garment = garment
             self.pieces = pieces
+            self.look = look
         }
         func classify(imageData: Data) async -> ClassifyKind { kind }
         func recognizeSingle(imageData: Data) async -> RecognizedGarment? { garment }
         func recognizeMulti(imageData: Data) async -> [RecognizedPiece]? { pieces }
-        func recognizeLook(imageData: Data) async -> RecognizedLook? { nil }
+        func recognizeLook(imageData: Data) async -> RecognizedLook? { look }
         func testConnection() async -> VisionTestResult { .ok }
     }
 
@@ -118,6 +120,87 @@ final class V221Tests: XCTestCase {
         XCTAssertTrue(split.pieces.allSatisfy { $0.layer == nil })
         await ingest.toggleSplit()
         XCTAssertEqual(ingest.drafts.first?.item.layers, ["bottom"])
+    }
+
+    @MainActor
+    func testUnnamedDraftMustBeCompletedBeforeSave() async throws {
+        let book = try makeBook()
+        let one = try XCTUnwrap(sanitizeGarment(["style_type": "", "layer": "bottom", "color": "浅蓝色"]))
+        let ingest = book.ingest
+        ingest.serviceOverride = MockVision(kind: .item, garment: one)
+        await ingest.prepare([], camera: fakeCameraImage())
+        let draft = try XCTUnwrap(ingest.drafts.first)
+        XCTAssertEqual(draft.item.layers, ["bottom"])
+        XCTAssertEqual(draft.item.color_name, "浅蓝色")
+        XCTAssertFalse(ingest.canSave)
+        ingest.drafts[0].item.style_type = "短裤"
+        XCTAssertTrue(ingest.canSave)
+    }
+
+    @MainActor
+    func testLookEmptyTemplateIsNotAnOmission() async throws {
+        let book = try makeBook()
+        let look = try XCTUnwrap(sanitizeLook(["slots": [
+            ["layer":"bottom"], ["style":"衬衫","layer":"inner","color":"白色"]
+        ]]))
+        let ingest = book.ingest
+        ingest.begin(destination: .look)
+        ingest.serviceOverride = MockVision(kind: .look, garment: nil, look: look)
+        await ingest.prepare([], camera: fakeCameraImage())
+        XCTAssertNil(ingest.missingFields)
+        XCTAssertTrue(ingest.canSave)
+        let text = #"{"slots":[{"layer":"inner","style":"衬衫","style":"衬衫","color":"白色"}]}"#
+        let loss = try XCTUnwrap(CloudVisionClient.parseModelObject(text).flatMap(sanitizeLook))
+        ingest.begin(destination: .look)
+        ingest.serviceOverride = MockVision(kind: .look, garment: nil, look: loss)
+        await ingest.prepare([], camera: fakeCameraImage())
+        XCTAssertEqual(ingest.missingFields, "可能有漏件")
+        XCTAssertTrue(ingest.canSave)
+    }
+
+    @MainActor
+    func testColorOnlyLookNeedsStyleAndActualLayer() async throws {
+        let book = try makeBook()
+        let look = try XCTUnwrap(sanitizeLook(["slots": [["style_type": "", "color": "白色"]]]))
+        let ingest = book.ingest
+        ingest.begin(destination: .look)
+        ingest.serviceOverride = MockVision(kind: .look, garment: nil, look: look)
+        await ingest.prepare([], camera: fakeCameraImage())
+        let slot = try XCTUnwrap(ingest.drafts.first?.slots.first)
+        XCTAssertEqual(slot.layer, "")
+        XCTAssertNil(slot.layers)
+        XCTAssertFalse(ingest.canSave)
+        XCTAssertEqual(ingest.missingFields, "请补填款式、功能层")
+        ingest.drafts[0].slots[0].style_type = "衬衫"
+        XCTAssertEqual(ingest.missingFields, "请补填功能层")
+        XCTAssertFalse(ingest.canSave)
+        ingest.drafts[0].slots[0].layer = "inner"
+        XCTAssertTrue(ingest.canSave)
+    }
+
+    @MainActor
+    func testManualLayerAndMissingCropBlockSaveUntilEdited() async throws {
+        let book = try makeBook()
+        let ingest = book.ingest
+        let raw = ["style": "基本款", "color": "白色", "layer": "unknown"]
+        let one = try XCTUnwrap(sanitizeGarment(raw))
+        let pieces = try XCTUnwrap(sanitizePieces(["pieces": [raw]]))
+        ingest.serviceOverride = MockVision(kind: .item, garment: one, pieces: pieces)
+        await ingest.prepare([], camera: fakeCameraImage())
+        XCTAssertFalse(ingest.canSave)
+        let draft = try XCTUnwrap(ingest.drafts.first)
+        XCTAssertFalse(draft.recognitionFailed)
+        XCTAssertEqual(draft.item.style_type, "基本款")
+        XCTAssertEqual(draft.item.layers, [])
+        ingest.drafts[0].item.layers = ["inner"]
+        XCTAssertTrue(ingest.canSave)
+        await ingest.toggleSplit()
+        let piece = try XCTUnwrap(ingest.drafts.first?.pieces.first)
+        XCTAssertNil(piece.bbox)
+        ingest.drafts[0].pieces[0].layers = ["inner"]
+        XCTAssertFalse(ingest.canSave)
+        ingest.drafts[0].pieces[0].bbox = CropBox.move([], corner: 4, dx: 0.05, dy: 0)
+        XCTAssertTrue(ingest.canSave)
     }
 
     @MainActor
@@ -312,10 +395,19 @@ final class V221Tests: XCTestCase {
             static var lastURL: URL?
             static var echoKey = false
             static var wrapped = false
+            static var status = 200
+            static var timeout = false
+            static var choice: String?
+            static var seconds: TimeInterval = 0
             override class func canInit(with request: URLRequest) -> Bool { true }
             override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
             override func startLoading() {
                 Self.lastURL = request.url
+                Self.seconds = request.timeoutInterval
+                if Self.timeout {
+                    client?.urlProtocol(self, didFailWithError: URLError(.timedOut))
+                    return
+                }
                 Self.lastBody = Self.body(of: request)
                 var garment: [String: Any] = [
                     "style_type": "衬衫", "color_name": "白色", "color_hex": "#fbfaf7", "layers": ["inner"],
@@ -326,8 +418,11 @@ final class V221Tests: XCTestCase {
                     garment = ["pieces": [[:], garment]]
                 }
                 let content = String(decoding: try! JSONSerialization.data(withJSONObject: garment), as: UTF8.self)
-                let data = try! JSONSerialization.data(withJSONObject: ["choices": [["message": ["content": content]]]])
-                let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                let data = try! JSONSerialization.data(withJSONObject: [
+                    "model": "glm-4.1v-thinking-flash",
+                    "choices": [["finish_reason": "stop", "message": ["content": Self.choice ?? content]]]
+                ])
+                let response = HTTPURLResponse(url: request.url!, statusCode: Self.status, httpVersion: nil, headerFields: nil)!
                 client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
                 client?.urlProtocol(self, didLoad: data)
                 client?.urlProtocolDidFinishLoading(self)
@@ -373,7 +468,77 @@ final class V221Tests: XCTestCase {
 
         Capture.wrapped = true
         defer { Capture.wrapped = false }
+        func checkRequest(_ model: String, first: String = "text", prompt: String? = nil) throws {
+            let data = try XCTUnwrap(Capture.lastBody)
+            let root = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            XCTAssertEqual(root["model"] as? String, model)
+            let messages = root["messages"] as? [[String: Any]]
+            let parts = messages?.first?["content"] as? [[String: Any]]
+            XCTAssertEqual(parts?.first?["type"] as? String, first)
+            if let prompt { XCTAssertEqual(parts?.first?["text"] as? String, prompt) }
+            XCTAssertEqual(Capture.seconds, 25)
+        }
+        _ = await client.recognizeLook(imageData: image)
+        try checkRequest("glm-4v-flash")
+        _ = await client.recognizePhotoDelete(imageData: image)
+        try checkRequest("glm-4v-flash")
+        Capture.choice = #"{"match":2}"#
+        let confirmed = await client.confirmPhoto(jpeg: image, ids: ["a", "b"])
+        XCTAssertEqual(confirmed, "b")
+        try checkRequest("glm-4.1v-thinking-flash", first: "image_url")
+        Capture.lastBody = nil
+        let cancelled = Task { () -> String? in
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await client.confirmPhoto(jpeg: image, ids: ["a", "b"])
+        }
+        let choice = await cancelled.value
+        XCTAssertNil(choice)
+        XCTAssertNil(Capture.lastBody)
+        Capture.status = 429
+        let limited = await client.confirmPhoto(jpeg: image, ids: ["a", "b"])
+        XCTAssertNil(limited)
+        Capture.status = 200
+        Capture.timeout = true
+        let expired = await client.confirmPhoto(jpeg: image, ids: ["a", "b"])
+        XCTAssertNil(expired)
+        Capture.timeout = false
+        Capture.choice = nil
+        for preset in VisionProviderPreset.all {
+            let custom = CloudVisionClient(config: VisionConfig(enabled: true, provider: preset.id,
+                baseURL: preset.baseURL, model: "custom", apiKey: "sk-test"), session: session)
+            XCTAssertFalse(custom.usesPresetRouting)
+            _ = await custom.recognizeMulti(imageData: image)
+            try checkRequest("custom", prompt: VisionPrompt.legacyMulti)
+            _ = await custom.recognizeSingle(imageData: image)
+            try checkRequest("custom", prompt: VisionPrompt.legacySingle)
+            XCTAssertEqual(Capture.lastURL?.host, URL(string: preset.baseURL)?.host)
+            Capture.lastBody = nil
+            let skipped = await custom.confirmPhoto(jpeg: image, ids: ["a"])
+            XCTAssertNil(skipped)
+            XCTAssertNil(Capture.lastBody)
+        }
+        for preset in [VisionProviderPreset.bailian, .zhipu] {
+            let model = preset.id == "zhipu" ? "glm-4.1v-thinking-flash" : "qwen-vl-plus"
+            let other = CloudVisionClient(config: VisionConfig(enabled: true, provider: preset.id,
+                baseURL: preset.baseURL, model: model, apiKey: "sk-test"), session: session)
+            for coat in [#"{"style":"大衣","layer":"outer","color":"黑色","bbox":[0,0,400,1000]}"#,
+                         #"{"style":"大衣","layer":"上衣","color":"黑色","bbox":[0,0,0.4,1]}"#] {
+                Capture.choice = #"[\#(coat),{"style":"牛仔裤","layer":"bottom","color":"黑色","bbox":[0.5,0,0.5,1]}]"#
+                let response = await other.recognizePhotoDelete(imageData: image)
+                XCTAssertEqual(response?.map(\.styleType), ["牛仔裤"])
+                XCTAssertEqual(response?.first?.sourceCount, 0)
+                try checkRequest(model, prompt: VisionPrompt.legacyMulti)
+            }
+        }
+        Capture.choice = #"[{"style":"","layer":"outer","color":"黑色"},{"style":"牛仔裤","layer":"bottom","color":"黑色","bbox":[500,0,900,1000]}]"#
+        let photo = await client.recognizePhotoDelete(imageData: image)
+        let outfit = await client.recognizeLook(imageData: image)
+        XCTAssertEqual(photo?.map(\.styleType), ["","牛仔裤"])
+        XCTAssertEqual(outfit?.slots.map(\.styleType), ["","牛仔裤"])
+        XCTAssertEqual(photo?.last?.sourceCount, 2)
+        Capture.choice = nil
         let pieces = await client.recognizeMulti(imageData: image)
+        try checkRequest("glm-4.1v-thinking-flash", first: "image_url")
         let single = await client.recognizeSingle(imageData: image)
         XCTAssertEqual(pieces?.count, 1)
         XCTAssertEqual(single?.styleType, "衬衫")

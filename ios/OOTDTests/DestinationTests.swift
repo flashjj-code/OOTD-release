@@ -138,9 +138,12 @@ final class DestinationTests: XCTestCase {
         await ingest.toggleSplit()
         XCTAssertEqual(ingest.mode, "multi")
 
-        // 造一次保存失败：两件都缺裁切框（canSave 仍为真，savePieces 全跳过 → 抛错）。
+        // 缺框必须先手动调整。再给两个在 300px 原图上仅宽 15px 的框，触发实际裁切失败。
         ingest.drafts[0].pieces[0].bbox = nil
         ingest.drafts[0].pieces[1].bbox = nil
+        XCTAssertFalse(ingest.canSave)
+        ingest.drafts[0].pieces[0].bbox = [0, 0, 0.05, 0.5]
+        ingest.drafts[0].pieces[1].bbox = [0.5, 0, 0.05, 0.5]
         XCTAssertTrue(ingest.canSave)
         await ingest.save()
         XCTAssertFalse(ingest.notice.isEmpty, "保存失败要有提示")
@@ -534,6 +537,21 @@ final class DestinationTests: XCTestCase {
         _ = try capture.savePieces(pieces, from: photo)
         XCTAssertEqual(book.store.wardrobeItems().count, 3, "重试后正好 3 件")
         XCTAssertEqual(fileCounts(book), ["originals": 3, "previews": 3, "thumbs": 3])
+    }
+
+    func testIncompleteFieldsCannotBeSavedThroughCaptureService() throws {
+        let book = try makeBook()
+        let capture = CaptureService(store: book.store, media: book.media)
+        let photo = try preparedPhoto(book)
+        var partial = try XCTUnwrap(manualItem())
+        partial.color_name = ""
+        partial.color_hex = nil
+        XCTAssertThrowsError(try capture.saveItem(partial, from: photo))
+        let valid = Garment(layer: "outer", style_type: "风衣", color_name: "卡其色")
+        let empty = Garment(layer: "", style_type: "", color_name: "黑色")
+        XCTAssertThrowsError(try capture.saveLook(slots: [valid, empty], season: "winter", from: photo))
+        XCTAssertTrue(book.store.wardrobeItems().isEmpty)
+        XCTAssertTrue(book.store.allLooks().isEmpty)
     }
 
     /// 单件与灵感路径同样补偿：插库失败 → 无行、无图、原稿可重试。

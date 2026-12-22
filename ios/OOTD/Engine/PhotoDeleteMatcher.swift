@@ -45,7 +45,9 @@ struct PhotoDeleteMatch: Equatable, Sendable {
         hasCandidates && topCandidates.allSatisfy { !$0.colorMatched }
     }
     /// 唯一最高分且同色才默认勾选；并列最高分、异色低置信或无候选为 nil。
+    var requiresManualSelection = false
     var defaultItemId: String? {
+        guard !requiresManualSelection else { return nil }
         guard topCandidates.count == 1, let first = topCandidates.first, first.colorMatched else { return nil }
         return first.itemId
     }
@@ -81,7 +83,7 @@ enum PhotoDeleteMatcher {
     /// 单个识别件匹配：层兼容为必须；同色系加高分、异色低分；按分数降序稳定排序。
     static func match(piece: RecognizedPiece, items: [WardrobeItem], pieceIndex: Int = 0) -> PhotoDeleteMatch {
         let layers = EngineLayers.normalize(piece.layers)
-        guard !layers.isEmpty else { return .empty(pieceIndex: pieceIndex) }
+        guard !layers.isEmpty, !piece.colorName.isEmpty else { return .empty(pieceIndex: pieceIndex) }
         let pieceSubject = SimilaritySubject(id: "piece-\(pieceIndex)",
                                              styleType: normalizedStyle(piece.styleType),
                                              fit: normalizedFit(piece.fit),
@@ -130,7 +132,8 @@ enum PhotoDeleteMatcher {
                                  styleRelation: value.styleRelation,
                                  fitMatched: value.fitMatched)
         }
-        return PhotoDeleteMatch(pieceIndex: pieceIndex, candidates: candidates)
+        return PhotoDeleteMatch(pieceIndex: pieceIndex, candidates: candidates,
+                                requiresManualSelection: normalizedStyle(piece.styleType).isEmpty)
     }
 
     // MARK: - 规则细节（纯函数，供单测）

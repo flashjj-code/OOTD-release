@@ -380,6 +380,27 @@ final class AIScenarioTests: XCTestCase {
         }
     }
 
+    @MainActor func testInspirationSavesCompleteSlotsOnly() async throws {
+        try await scenario { store, file in
+            let partial = RecognizedSlot(layer: "bottom", styleType: "西裤", fit: "", colorName: "", colorHex: "")
+            let complete = ScenarioVision.defaultLook.slots[0]
+            AIServiceProvider.vision = { _ in ScenarioVision(look: RecognizedLook(season: nil, slots: [partial, complete])) }
+            let service = try AIServiceProvider.service(write: true)
+            let (object, message) = try await service.saveInspiration(file.data, season: nil)
+            let id = try XCTUnwrap(object["lookId"] as? String)
+            XCTAssertEqual(store.look(id: id)?.slots.count, 1)
+            XCTAssertTrue(message.contains("跳过 1 件"))
+            XCTAssertTrue(message.contains("App 内补充"))
+            AIServiceProvider.vision = { _ in ScenarioVision(look: RecognizedLook(season: nil, slots: [partial])) }
+            do {
+                _ = try await service.saveInspiration(file.data, season: nil)
+                XCTFail("全不完整必须失败")
+            } catch {
+                XCTAssertEqual((error as? AIFailure)?.code, "vision_failed")
+            }
+        }
+    }
+
     /// B2 / 附录 F C：缺省 split 时 classify 返回 `.multi` → recognizeMulti 3 件 → 实存 3 件。
     /// P3 已合入 `ClassifyKind.multi`，原 `XCTSkip` 必须移除并直接跑通。
     @MainActor func testCDefaultMulti() async throws {

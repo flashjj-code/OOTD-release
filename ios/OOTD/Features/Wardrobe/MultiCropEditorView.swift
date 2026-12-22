@@ -68,6 +68,7 @@ struct CropOverlayView: View {
     func drag(_ corner: Int) -> some Gesture {
         DragGesture(minimumDistance:0,coordinateSpace:.named("cropCanvas"))
             .onChanged { value in
+                guard value.translation != .zero else { return }
                 if start == nil { start = CropBox.clamp(piece.bbox ?? []) }
                 dragging = true
                 piece.bbox = CropBox.move(start!,corner:corner,

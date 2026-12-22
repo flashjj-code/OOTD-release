@@ -91,6 +91,23 @@ final class PhotoDeleteFlowTests: XCTestCase {
         XCTAssertTrue(tmpFiles(media).isEmpty, "成功后不应有临时图残留")
     }
 
+    func testUnlocatedPieceHasNoThumbnailAndDoesNotShiftOtherRows() async throws {
+        let media = try makeMedia()
+        var scratch = PhotoDeleteScratch()
+        defer { scratch.discard(media: media) }
+        let photo = try scratch.prepare(data: jpegData(), media: media)
+        let pieces = [piece(bbox: []), piece()]
+        let rows = DeleteConfirmBuilder.photo(pieces: pieces, items: [])
+        XCTAssertEqual(rows.map(\.id), ["piece-0", "piece-1"])
+        let sync = scratch.croppedThumbnails(from: photo, pieces: pieces, media: media)
+        let asyncThumbs = await scratch.croppedThumbnailsAsync(from: photo, pieces: pieces, media: media)
+        for thumbs in [sync, asyncThumbs] {
+            XCTAssertNil(thumbs["piece-0"])
+            XCTAssertNotNil(thumbs["piece-1"])
+        }
+        XCTAssertEqual(tmpFiles(media).count, 3)
+    }
+
     func testNewPrepareDiscardsPreviousPreparedFiles() throws {
         let media = try makeMedia()
         var scratch = PhotoDeleteScratch()

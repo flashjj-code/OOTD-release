@@ -37,6 +37,7 @@ final class Ingest: ObservableObject {
         var slots = [Garment]()
         var season: String
         var recognitionFailed = false
+        var possibleOmissions = false
     }
 
     /// 识图未开启时的提示：**不算识别失败**，直接进手动表单、不弹窗（B9 第 6 点）。
@@ -92,6 +93,18 @@ final class Ingest: ObservableObject {
         prepared.first
     }
 
+    private var recognitionTask: Task<Void, Never>?
+    private var session = UUID()
+
+    func launchRecognition(_ operation: @escaping @MainActor () async -> Void) {
+        guard !preparing else { return }
+        recognitionTask?.cancel()
+        recognitionTask = Task { @MainActor in
+            guard !Task.isCancelled else { return }
+            await operation()
+        }
+    }
+
     private func makeService() -> VisionService? {
         serviceOverride ?? VisionFactory.make(settings: settingsProvider(), keychain: keychain)
     }
@@ -106,6 +119,18 @@ final class Ingest: ObservableObject {
         self.settingsProvider = settings
     }
 
+    var missingFields: String? {
+        guard mode == "look" || mode == "multi" else { return nil }
+        let fields = drafts.filter(\.enabled).flatMap { mode == "look" ? $0.slots : $0.pieces }
+        var names = [String]()
+        if fields.contains(where: { !Garment.filled($0.style_type) }) { names.append("款式") }
+        if fields.contains(where: { !Garment.filled($0.layer) && ($0.layers ?? []).isEmpty }) { names.append("功能层") }
+        if fields.contains(where: { !Garment.filled($0.color_name) }) { names.append("颜色") }
+        var messages = names.isEmpty ? [] : ["请补填" + names.joined(separator: "、")]
+        if drafts.contains(where: { $0.enabled && $0.possibleOmissions }) { messages.append("可能有漏件") }
+        return messages.isEmpty ? nil : messages.joined(separator: "，")
+    }
+
     var canSave: Bool {
         guard !preparing, !saving, !drafts.isEmpty else { return false }
         let rows = drafts.filter(\.enabled)
@@ -114,7 +139,9 @@ final class Ingest: ObservableObject {
         case "look":
             return rows.allSatisfy { !$0.slots.isEmpty && $0.slots.allSatisfy(\.valid) }
         case "multi":
-            return rows.allSatisfy { (1...12).contains($0.pieces.count) && $0.pieces.allSatisfy(\.valid) }
+            return rows.allSatisfy { row in
+                (1...12).contains(row.pieces.count) && row.pieces.allSatisfy { $0.valid && $0.bbox?.count == 4 }
+            }
         default:
             return rows.allSatisfy(\.item.valid)
         }
@@ -131,6 +158,7 @@ final class Ingest: ObservableObject {
     /// 选图/拍照之后：按页面去向走识别，不再用 classify 决定去向。
     func prepare(_ picks: [PhotosPickerItem], camera: UIImage?, fixtureImages: [Data] = []) async {
         guard !preparing, drafts.isEmpty else { return }
+        let current = session
         preparing = true
         notice = ""
         failures = 0
@@ -145,23 +173,25 @@ final class Ingest: ObservableObject {
         workspace.removeAll()
         image = nil
         if makeService() == nil { recognitionProblem = Self.manualHint }
+        var failed = 0
         var result = [PreparedPhoto]()
         if let camera {
             do {
                 // 解码/方向归正/三档编码在后台完成（不占主线程）；主线程只做临时文件落地。
                 result.append(try await ImagePipeline.prepareAsync(image: camera, store: media))
-            } catch { failures += 1; prepareFailures += 1 }
+            } catch { failed += 1 }
         }
         #if DEBUG && targetEnvironment(simulator)
         for data in fixtureImages {
             do { result.append(try await ImagePipeline.prepareAsync(data: data, store: media)) }
-            catch { failures += 1; prepareFailures += 1 }
+            catch { failed += 1 }
         }
         #endif
         for pick in picks {
+            guard current == session, !Task.isCancelled else { break }
             do {
                 guard let file = try await pick.loadTransferable(type: PickedPhoto.self) else {
-                    failures += 1; prepareFailures += 1
+                    failed += 1
                     continue
                 }
                 let url = file.url
@@ -169,9 +199,18 @@ final class Ingest: ObservableObject {
                 let photo = try await ImagePipeline.prepareAsync(url: url, store: media)
                 result.append(photo)
             } catch {
-                failures += 1; prepareFailures += 1
+                failed += 1
             }
         }
+        guard current == session, !Task.isCancelled else {
+            for photo in result {
+                media.removeFiles([photo.originalURL, photo.previewURL, photo.thumbURL].map { media.relativePath(for: $0) })
+            }
+            if current == session { preparing = false }
+            return
+        }
+        failures = failed
+        prepareFailures = failed
         guard !result.isEmpty else {
             preparing = false
             recognitionFailed = false
@@ -182,13 +221,15 @@ final class Ingest: ObservableObject {
         }
         prepared = result
         await recognizeDestination()
+        guard current == session else { return }
         if destination == .wardrobe { await waitForSplitHint() }
-        preparing = false
+        if current == session { preparing = false }
     }
 
     /// 识别失败后重试：按同一去向重跑（衣橱页单张重新 classify，灵感页重新 recognizeLook）。
     func retryRecognition() async {
         guard !preparing, !prepared.isEmpty, drafts.isEmpty else { return }
+        let current = session
         preparing = true
         recognitionFailed = false
         recognitionFailures = 0
@@ -196,8 +237,9 @@ final class Ingest: ObservableObject {
         notice = ""
         splitRecognitionFailed = false
         await recognizeDestination()
+        guard current == session else { return }
         if destination == .wardrobe { await waitForSplitHint() }
-        preparing = false
+        if current == session { preparing = false }
     }
 
     /// 放弃识别：不再重试，直接进手动表单（灵感表单 / 单品表单），可手动保存。
@@ -215,8 +257,9 @@ final class Ingest: ObservableObject {
     /// 统一入口（旧调用点与单测沿用）：`looks` 为真建灵感表单，否则建单品表单。
     func start(looks: Bool) async {
         guard !preparing, drafts.isEmpty, !prepared.isEmpty else { return }
+        let current = session
         preparing = true
-        defer { preparing = false }
+        defer { if current == session { preparing = false } }
         notice = ""
         recognitionFailed = false
         recognitionProblem = ""
@@ -276,7 +319,10 @@ final class Ingest: ObservableObject {
         for (position, photo) in prepared.enumerated() {
             var draft = Draft(id: photo.id, prepared: photo, position: position, season: settings.season)
             let data = try? await ImagePipeline.downsampledJPEGAsync(url: photo.previewURL, edge: 1024, quality: 0.8)
-            guard let data, let look = await service.recognizeLook(imageData: data) else {
+            guard !Task.isCancelled, prepared.indices.contains(position), prepared[position].id == photo.id else { return }
+            let result = if let data { await service.recognizeLook(imageData: data) } else { nil as RecognizedLook? }
+            guard !Task.isCancelled, prepared.indices.contains(position), prepared[position].id == photo.id else { return }
+            guard let look = result else {
                 draft.recognitionFailed = true
                 draft.enabled = false
                 failures += 1
@@ -284,6 +330,7 @@ final class Ingest: ObservableObject {
                 rows.append(draft)
                 continue
             }
+            draft.possibleOmissions = look.sourceCount > look.slots.count
             draft.slots = look.slots.map { Self.slot($0) }
             if let season = look.season, seasons.contains(season) { draft.season = season }
             rows.append(draft)
@@ -312,7 +359,10 @@ final class Ingest: ObservableObject {
         for (position, photo) in prepared.enumerated() {
             var draft = Draft(id: photo.id, prepared: photo, position: position, season: settings.season)
             let data = try? await ImagePipeline.downsampledJPEGAsync(url: photo.previewURL, edge: 1024, quality: 0.8)
-            if let data, let garment = await service.recognizeSingle(imageData: data) {
+            guard !Task.isCancelled, prepared.indices.contains(position), prepared[position].id == photo.id else { return }
+            let result = if let data { await service.recognizeSingle(imageData: data) } else { nil as RecognizedGarment? }
+            guard !Task.isCancelled, prepared.indices.contains(position), prepared[position].id == photo.id else { return }
+            if let garment = result {
                 draft.item = Self.garment(garment)
             } else {
                 draft.recognitionFailed = true
@@ -349,6 +399,7 @@ final class Ingest: ObservableObject {
                                                                     edge: 1200, quality: 0.82) {
             newImage = UIImage(data: data)
         }
+        guard !Task.isCancelled, rows.first?.id == prepared.first?.id else { return }
         // 先结束识别状态，再一次性发布 multi 编辑器状态，避免可访问性树出现「裁切框已显示但仍 recognizing」的中间态。
         preparing = false
         mode = "multi"
@@ -387,7 +438,7 @@ final class Ingest: ObservableObject {
         // 降采样放到后台，主线程只挂结果；形态/准备状态变了就丢弃。
         Task { @MainActor [weak self] in
             guard let data = try? await ImagePipeline.downsampledJPEGAsync(url: url, edge: 1200, quality: 0.82) else { return }
-            guard let self, self.mode == "quick" else { return }
+            guard let self, self.mode == "quick", self.prepared.first?.previewURL == url else { return }
             self.image = UIImage(data: data)
         }
     }
@@ -432,6 +483,7 @@ final class Ingest: ObservableObject {
     /// 保存失败后关掉开关，原稿仍在，可以继续按灵感/单品存。
     func toggleSplit() async {
         guard !preparing else { return }
+        let current = session
         // 决策是纯函数（`IngestFlowRules.toggleSplit`，本机 harness 直跑）：
         // 无服务且无缓存 → 明确阻断；有缓存 → 直接还原；拆分失败过 → 作废脏缓存保证可重试。
         let plan = IngestFlowRules.toggleSplit(mode: mode,
@@ -463,13 +515,15 @@ final class Ingest: ObservableObject {
         } else {
             await applyRecognition(mode: plan.targetMode)
         }
+        guard current == session, !Task.isCancelled else { return }
         if let toast = plan.toast { onToast?(toast) }
     }
 
     /// 目标形态没有缓存时现场识别一次（look / 单品 / 多件拆解）。
     private func applyRecognition(mode target: String) async {
+        let current = session
         preparing = true
-        defer { preparing = false }
+        defer { if current == session { preparing = false } }
         switch target {
         case "multi":
             guard let service = makeService() else {
@@ -486,6 +540,7 @@ final class Ingest: ObservableObject {
                                                                         edge: 1200, quality: 0.82) {
                 newImage = UIImage(data: data)
             }
+            guard !Task.isCancelled, current == session else { return }
             // 一次性提交 mode/drafts/image：不出现「multi 但旧图/无图/无 pieces」的中间视图。
             preparing = false
             mode = "multi"
@@ -509,7 +564,7 @@ final class Ingest: ObservableObject {
             let url = first.prepared.previewURL
             Task { @MainActor [weak self] in
                 guard let data = try? await ImagePipeline.downsampledJPEGAsync(url: url, edge: 1200, quality: 0.82) else { return }
-                guard let self, self.mode == "multi", self.image == nil else { return }
+                guard let self, self.mode == "multi", self.image == nil, self.prepared.first?.previewURL == url else { return }
                 self.image = UIImage(data: data)
             }
         case "quick":
@@ -521,8 +576,9 @@ final class Ingest: ObservableObject {
 
     func retrySplitRecognition() async {
         guard mode == "multi", splitRecognitionFailed, !preparing, let service = makeService() else { return }
+        let current = session
         preparing = true
-        defer { preparing = false }
+        defer { if current == session { preparing = false } }
         notice = ""
         splitRecognitionFailed = false
         await recognize(mode, service: service)
@@ -531,9 +587,11 @@ final class Ingest: ObservableObject {
     private func recognize(_ target: String, service: VisionService) async {
         var rows = drafts
         await recognizeRows(target, service: service, rows: &rows)
+        guard !Task.isCancelled, rows.first?.id == prepared.first?.id else { return }
         drafts = rows
         if target == "multi", let first = drafts.first,
            let data = try? await ImagePipeline.downsampledJPEGAsync(url: first.prepared.previewURL, edge: 1200, quality: 0.82) {
+            guard !Task.isCancelled, first.id == prepared.first?.id else { return }
             image = UIImage(data: data)
         }
     }
@@ -549,15 +607,20 @@ final class Ingest: ObservableObject {
         for index in rows.indices {
             let photo = rows[index].prepared
             guard let data = try? await ImagePipeline.downsampledJPEGAsync(url: photo.previewURL, edge: 1024, quality: 0.8) else { continue }
+            guard !Task.isCancelled, prepared.contains(where: { $0.id == photo.id }) else { return }
             if target == "multi" {
-                if let pieces = await service.recognizeMulti(imageData: data) {
+                let result = await service.recognizeMulti(imageData: data)
+                guard !Task.isCancelled, prepared.contains(where: { $0.id == photo.id }) else { return }
+                rows[index].possibleOmissions = false
+                if let pieces = result {
+                    rows[index].possibleOmissions = (pieces.first?.sourceCount ?? 0) > pieces.count
                     rows[index].pieces = pieces.map { piece in
                         var garment = Self.garment(RecognizedGarment(styleType: piece.styleType,
                                                                      fit: piece.fit,
                                                                      colorName: piece.colorName,
                                                                      colorHex: piece.colorHex,
                                                                      layers: piece.layers))
-                        garment.bbox = CropBox.clamp(piece.bbox)
+                        garment.bbox = piece.bbox.isEmpty ? nil : CropBox.clamp(piece.bbox)
                         garment.localKey = UUID().uuidString.lowercased()
                         return garment
                     }
@@ -641,6 +704,10 @@ final class Ingest: ObservableObject {
     private var capture: CaptureService { CaptureService(store: store, media: media) }
 
     func reset() {
+        recognitionTask?.cancel()
+        recognitionTask = nil
+        session = UUID()
+        preparing = false
         clearTemporary()
         drafts = []
         image = nil
@@ -681,7 +748,7 @@ final class Ingest: ObservableObject {
                 style_type: value.styleType,
                 fit: value.fit,
                 color_name: value.colorName,
-                color_hex: value.colorHex,
+                color_hex: value.colorHex.isEmpty ? nil : value.colorHex,
                 bbox: nil,
                 cutout_image_path: nil,
                 preview_image_path: nil,
@@ -694,11 +761,11 @@ final class Ingest: ObservableObject {
         Garment(localKey: UUID().uuidString.lowercased(),
                 id: nil,
                 layer: value.layer,
-                layers: [value.layer],
+                layers: nil,
                 style_type: value.styleType,
                 fit: value.fit,
                 color_name: value.colorName,
-                color_hex: value.colorHex,
+                color_hex: value.colorHex.isEmpty ? nil : value.colorHex,
                 bbox: nil,
                 cutout_image_path: nil,
                 preview_image_path: nil,
@@ -878,7 +945,7 @@ struct AddPhotos: View {
     func process(_ picks: [PhotosPickerItem], image: UIImage?, fixtureImages: [Data] = []) {
         busy = true
         book.beginIngest()
-        Task {
+        book.ingest.launchRecognition {
             await book.ingest.prepare(picks, camera: image, fixtureImages: fixtureImages)
             busy = false
         }
@@ -1001,7 +1068,7 @@ struct UploadSheet: View {
                     Button("放弃", role: .destructive) { close() }
                 case .retry:
                     // 失败即给两个出口（B9 第 2 点）：重新识别，或放弃识别进手动表单。
-                    Button("重新识别") { Task { await ingest.retryRecognition() } }
+                    Button("重新识别") { ingest.launchRecognition { await ingest.retryRecognition() } }
                     Button("放弃识别", role: .destructive) { ingest.abandonRecognition() }
                 case .split(let closing):
                     Button(closing ? "关闭" : "一图多件", role: .destructive) {
@@ -1072,14 +1139,20 @@ struct UploadSheet: View {
             }
             if !ingest.notice.isEmpty {
                 HStack(spacing: 8) {
-                    Text(ingest.notice).note()
+                    Text([ingest.notice, ingest.missingFields].compactMap { $0 }.joined(separator: "，")).note()
                     if ingest.splitRecognitionFailed {
-                        Button("重试识别") { Task { await ingest.retrySplitRecognition() } }
+                        Button("重试识别") { ingest.launchRecognition { await ingest.retrySplitRecognition() } }
                             .disabled(ingest.preparing)
                     } else if ingest.mode != "look" && !ingest.drafts.isEmpty {
                         Button { Task { await ingest.save() } } label: { Text("重试").target() }
                     }
                 }
+            } else if ingest.mode == "multi", ingest.drafts.contains(where: { row in
+                row.enabled && row.pieces.contains { $0.bbox == nil }
+            }) {
+                Text(["请手动调整未定位的裁切框", ingest.missingFields].compactMap { $0 }.joined(separator: "，")).note()
+            } else if let missing = ingest.missingFields {
+                Text(missing).note()
             } else if !ingest.recognitionProblem.isEmpty {
                 if ingest.recognitionFailed {
                     Button { confirmation = .retry } label: {

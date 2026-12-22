@@ -5,6 +5,221 @@ import Foundation
 /// 拍合照删多件匹配（B3）：层兼容为必须；同色系优先加分（异色低置信不得默认勾选）；款式名相同/相近、版型相同依次加分；
 /// 得分并列即并列候选（全部列出、默认不勾、必须明确点选），唯一同色最高分才默认勾选。
 final class PhotoDeleteMatcherTests: XCTestCase {
+    func testUnnamedIsManualEvenWhenSameColorUnique() throws {
+        let items = [item("a", style: "大衣")]
+        let blank = piece(" ")
+        let match = PhotoDeleteMatcher.match(piece: blank, items: items)
+        XCTAssertNil(match.defaultItemId)
+        let rows = DeleteConfirmBuilder.photo(pieces: [blank, piece("大衣")], items: items)
+        XCTAssertEqual(rows.first?.candidateIds, ["a"])
+        var state = DeleteSelectionModel(rows: rows)
+        XCTAssertNil(state.selectedItem(for: rows[0]))
+        XCTAssertEqual(state.selectedItem(for: rows[1]), "a")
+        state.selectAll()
+        XCTAssertNil(state.selectedItem(for: rows[0]))
+        state.toggle(rowID: rows[0].id, itemID: "a")
+        XCTAssertEqual(state.selectedItem(for: rows[0]), "a")
+        XCTAssertNil(PhotoDeleteMatcher.match(piece: piece("", colorName: "", colorHex: ""), items: items).defaultItemId)
+    }
+
+    func testPhotoConfirmationDoesNotReviveLegacyDefaults() {
+        let items = [item("a", style: "大衣"), item("b", style: "夹克")]
+        let coat = piece("大衣")
+        let rows = PhotoConfirmation.rows(pieces: [coat, coat], items: items, confirmed: [0: "b"])
+        var state = DeleteSelectionModel(rows: rows)
+        XCTAssertEqual(state.selectedIds, ["b"])
+        state.selectAll()
+        XCTAssertNil(state.selectedItem(for: rows[1]))
+        state.toggle(rowID: rows[1].id, itemID: "a")
+        XCTAssertEqual(state.selectedIds, ["b", "a"])
+        for reply in [[:], [0: "a", 1: "a"], [0: "foreign"]] {
+            let retry = PhotoConfirmation.rows(pieces: [coat, coat], items: items, confirmed: reply)
+            var fresh = DeleteSelectionModel(rows: retry)
+            fresh.selectAll()
+            XCTAssertTrue(fresh.selectedIds.isEmpty)
+            XCTAssertTrue(retry[0].candidateIds.contains("a"))
+        }
+        XCTAssertTrue(PhotoConfirmation.shortlist(coat, items: items + items, count: 1).isEmpty)
+        XCTAssertTrue(PhotoConfirmation.shortlist(piece(" "), items: items, count: 1).isEmpty)
+        let unlocated = RecognizedPiece(layers: ["outer"], styleType: "大衣", fit: "常规",
+                                        colorName: "黑色", colorHex: "#26262a", bbox: [])
+        XCTAssertTrue(PhotoConfirmation.shortlist(unlocated, items: items, count: 2).isEmpty)
+    }
+
+    func testIncompleteRowsRemainManual() throws {
+        let items = [item("c", style: "大衣")]
+        let parsed = try XCTUnwrap(CloudVisionClient.parseModelObject(
+            #"[{"style":"大衣"},{"style":"未知","layer":"outer"},{"layer":"outer","color":"黑色"},{"style":"","layer":"outer"}]"#))
+        let pieces = try XCTUnwrap(sanitizePieces(parsed))
+        let rows = PhotoConfirmation.rows(pieces: pieces, items: items, confirmed: [0:"c"])
+        XCTAssertEqual(rows.count, 4)
+        var selection = DeleteSelectionModel(rows: rows)
+        selection.selectAll()
+        XCTAssertTrue(selection.selectedIds.isEmpty)
+        for row in rows { XCTAssertEqual(row.candidateIds, ["c"]) }
+        selection.toggle(rowID: rows[0].id, itemID: "c")
+        XCTAssertEqual(selection.selectedIds, ["c"])
+    }
+
+    func testLegacyOnlySelectsLocatedGarmentsWithValidLayer() throws {
+        let items = [item("j", style: "牛仔裤", layers: ["bottom"]), item("c", style: "大衣")]
+        let jeans: [String: Any] = ["style":"牛仔裤","layer":"bottom","color":"黑色","bbox":[0.5,0,0.5,1]]
+        for (layer, box) in [("outer",[0.0,0,400,1000]), ("上衣",[0.0,0,0.4,1])] {
+            let coat: [String: Any] = ["style":"大衣","layer":layer,"color":"黑色","bbox":box]
+            let pieces = try XCTUnwrap(sanitizePieces(["pieces":[coat, jeans]], keepPartial: false))
+            let rows = DeleteConfirmBuilder.photo(pieces: pieces, items: items)
+            XCTAssertEqual(DeleteSelectionModel(rows: rows).selectedIds, ["j"])
+        }
+    }
+
+    func testOriginalCountSurvivesFilteringAndWrapping() throws {
+        let jeans = #"{"style":"牛仔裤","layer":"bottom","color":"黑色","bbox":[500,0,900,1000]}"#
+        let items = [item("j", style: "牛仔裤", layers: ["bottom"])]
+        for first in [#"{"style":"","layer":"outer"}"#, "{}", "null", #"{"note":"说明"}"#] {
+            let array = "[\(first),\(jeans)]"
+            for text in [array, "{\"items\":\(array)}", "[{\"garments\":\(array)}]"] {
+                let parsed = try XCTUnwrap(CloudVisionClient.parseModelObject(text))
+                let pieces = try XCTUnwrap(sanitizePieces(parsed))
+                XCTAssertEqual(pieces.count, first.contains("outer") ? 2 : 1)
+                let last = try XCTUnwrap(pieces.last)
+                XCTAssertTrue(last.sourceCount >= 2)
+                XCTAssertTrue(PhotoConfirmation.shortlist(last, items: items, count: pieces.count).isEmpty)
+                let rows = PhotoConfirmation.rows(pieces: pieces, items: items, confirmed: [pieces.count-1:"j"])
+                XCTAssertTrue(DeleteSelectionModel(rows: rows).selectedIds.isEmpty)
+            }
+        }
+        let truncated = "说明：[\(jeans),{\"bbox\":[0,0,1,1]"
+        let first = try XCTUnwrap(CloudVisionClient.parseModelObject(truncated).flatMap(sanitizePieces)?.first)
+        XCTAssertEqual(first.sourceCount, 2)
+        XCTAssertTrue(PhotoConfirmation.shortlist(first, items: items, count: 1).isEmpty)
+        let lone = try XCTUnwrap(CloudVisionClient.parseModelObject("[\(jeans)]").flatMap(sanitizePieces)?.first)
+        XCTAssertEqual(PhotoConfirmation.shortlist(lone, items: items, count: 1), ["j"])
+    }
+
+    func testIdenticalBareGarmentsAreNotRepeatedContainers() throws {
+        let jeans = #"{"style_type":"牛仔裤","layer":"bottom","color":"黑色","bbox":[500,0,900,1000]}"#
+        let items = [item("jean", style: "牛仔裤", layers: ["bottom"])]
+        for text in ["第一件：\(jeans) 第二件：\(jeans)", jeans + jeans] {
+            let pieces = try XCTUnwrap(CloudVisionClient.parseModelObject(text).flatMap(sanitizePieces))
+            XCTAssertEqual(pieces.map(\.styleType), ["牛仔裤","牛仔裤"])
+            XCTAssertEqual(pieces.map(\.sourceCount), [2,2])
+            for p in pieces {
+                XCTAssertTrue(PhotoConfirmation.shortlist(p, items: items, count: 1).isEmpty)
+            }
+            let rows = PhotoConfirmation.rows(pieces: pieces, items: items, confirmed: [0:"jean"])
+            XCTAssertTrue(DeleteSelectionModel(rows: rows).selectedIds.isEmpty)
+        }
+        let missing = #"{"style_type":"牛仔裤","layer":"bottom","color":"黑色"}"#
+        for row in [missing, jeans] {
+            for container in ["[\(row)]", "{\"pieces\":[\(row)]}", "{\"items\":[\(row)]}"] {
+                let raw = try XCTUnwrap(CloudVisionClient.parseModelObject("第一件：\(container) 第二件：\(container)"))
+                let pieces = try XCTUnwrap(sanitizePieces(raw))
+                XCTAssertEqual(pieces.map(\.sourceCount), [2,2])
+                for (index, piece) in pieces.enumerated() {
+                    XCTAssertTrue(PhotoConfirmation.shortlist(piece, items: items, count: 1).isEmpty)
+                    let rows = PhotoConfirmation.rows(pieces: pieces, items: items, confirmed: [index:"jean"])
+                    XCTAssertTrue(DeleteSelectionModel(rows: rows).selectedIds.isEmpty)
+                }
+            }
+        }
+    }
+
+    func testRepeatedStyleAliasesGuardUnlocatedConfirmation() throws {
+        let items = [item("jean", style: "牛仔裤", layers: ["bottom"])]
+        for key in ["style_type","styleType","style","type","款式","STYLE-TYPE","style type",#"\u6b3e\u5f0f"#] {
+            let row = #"{"\#(key)":"牛仔裤","\#(key)":"牛仔裤","layer":"bottom","color":"黑色"}"#
+            let text = #"{"items":[\#(row)]}"#
+            let pieces = try XCTUnwrap(CloudVisionClient.parseModelObject(text).flatMap(sanitizePieces))
+            XCTAssertEqual(pieces.map(\.sourceCount), [2], key)
+            XCTAssertTrue(PhotoConfirmation.shortlist(pieces[0], items: items, count: 1).isEmpty)
+            let rows = PhotoConfirmation.rows(pieces: pieces, items: items, confirmed: [0:"jean"])
+            XCTAssertTrue(DeleteSelectionModel(rows: rows).selectedIds.isEmpty)
+        }
+    }
+
+    func testEveryBlockProtectsUnlocatedRowsAndDuplicateKeys() throws {
+        let jeans = #"{"style_type":"牛仔裤","layer":"bottom","color":"黑色","bbox":[500,0,900,1000]}"#
+        let coat = #"{"style_type":"大衣","color":"黑色","bbox":[0,0,0.4,1]}"#
+        let items = [item("j", style: "牛仔裤", layers: ["bottom"])]
+        let duplicate = #"{"style_type":"牛仔裤","style_type":"牛仔裤","layer":"bottom","color":"黑色","bbox":[500,0,900,1000]}"#
+        let emptyFirst = #"{"style_type":""}"# + jeans
+        for text in [jeans+coat, "\(jeans) 第二件：\(coat)", "[\(jeans)]\n[\(coat)]",
+                     "{\"pieces\":[\(jeans)]}{\"pieces\":[\(coat)]}", duplicate, emptyFirst] {
+            let result = try XCTUnwrap(CloudVisionClient.parseModelObject(text).flatMap(sanitizePieces))
+            XCTAssertEqual(result.map(\.styleType), [duplicate, emptyFirst].contains(text) ? ["牛仔裤"] : ["牛仔裤","大衣"])
+            XCTAssertEqual(result[0].sourceCount, 2)
+            XCTAssertTrue(PhotoConfirmation.shortlist(result[0], items: items, count: result.count).isEmpty)
+            let rows = PhotoConfirmation.rows(pieces: result, items: items, confirmed: [0:"j"])
+            XCTAssertTrue(DeleteSelectionModel(rows: rows).selectedIds.isEmpty)
+        }
+    }
+
+    @MainActor
+    func testDeadlineDiscardsBothDuplicatesAndRejectsLateResult() async {
+        let pieces = Array(repeating: piece("大衣"), count: 5)
+        let items = [item("a",style:"大衣"), item("b",style:"大衣")]
+        var sent = 0
+        let accepted = await PhotoConfirmationRun.run(pieces: pieces, items: items, budget: .milliseconds(120)) { _, _ in
+            Data([1])
+        } confirm: { _, _, _ in
+            sent += 1
+            if sent <= 2 { return "a" }
+            if sent == 3 { return "b" }
+            try? await Task.sleep(for: .seconds(2))
+            return "b"
+        }
+        XCTAssertEqual(sent, 4)
+        XCTAssertEqual(accepted, [2:"b"])
+        let rows = PhotoConfirmation.rows(pieces: pieces, items: items, confirmed: accepted)
+        XCTAssertNil(rows[0].defaultSelection)
+        XCTAssertNil(rows[1].defaultSelection)
+        XCTAssertEqual(rows[2].defaultSelection, "b")
+        XCTAssertNil(rows[3].defaultSelection)
+    }
+
+    @MainActor
+    func testSharedDeadlineMissingImageAndCancellation() async throws {
+        let pieces = [piece("大衣"), piece("夹克"), piece("风衣")]
+        let items = [item("a", style: "大衣"), item("b", style: "夹克")]
+        var prepared = 0
+        var sent = 0
+        let result = await PhotoConfirmationRun.run(pieces: pieces, items: items, budget: .milliseconds(80)) { _, _ in
+            prepared += 1
+            return Data([1])
+        } confirm: { _, _, _ in
+            sent += 1
+            if sent == 1 { return "a" }
+            try? await Task.sleep(for: .seconds(1))
+            return "b"
+        }
+        XCTAssertEqual(result, [0:"a"])
+        XCTAssertEqual(prepared, 2)
+        let missing = await PhotoConfirmationRun.run(pieces: pieces, items: items) { _, _ in nil }
+            confirm: { _, _, _ in sent += 1; return "a" }
+        XCTAssertTrue(missing.isEmpty)
+        XCTAssertEqual(sent, 2)
+        let expired = await PhotoConfirmationRun.run(pieces: pieces, items: items, budget: .milliseconds(30)) { _, _ in
+            try? await Task.sleep(for: .seconds(1))
+            return Data([1])
+        } confirm: { _, _, _ in sent += 1; return "a" }
+        XCTAssertTrue(expired.isEmpty)
+        XCTAssertEqual(sent, 2)
+        let old = Task { @MainActor in
+            await PhotoConfirmationRun.run(pieces: pieces, items: items) { _, _ in
+                try? await Task.sleep(for: .seconds(1))
+                return Data([1])
+            } confirm: { _, _, _ in sent += 1; return "a" }
+        }
+        await Task.yield()
+        old.cancel()
+        let cancelled = await old.value
+        XCTAssertTrue(cancelled.isEmpty)
+        let retry = await PhotoConfirmationRun.run(pieces: [pieces[0]], items: items) { _, _ in Data([1]) }
+            confirm: { _, _, _ in "b" }
+        XCTAssertEqual(retry, [0:"b"])
+        XCTAssertEqual(sent, 2)
+    }
+
     private func item(_ id: String,
                       style: String,
                       fit: String = "常规",

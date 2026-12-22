@@ -86,7 +86,9 @@ struct DeleteConfirmSheet: View {
             Text("即将移出衣橱")
                 .font(Magazine.serif(26)).tracking(1.0).foregroundStyle(Color.ink)
                 .accessibilityIdentifier("delete-confirm-title")
-            Text("移出后 30 天内可在「最近删除」找回")
+            Text((rows.first?.piece?.sourceCount ?? 0) > rows.count
+                 ? "可能有漏件 · 移出后 30 天内可在「最近删除」找回"
+                 : "移出后 30 天内可在「最近删除」找回")
                 .font(Magazine.sans(11)).tracking(0.6).foregroundStyle(Color.captionInk)
             if similarCount > 0 {
                 Text("其中 \(similarCount) 件有相似款，确认是同一件再删")
@@ -205,12 +207,12 @@ struct DeleteConfirmSheet: View {
                 } label: {
                     HStack(alignment: .center, spacing: 8) {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(piece.map { $0.colorName + $0.styleType } ?? "识别件")
+                            Text(piece.map(Self.pieceTitle) ?? "识别件")
                                 .font(Magazine.serif(13)).tracking(0.4).foregroundStyle(Color.ink)
                                 .lineLimit(1).minimumScaleFactor(0.8)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                             if let piece {
-                                Text("\(piece.colorName) · \(Self.layersLabel(piece.layers))")
+                                Text("\(piece.colorName.isEmpty ? "颜色待确认" : piece.colorName) · \(Self.layersLabel(piece.layers))")
                                     .font(Magazine.sans(10)).tracking(0.5).foregroundStyle(Color.captionInk)
                                     .lineLimit(1).minimumScaleFactor(0.7)
                                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -435,9 +437,13 @@ struct DeleteConfirmSheet: View {
         return "\(item.title)，\(item.colorName)，\(Self.layersLabel(item.layers))"
     }
 
+    private static func pieceTitle(_ piece: RecognizedPiece) -> String {
+        piece.colorName + (piece.styleType.isEmpty ? "款式待确认" : piece.styleType)
+    }
+
     private func photoRowLabel(_ row: DeleteConfirmRow) -> String {
         guard let piece = row.piece else { return "识别件" }
-        var parts = [piece.colorName + piece.styleType, piece.colorName, Self.layersLabel(piece.layers)]
+        var parts = [Self.pieceTitle(piece), piece.colorName, Self.layersLabel(piece.layers)]
         if row.candidateIds.isEmpty { parts.append(DeleteListNotice.noCandidate) }
         return parts.joined(separator: "，")
     }

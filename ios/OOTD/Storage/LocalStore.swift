@@ -104,9 +104,9 @@ final class LocalStore {
             result.visionEnabled = (enabled == "true")
         }
         if let mode = values[LocalSettings.visionModeKey] {
-            result.visionMode = (mode == "local") ? "local" : "cloud"
+            result.visionMode = mode
         }
-        if let provider = values[LocalSettings.visionProviderKey], !provider.isEmpty {
+        if let provider = values[LocalSettings.visionProviderKey] {
             result.visionProvider = provider
         }
         result.visionModel = values[LocalSettings.visionModelKey] ?? ""
