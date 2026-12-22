@@ -459,6 +459,14 @@ final class AIScenarioTests: XCTestCase {
             XCTAssertTrue(warning.contains("可能有漏件"))
             XCTAssertEqual(DelayedReply.requests.count, 2)
             XCTAssertLessThanOrEqual(try XCTUnwrap(DelayedReply.requests.last), 2)
+
+            DelayedReply.first = #"{"pieces":[{"style":"短裙","layer":"bottom","color":"黑色","bbox":[0,0,0.5,1]},{}]}"#
+            DelayedReply.requests = []
+            let (partial, message) = try await service.saveWardrobeItem(file.data, split: true, fit: nil, layer: nil)
+            XCTAssertEqual(partial["count"] as? Int, 1)
+            XCTAssertTrue(message.contains("可能有漏件"))
+            XCTAssertEqual(DelayedReply.requests.count, 2)
+            XCTAssertLessThanOrEqual(try XCTUnwrap(DelayedReply.requests.last), 2)
         }
     }
 

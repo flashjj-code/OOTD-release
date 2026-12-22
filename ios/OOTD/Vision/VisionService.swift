@@ -34,12 +34,13 @@ struct RecognizedLook: Equatable, Sendable {
     /// 仅默认智谱提供漏件计数，其他入口用 0 表示不提示。
     var sourceCount = 0
     var missingUpper = false
-    var possibleOmissions: Bool { missingUpper || sourceCount > slots.count }
+    var incompleteOutfit = false
+    var possibleOmissions: Bool { missingUpper || incompleteOutfit || sourceCount > slots.count }
 
     private static let upperLayers = ["outer", "mid", "inner"]
     private static let nonUpperLayers = ["bottom", "shoes", "bag", "accessory"]
-    private static func onePiece(_ style: String) -> Bool {
-        ["连衣裙", "连身裙", "吊带裙", "背心裙", "背带裙", "衬衫裙", "t恤裙", "连体衣", "连身衣",
+    fileprivate static func onePiece(_ style: String) -> Bool {
+        ["连衣裙", "连身裙", "礼服裙", "吊带裙", "背心裙", "背带裙", "衬衫裙", "t恤裙", "连体衣", "连身衣",
          "连体裤", "连身裤", "连体裙", "连衣裤", "连体短裤", "连身短裤", "连体长裤", "连身长裤",
          "jumpsuit", "romper", "dress"].contains(where: style.lowercased().hasSuffix)
     }
@@ -52,6 +53,29 @@ struct RecognizedLook: Equatable, Sendable {
             if !slot.layer.isEmpty { return Self.nonUpperLayers.contains(slot.layer) }
             return garmentLayers(nil, style: slot.styleType).contains(where: Self.nonUpperLayers.contains)
         }
+    }
+
+    var needsInnerCheck: Bool {
+        // 只核查单独出现的可敞开上装。衬衫即使误标 mid 也已经占了内搭的位置。
+        let tops = slots.filter { Self.upperLayers.contains($0.layer) }
+        guard tops.count == 1, let top = tops.first, top.layer != "inner",
+              top.layer == "outer" || top.styleType.contains("开衫") || top.styleType.contains("开襟"),
+              garmentLayers(nil, style: top.styleType) != ["inner"] else { return false }
+        return slots.allSatisfy { !$0.layer.isEmpty && !Self.onePiece($0.styleType) }
+    }
+
+    mutating func addInnerSlot(_ answer: RecognizedLook?) {
+        guard needsInnerCheck else { return }
+        // 无清晰的独立内搭时保留原清单和漏件提示，避免凭空增加一件。
+        missingUpper = true
+        guard let answer, answer.slots.count == 1, let inner = answer.slots.first,
+              inner.layer == "inner", !inner.styleType.isEmpty, !inner.colorName.isEmpty,
+              garmentLayers(nil, style: inner.styleType) == ["inner"],
+              !slots.contains(where: { Self.upperFamily($0.styleType) == Self.upperFamily(inner.styleType) }),
+              slots.count < 50 else { return }
+        sourceCount = max(sourceCount, slots.count) + 1
+        slots.append(inner)
+        missingUpper = false
     }
 
     private static func upperFamily(_ style: String) -> String {
@@ -104,6 +128,19 @@ struct RecognizedPiece: Equatable, Sendable {
     var needsLayerConfirmation = false
     /// 款式或层变化时，批删还要核对更改前的候选范围。空层表示原先不能自动勾选。
     var priorMatch: PhotoMatchInput?
+    /// 批删只本地化清单文案，候选匹配仍使用原款式。
+    var photoDisplayStyle: String?
+
+    // 同名同色且高度重叠仅提示核对，原始行数和可编辑的行都保留。
+    static func hasLikelyDuplicate(_ pieces: [RecognizedPiece]) -> Bool {
+        for (index, item) in pieces.enumerated() where item.sourceCount > 0 && !item.styleType.isEmpty {
+            if pieces.prefix(index).contains(where: {
+                $0.styleType == item.styleType && $0.colorName == item.colorName &&
+                    visionBoxesMatch($0.bbox, item.bbox, minimumIoU: 0.9)
+            }) { return true }
+        }
+        return false
+    }
 
     struct PhotoMatchInput: Equatable, Sendable {
         let style: String
@@ -198,7 +235,7 @@ func sanitizeGarment(_ raw: [String: Any], keepPartial: Bool) -> RecognizedGarme
     return visit(normalizedVisionObject(raw)) ?? inferred ?? draft ?? unnamed
 }
 
-// 只映射明确品类，未收录的自由文本保留原值。
+// 保留批删的匹配词表。入库、整身和批删展示再使用下方中文款式表。
 private let additionalStyles = [
     "camisole": "吊带", "slipdress": "吊带裙", "vest": "背心", "tanktop": "背心",
 ]
@@ -228,11 +265,70 @@ private func cleanStyle(_ value: Any?, includeAdditional: Bool = true) -> String
     return styleTranslations[key] ?? text
 }
 
-// 只有明确的空款式字段才表示待填件。说明、缺失字段和无内容的占位行不算衣物。
+private let localizedStyles = [
+    "blouse": "女式衬衫", "top": "上衣", "croptop": "短款上衣", "polo": "POLO衫",
+    "buttondownshirt": "翻领衬衫", "overshirt": "衬衫式外套", "denimshirt": "牛仔衬衫",
+    "shortsleevetshirt": "短袖T恤", "longsleevetshirt": "长袖T恤", "graphictee": "印花T恤",
+    "knittop": "针织衫", "knittedcardigan": "针织开衫", "turtleneck": "高领衫",
+    "blazer": "西装外套", "suitjacket": "西装外套", "windbreaker": "防风外套",
+    "leatherjacket": "皮夹克", "bomberjacket": "飞行夹克", "pufferjacket": "羽绒服",
+    "raincoat": "雨衣", "overcoat": "大衣", "woolcoat": "羊毛大衣", "jumpsuit": "连体裤",
+    "romper": "连体短裤", "minidress": "短款连衣裙", "maxidress": "长款连衣裙",
+    "miniskirt": "短裙", "midiskirt": "中长裙", "maxiskirt": "长裙", "alineskirt": "A字裙",
+    "pencilskirt": "铅笔裙", "shortskirt": "短裙", "longskirt": "长裙",
+    "dresspants": "西裤", "suitpants": "西裤", "slacks": "西裤", "chinos": "休闲裤",
+    "cargopants": "工装裤", "casualpants": "休闲裤", "sweatpants": "运动裤",
+    "trackpants": "运动裤", "joggers": "束脚运动裤", "leggings": "打底裤",
+    "widelegpants": "阔腿裤", "straightlegpants": "直筒裤", "skinnyjeans": "紧身牛仔裤",
+    "canvasshoes": "帆布鞋", "canvassneakers": "帆布鞋", "trainers": "运动鞋",
+    "runningshoes": "跑鞋", "sportsshoes": "运动鞋", "basketballshoes": "篮球鞋",
+    "leathershoes": "皮鞋", "dressshoes": "正装鞋", "highheels": "高跟鞋", "heels": "高跟鞋",
+    "flats": "平底鞋", "balletflats": "芭蕾平底鞋", "slippers": "拖鞋", "flipflops": "人字拖鞋",
+    "chelseaboots": "切尔西靴", "kneehighboots": "长靴", "martinboots": "马丁靴",
+    "shoulderbag": "单肩包", "crossbodybag": "斜挎包", "messengerbag": "邮差包",
+    "clutch": "手拿包", "purse": "手提包", "canvasbag": "帆布包", "tote": "托特包",
+    "sunhat": "遮阳帽", "buckethat": "渔夫帽", "beret": "贝雷帽", "visor": "遮阳帽",
+    "shawl": "披肩", "silkscarf": "丝巾", "gloves": "手套", "socks": "袜子",
+    "glasses": "眼镜", "watch": "手表", "bracelet": "手链", "necklace": "项链",
+    "earrings": "耳环", "ring": "戒指", "tie": "领带", "bowtie": "领结"
+]
+
+func localizedStyle(_ text: String, cleanMixed: Bool = false) -> String {
+    let key = text.lowercased().filter { !$0.isWhitespace && $0 != "-" && $0 != "_" }
+    if let style = localizedStyles[key] { return style }
+    if let style = localizedStyles[key + "s"] ?? styleTranslations[key + "s"] { return style }
+    // 批删展示沿用原规则。入库和整身仅保留中文款式中的惯用字母。
+    if cleanMixed, text.range(of: "[一-鿿]", options: .regularExpression) != nil,
+       text.range(of: "[a-zA-Z]", options: .regularExpression) != nil {
+        let compact = text
+            .replacingOccurrences(of: #"(?i)(T)\s+(?=恤)|(POLO)\s+(?=[衫领])"#,
+                                  with: "$1$2", options: .regularExpression)
+        // 保留 V 字领、3D、H&M 等短标记。英文修饰词可能直接接 T恤或 POLO衫。
+        let cleaned = compact.replacingOccurrences(
+            of: #"(?i)[（(][a-z ,，'’_-]+[）)]|[a-z]+(?:[-'’][a-z]+)+|(POLO(?=[衫领]))|[a-z]{2,}?(?=T恤|POLO[衫领])|[a-z]{2,}"#,
+            with: "$1", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "-_/")))
+        guard cleaned != compact else { return compact }
+        guard !compatibleLayers(for: cleaned).isEmpty else { return "" }
+        return cleaned.replacingOccurrences(of: #"\s{2,}"#, with: " ", options: .regularExpression)
+    }
+    // 中文款式允许 T恤、POLO衫、A字裙等惯用写法，未知英文交给用户补填。
+    let rest = text.uppercased().replacingOccurrences(of: "POLO衫", with: "衫")
+        .replacingOccurrences(of: "POLO领", with: "领")
+    if rest.range(of: "[A-Z]{2,}", options: .regularExpression) != nil { return "" }
+    if rest.range(of: "[A-Z]", options: .regularExpression) != nil &&
+        rest.range(of: "[一-鿿]", options: .regularExpression) == nil { return "" }
+    return text
+}
+
+// 明确的空款式或无法本地化的英文可手填，排除说明和占位文本。
 private func unnamedDraft(_ row: [String: Any]) -> RecognizedGarment? {
-    guard let value = row["style_type"],
-          value is NSNull || (value is String && plainText(value) == nil),
+    guard let value = row["style_type"], value is String || value is NSNull,
           row["note"] == nil, row["说明"] == nil else { return nil }
+    if let style = cleanStyle(value) {
+        guard !["note", "comment", "unknown", "null"].contains(style.lowercased()),
+              localizedStyle(style, cleanMixed: true).isEmpty else { return nil }
+    }
     let layers = garmentLayers(row["layers"], style: "")
     let color = cleanColor(row["color_name"], row["color_hex"])
     guard !layers.isEmpty || color != nil else { return nil }
@@ -242,8 +338,9 @@ private func unnamedDraft(_ row: [String: Any]) -> RecognizedGarment? {
 
 // 只读已归一的字段。整图保存不依赖裁切框。
 private func garmentFields(_ raw: [String: Any]) -> RecognizedGarment? {
-    guard let styleType = cleanStyle(raw["style_type"]), !["未知", "无", "null", "unknown", "具体中文款式", "note", "说明", "comment"].contains(styleType.lowercased()) else { return nil }
-    guard let color = cleanColor(raw["color_name"], raw["color_hex"]) else { return nil }
+    guard let originalStyle = cleanStyle(raw["style_type"]), !["未知", "无", "null", "unknown", "具体中文款式", "note", "说明", "comment"].contains(originalStyle.lowercased()) else { return nil }
+    let styleType = localizedStyle(originalStyle, cleanMixed: true)
+    guard !styleType.isEmpty, let color = cleanColor(raw["color_name"], raw["color_hex"]) else { return nil }
     let layers = garmentLayers(raw["layers"], style: styleType)
     return RecognizedGarment(styleType: styleType,
                              fit: cleanFit(raw["fit"]),
@@ -270,18 +367,23 @@ private func legacyGarment(_ row: [String: Any]) -> RecognizedGarment? {
 }
 
 // 说明、无内容占位符不建草稿。款式、层、颜色任一有实质信息即可手动补全。
-private func editableGarment(_ row: [String: Any], look: Bool = false) -> RecognizedGarment? {
+private func editableGarment(_ row: [String: Any], look: Bool = false, photoDelete: Bool = false) -> RecognizedGarment? {
     let value = cleanStyle(row["style_type"]) ?? ""
     let comment = ["note", "说明", "comment"].contains(value.lowercased())
     if !look && comment { return nil }
-    let style = comment || ["未知", "款式未知", "未知款式", "无", "null", "unknown", "具体中文款式"].contains(value.lowercased()) ? "" : value
+    let original = comment || ["未知", "款式未知", "未知款式", "无", "null", "unknown", "具体中文款式"].contains(value.lowercased()) ? "" : value
+    let style = photoDelete ? original : localizedStyle(original, cleanMixed: true)
     if !look && style.isEmpty && ["note", "说明", "comment", "description", "explanation"].contains(where: { row[$0] != nil }) { return nil }
-    let layers = garmentLayers(row["layers"], style: style)
-    let color = cleanColor(row["color_name"], row["color_hex"])
-    guard !style.isEmpty || !layers.isEmpty || color != nil else { return nil }
+    let layers = garmentLayers(row["layers"], style: style, photoDelete: photoDelete)
+    var color = cleanColor(row["color_name"], row["color_hex"])
+    if color == nil, !look, !photoDelete, row["bbox_2d"] != nil,
+       let name = plainText(row["color_name"])?.prefix(while: { !"（(".contains($0) }) {
+        color = cleanColor(String(name), nil)
+    }
+    guard !original.isEmpty || !layers.isEmpty || color != nil else { return nil }
     let complete = !style.isEmpty && !layers.isEmpty && color != nil
     return RecognizedGarment(styleType: style, fit: plainText(row["fit"]) ?? (complete ? "常规" : ""),
-                             colorName: color?.name ?? "", colorHex: color?.hex ?? "", layers: layers, needsLayerConfirmation: shouldCheckLayer(row["layers"], style, layers))
+                             colorName: color?.name ?? "", colorHex: color?.hex ?? "", layers: layers, needsLayerConfirmation: shouldCheckLayer(row["layers"], style, layers, photoDelete: photoDelete))
 }
 
 let visionSourceHint = "_visionSourceCount"
@@ -355,7 +457,7 @@ func sanitizePieces(_ raw: [String: Any]) -> [RecognizedPiece]? {
     sanitizePieces(raw, keepPartial: true)
 }
 
-func sanitizePieces(_ raw: [String: Any], keepPartial: Bool) -> [RecognizedPiece]? {
+func sanitizePieces(_ raw: [String: Any], keepPartial: Bool, photoDelete: Bool = false) -> [RecognizedPiece]? {
     let raw = normalizedVisionObject(raw)
     let rows: [[String: Any]]
     if keepPartial {
@@ -367,8 +469,8 @@ func sanitizePieces(_ raw: [String: Any], keepPartial: Bool) -> [RecognizedPiece
     let sourceCount = keepPartial ? max(rows.count, raw[visionSourceHint] as? Int ?? 0) : 0
     var pieces = [RecognizedPiece]()
     for row in rows {
-        guard let item = keepPartial ? editableGarment(row) : legacyGarment(row) else { continue }
-        let box = cleanBBox(row, defaults: raw)
+        guard let item = keepPartial ? editableGarment(row, photoDelete: photoDelete) : legacyGarment(row) else { continue }
+        let box = cleanBBox(row, defaults: raw, localized: keepPartial && !photoDelete)
         guard keepPartial || box != nil else { continue }
         var priorMatch: RecognizedPiece.PhotoMatchInput?
         if keepPartial {
@@ -391,23 +493,43 @@ func sanitizePieces(_ raw: [String: Any], keepPartial: Bool) -> [RecognizedPiece
     return pieces.isEmpty ? nil : pieces
 }
 
+func visionBoxesMatch(_ a: [Double], _ b: [Double], minimumIoU: Double = 0.5) -> Bool {
+    guard a.count == 4, b.count == 4 else { return false }
+    let width = min(a[0] + a[2], b[0] + b[2]) - max(a[0], b[0])
+    let height = min(a[1] + a[3], b[1] + b[3]) - max(a[1], b[1])
+    guard width > 0, height > 0 else { return false }
+    let intersection = width * height
+    return intersection >= minimumIoU * (a[2] * a[3] + b[2] * b[3] - intersection)
+}
+
+// 仅用于审核补答和清理中英混写后的品类，不改变首问分层、批删或自选模型。
+private func compatibleLayers(for name: String) -> [String] {
+    let style = name.replacingOccurrences(of: #"\s*[（(][^()（）]*[）)]$"#, with: "", options: .regularExpression)
+    let tops = ["outer", "mid", "inner"]
+    if style.hasSuffix("礼服裙") { return tops + ["bottom"] }
+    let inferred = garmentLayers(nil, style: style)
+    if let layer = inferred.first { return tops.contains(layer) ? tops : inferred }
+    if ["领带", "领结", "披肩", "发箍", "发带", "胸针", "手环", "口罩", "发夹", "胸花"].contains(where: style.hasSuffix) {
+        return ["accessory"]
+    }
+    if ["手提袋", "帆布袋", "购物袋", "托特"].contains(where: style.hasSuffix) { return ["bag"] }
+    if ["凉拖", "人字拖", "玛丽珍"].contains(where: style.hasSuffix) { return ["shoes"] }
+    let garments = ["上衣", "上装", "衬衣", "连帽衫", "高领衫", "套头衫", "开衫毛衣",
+                    "马甲", "棉衣", "雨衣", "西装", "短袖", "长袖", "圆领T", "背带裤",
+                    "冲锋衣", "皮衣", "防晒衣", "西服", "罩衫", "雪纺衫", "毛衫", "旗袍", "内衣", "斗篷",
+                    "皮草", "披风", "棉袄", "睡袍", "睡衣", "泳衣", "文胸"]
+    return RecognizedLook.onePiece(style) || garments.contains(where: style.hasSuffix) ? tops : []
+}
+
 /// 复查只采信款式，按原层重新纠偏。框须双向唯一，原有款式也参与排歧。
 func fillingMissingStyles(_ primary: [RecognizedPiece], from answer: [String: Any]) -> [RecognizedPiece] {
-    func matches(_ a: [Double], _ b: [Double]) -> Bool {
-        guard a.count == 4, b.count == 4 else { return false }
-        let width = min(a[0] + a[2], b[0] + b[2]) - max(a[0], b[0])
-        let height = min(a[1] + a[3], b[1] + b[3]) - max(a[1], b[1])
-        guard width > 0, height > 0 else { return false }
-        let intersection = width * height
-        return intersection >= 0.5 * (a[2] * a[3] + b[2] * b[3] - intersection)
-    }
     // 补问已指定千分 xyxy。显式声明其他坐标的回包按自己的声明解析。
     let defaults: [String: Any] = ["bbox_format": "xyxy", "bbox_scale": 1000]
     var candidates = [Int: [String]]()
     for row in visionGarmentRows([answer]) {
         guard let box = cleanBBox(row, defaults: defaults),
               let garment = editableGarment(row), !garment.styleType.isEmpty else { continue }
-        let indices = primary.indices.filter { matches(primary[$0].bbox, box) }
+        let indices = primary.indices.filter { visionBoxesMatch(primary[$0].bbox, box) }
         guard indices.count == 1, let index = indices.first, primary[index].styleType.isEmpty else { continue }
         candidates[index, default: []].append(garment.styleType)
     }
@@ -415,6 +537,9 @@ func fillingMissingStyles(_ primary: [RecognizedPiece], from answer: [String: An
     for (index, styles) in candidates where styles.count == 1 {
         let style = styles[0]
         let original = primary[index]
+        // outer/mid/inner 都是上装，允许在三者间纠偏。跨品类冲突保留待填。
+        let allowed = compatibleLayers(for: style)
+        guard !allowed.isEmpty, original.layers.allSatisfy(allowed.contains) else { continue }
         let layers = garmentLayers(original.layers, style: style)
         result[index].styleType = style
         result[index].layers = layers
@@ -544,18 +669,18 @@ private func modelLayerKeys(_ value: Any?) -> [String] {
     return keys
 }
 
-private func shouldCheckLayer(_ raw: Any?, _ style: String, _ resolved: [String]) -> Bool {
+private func shouldCheckLayer(_ raw: Any?, _ style: String, _ resolved: [String], photoDelete: Bool = false) -> Bool {
     guard !resolved.isEmpty else { return true }
     let keys = modelLayerKeys(raw)
     let model = EngineLayers.normalize(keys)
     if model != resolved || model.count > 1 || keys.contains(where: { !EngineLayers.all.contains($0) }) { return true }
-    let usual = garmentLayers(nil, style: style)
+    let usual = garmentLayers(nil, style: style, photoDelete: photoDelete)
     return !usual.isEmpty && usual != model
 }
 
 private enum LayerPolicy { case preset, priorPhotoMatch, legacy }
 
-private func garmentLayers(_ value: Any?, style: String, policy: LayerPolicy = .preset) -> [String] {
+private func garmentLayers(_ value: Any?, style: String, policy: LayerPolicy = .preset, photoDelete: Bool = false) -> [String] {
     let keys = modelLayerKeys(value)
     let layers = EngineLayers.normalize(keys)
     // 旧路由只对缺省或唯一上身层纠偏。默认智谱按末尾品类识别明确单层款。
@@ -566,6 +691,7 @@ private func garmentLayers(_ value: Any?, style: String, policy: LayerPolicy = .
     }
     if policy == .preset {
         let name = style.uppercased()
+        if !photoDelete && RecognizedLook.onePiece(style) { return layers }
         if ["连衣裙", "吊带裙", "背心裙", "背带裙", "连身裙", "衬衫裙", "T恤裙", "连体裤", "背带裤"].contains(where: name.hasSuffix) {
             return layers
         }
@@ -634,7 +760,10 @@ private func cleanHex(_ value: Any?) -> String? {
 }
 
 /// bbox 必须是 4 个有限数：左上角落在 [0,1)，宽高在 (0,1]，且右下角不越界。
-func cleanBBox(_ row: [String: Any], defaults: [String: Any]) -> [Double]? {
+func cleanBBox(_ row: [String: Any], defaults: [String: Any], localized: Bool = false) -> [Double]? {
+    if localized, row["bbox"] == nil, let box = row["bbox_2d"] {
+        return cleanBBox(["bbox": box], defaults: ["bbox_format": "xyxy", "bbox_scale": 1000])
+    }
     let value = row["bbox"]
     // 无标注数组始终按归一化 xywh 解释，不能从数值猜测像素、千分比或右下角。
     let format = plainText(row["bbox_format"] ?? defaults["bbox_format"])?.lowercased() ?? "xywh"
@@ -642,7 +771,8 @@ func cleanBBox(_ row: [String: Any], defaults: [String: Any]) -> [Double]? {
     let scale = row["bbox_scale"] ?? defaults["bbox_scale"] ?? 1
     guard let divisor = Double(String(describing: scale)), divisor == 1 || divisor == 1000 else { return nil }
     let rows: [Any]
-    if let array = value as? [Any] { rows = array }
+    if localized, let nested = value as? [[Any]], nested.count == 1 { rows = nested[0] }
+    else if let array = value as? [Any] { rows = array }
     else if let text = value as? String {
         rows = text.split { ",，[]".contains($0) || $0.isWhitespace }.map(String.init)
     } else { return nil }

@@ -438,7 +438,8 @@ struct DeleteConfirmSheet: View {
     }
 
     private static func pieceTitle(_ piece: RecognizedPiece) -> String {
-        piece.colorName + (piece.styleType.isEmpty ? "款式待确认" : piece.styleType)
+        let style = piece.photoDisplayStyle ?? piece.styleType
+        return piece.colorName + (style.isEmpty ? "款式待确认" : style)
     }
 
     private func photoRowLabel(_ row: DeleteConfirmRow) -> String {

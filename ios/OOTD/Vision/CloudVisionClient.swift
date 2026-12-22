@@ -40,27 +40,20 @@ enum VisionPrompt {
         "有人物穿着的全身或半身成套穿搭为 look；没有人物的单件衣物平铺、挂拍或实拍为 item；" +
         "没有人物的多件衣物平铺或合照为 multi；混合图或拿不准为 unknown。"
 
-    private static func pieceFormat(localized: Bool) -> String {
-        let example = localized
-            ? #""bbox_format":"xyxy","bbox_scale":1000,"bbox":[100,100,400,800]"#
-            : #""bbox":[0.1,0.1,0.3,0.7]"#
-        let coordinates = localized
-            ? "每件均须包含 bbox_format=xyxy 和 bbox_scale=1000。" +
-              "Provide coordinates in [xmin,ymin,xmax,ymax] format, normalized to 0–1000. " +
-              "原点为整图左上角，按图宽高缩放到千分坐标，前两项左上角，后两项右下角。"
-            : "bbox 以整张输入图左上角为原点，向右为 x 正向，向下为 y 正向，按图宽、高归一化到 0~1，输出 [x,y,w,h]，前两项为左上角，后两项为宽高，绝非右下角坐标。"
-        return """
-        仅返回 JSON {"pieces":[{"layers":["层键"],"style_type":"具体中文款式","fit":"版型","color_name":"色名","color_hex":"#rrggbb",\(example)}]}。按实物替换所有示例值和坐标，layers 至少填一个英文键。
+    private static let pieceFormat = """
+        仅返回 JSON {"pieces":[{"layers":["层键"],"style_type":"具体中文款式","fit":"版型","color_name":"色名","color_hex":"#rrggbb","bbox":[0.1,0.1,0.3,0.7]}]}。按实物替换所有示例值和坐标，layers 至少填一个英文键。
         layers 只能从以下七个英文键选择：\(layerList)。禁止填入款式、材质或中文。每件独立按款式选层，不能默认外层或照抄所有层。inner 内搭=T恤/衬衫/打底，mid 中层=毛衣/卫衣/针织开衫，outer 外层=大衣/风衣/夹克/羽绒服，bottom 下装=裤/裙，shoes 鞋靴，bag 包，accessory 配饰=帽/围巾/墨镜/腰带/首饰。
-        颜色选最接近的：\(colorList)。\(coordinates)框紧贴整件轮廓，完整包含两侧袖口和下摆，排除相邻衣物，不越界。
+        颜色选最接近的：\(colorList)。bbox 以整张输入图左上角为原点，向右为 x 正向，向下为 y 正向，按图宽、高归一化到 0~1，输出 [x,y,w,h]，前两项为左上角，后两项为宽高，绝非右下角坐标。框紧贴整件轮廓，完整包含两侧袖口和下摆，排除相邻衣物，不越界。
         不要解释文字或代码围栏。
         """
-    }
 
-    static let single = "只识别最主要的一件服饰，pieces 只放这一件。style_type 必填，用中文写真实款式。" + pieceFormat(localized: false)
+    static let single = "只识别最主要的一件服饰，pieces 只放这一件。style_type 必填，用中文写真实款式。" + pieceFormat
     private static let scan = "从左到右、从上到下扫描全图，逐件输出，最多12件。左右鞋为一双，合并成一件并用一个框包住两只鞋。款式用中文。复查下装（裤、裙）、鞋、包和配饰，尤其别漏掉深色衣物。"
-    static let multi = scan + pieceFormat(localized: false)
-    static let localizedMulti = scan + pieceFormat(localized: true)
+    static let multi = scan + pieceFormat
+    static let localizedMulti = """
+    找出前景展示的每件服饰、鞋包和配饰，忽略背景和边缘仅露局部的杂物。相同款式分开列，成双的鞋算一件。最多12件。
+    只返回 JSON 数组，每项必填 style_type（具体中文款式）、color_name（中文颜色）、layer（\(layerList) 选一）、bbox_2d（整图左上为原点，千分坐标 [xmin,ymin,xmax,ymax]，框紧贴整件）。不要解释。
+    """
 
     static func missingStyles(_ pieces: [RecognizedPiece]) -> String {
         let boxes = pieces.filter { $0.styleType.isEmpty && $0.bbox.count == 4 }.map { piece in
@@ -78,6 +71,11 @@ enum VisionPrompt {
     复查照片中人物腰部以上实际穿着的上装，只报清晰可见的上衣。没有上装或无法确认就返回 {"slots":[]}。
     不猜测被遮挡的衣物，不报下装、连身衣裙、鞋包或配饰。只输出 JSON，slots 数组中每件写
     layer（外套 outer、毛衣或卫衣 mid、衬衫或T恤 inner）、style_type（具体中文款式）、fit、color_name。
+    """
+
+    static let missingInner = """
+    只检查开衫或外衣里面是否露出独立内搭。须能看出独立衣物的领口、前襟或下摆，不把皮肤、里衬、图案、袖口或背景当内搭。
+    没有或不确定只返回 {"slots":[]}。清晰可见才返回一项，写出实际款式和颜色，格式 {"slots":[{"layer":"inner","style_type":"具体中文款式","color_name":"色名"}]}。
     """
 
     private static let legacyFormat = """
@@ -202,13 +200,38 @@ struct CloudVisionClient: VisionService, Sendable {
     }
 
     func initialMulti(_ imageData: Data) async -> [RecognizedPiece]? {
-        await pieces(imageData, localized: usesPresetRouting)
+        await pieces(imageData, localized: usesPresetRouting, firstPass: true)
     }
 
     func completeMulti(_ primary: [RecognizedPiece], imageData: Data,
                        deadline: ContinuousClock.Instant? = nil) async -> [RecognizedPiece]? {
-        guard usesPresetRouting, primary.contains(where: { $0.styleType.isEmpty && $0.bbox.count == 4 })
-        else { return primary }
+        guard usesPresetRouting else { return primary }
+        let missingRows = primary.contains { $0.sourceCount > primary.count }
+        let canAskByBox = primary.contains { $0.styleType.isEmpty && $0.bbox.count == 4 }
+        // 空数组仅表示首问已收到成功响应，但没有可用行。整图重问与按框补问互斥。
+        if primary.isEmpty || missingRows || (!canAskByBox && primary.count > 1 && primary.allSatisfy({ $0.styleType.isEmpty })) {
+            let retry = await pieces(imageData, localized: true, deadline: deadline)
+            guard !Task.isCancelled else { return nil }
+            guard let retry else { return primary.isEmpty ? nil : primary }
+            // 先比较有款式的件数，再比较可补填的总件数。同分保留首问，整份取舍。
+            func completeness(_ rows: [RecognizedPiece]) -> (Int, Int) {
+                (rows.filter { !$0.styleType.isEmpty }.count, rows.count)
+            }
+            // 同分时，仅在重问给出了完整定位且解决了首问残缺时换用它。
+            let completeRetry = retry.allSatisfy { $0.sourceCount == retry.count && $0.bbox.count == 4 }
+            let retryScore = completeness(retry)
+            let originalScore = completeness(primary)
+            let resolvedDamage = missingRows && completeRetry && retryScore == originalScore
+            guard retryScore > originalScore || resolvedDamage else { return primary }
+            let originalCount = primary.first?.sourceCount ?? primary.count
+            guard retry.count < originalCount else { return retry }
+            return retry.map { piece in
+                var result = piece
+                result.sourceCount = max(piece.sourceCount, originalCount)
+                return result
+            }
+        }
+        guard canAskByBox else { return primary }
         let answer = await completion(imageData: imageData, prompt: VisionPrompt.missingStyles(primary),
                                       timeout: 25, thinking: true, deadline: deadline)
         guard !Task.isCancelled else { return nil }
@@ -220,17 +243,22 @@ struct CloudVisionClient: VisionService, Sendable {
         await pieces(imageData, localized: false)?.map { piece in
             var copy = piece
             copy.needsLayerConfirmation = false
+            if usesPresetRouting { copy.photoDisplayStyle = localizedStyle(piece.styleType) }
             return copy
         }
     }
 
-    private func pieces(_ imageData: Data, localized: Bool) async -> [RecognizedPiece]? {
+    private func pieces(_ imageData: Data, localized: Bool, firstPass: Bool = false,
+                        deadline: ContinuousClock.Instant? = nil) async -> [RecognizedPiece]? {
         guard let object = await completion(imageData: imageData,
                                             prompt: localized ? VisionPrompt.localizedMulti : (usesPresetRouting ? VisionPrompt.multi : VisionPrompt.legacyMulti),
-                                            timeout: 25, thinking: localized) else { return nil }
-        let result = sanitizePieces(object, keepPartial: usesPresetRouting)
-        if result == nil { diagnostics.stage = .validation }
-        return result
+                                            timeout: 25, thinking: localized, deadline: deadline,
+                                            allowMalformed: localized && firstPass) else { return nil }
+        if let result = sanitizePieces(object, keepPartial: usesPresetRouting, photoDelete: !localized) {
+            return result
+        }
+        diagnostics.stage = localized && object.isEmpty ? .parse : .validation
+        return localized && firstPass ? [] : nil
     }
 
     func confirmPhoto(jpeg: Data, ids: [String], deadline: ContinuousClock.Instant? = nil) async -> String? {
@@ -256,18 +284,30 @@ struct CloudVisionClient: VisionService, Sendable {
             diagnostics.stage = .validation
             return nil
         }
-        result.missingUpper = usesPresetRouting && result.needsUpperCheck
+        if usesPresetRouting {
+            result.missingUpper = result.needsUpperCheck || result.needsInnerCheck
+            // 全身照只报出下半身时，补问上衣也无法排除配饰漏报。
+            let hasShoes = result.slots.contains { $0.layer == "shoes" }
+            let hasBottom = result.slots.contains { $0.layer == "bottom" }
+            result.incompleteOutfit = (result.needsUpperCheck && hasShoes) ||
+                (hasBottom && !hasShoes && result.slots.contains { $0.colorName.isEmpty || $0.styleType.isEmpty })
+        }
         return result
     }
 
     func completeLook(_ primary: RecognizedLook, imageData: Data,
                       deadline: ContinuousClock.Instant? = nil) async -> RecognizedLook? {
         guard usesPresetRouting, primary.missingUpper else { return primary }
-        let answer = await completion(imageData: imageData, prompt: VisionPrompt.missingUpper,
+        let prompt = primary.needsUpperCheck ? VisionPrompt.missingUpper : VisionPrompt.missingInner
+        let answer = await completion(imageData: imageData, prompt: prompt,
                                       timeout: 25, deadline: deadline)
         guard !Task.isCancelled else { return nil }
         var result = primary
-        result.addUpperSlots(answer.flatMap(sanitizeLook))
+        if primary.needsUpperCheck {
+            result.addUpperSlots(answer.flatMap(sanitizeLook))
+        } else {
+            result.addInnerSlot(answer.flatMap(sanitizeLook))
+        }
         return result
     }
 
@@ -312,7 +352,8 @@ struct CloudVisionClient: VisionService, Sendable {
     }
 
     private func completion(imageData: Data, prompt: String, timeout: TimeInterval,
-                            thinking: Bool = false, confirming: Bool = false, deadline: ContinuousClock.Instant? = nil) async -> [String: Any]? {
+                            thinking: Bool = false, confirming: Bool = false,
+                            deadline: ContinuousClock.Instant? = nil, allowMalformed: Bool = false) async -> [String: Any]? {
         guard !Task.isCancelled, config.enabled, let key = apiKey, !model.isEmpty,
               let url = rootURL()?.appendingPathComponent("chat/completions") else { diagnostics.stage = .network; return nil }
         guard let jpeg = confirming ? imageData : VisionImage.jpegData(imageData), !jpeg.isEmpty else { diagnostics.stage = .parse; return nil }
@@ -326,7 +367,10 @@ struct CloudVisionClient: VisionService, Sendable {
         ]
         let text: [String: Any] = ["type": "text", "text": prompt]
         let message: [String: Any] = ["role": "user", "content": thinking ? [image, text] : [text, image]]
-        let body: [String: Any] = ["model": thinking ? Self.thinking : model, "messages": [message]]
+        var body: [String: Any] = ["model": thinking ? Self.thinking : model, "messages": [message]]
+        if usesPresetRouting && (prompt == VisionPrompt.localizedMulti || prompt == VisionPrompt.missingInner) {
+            body["temperature"] = 0.1
+        }
         guard let payload = try? JSONSerialization.data(withJSONObject: body) else { return nil }
         request.httpBody = payload
         do {
@@ -341,8 +385,8 @@ struct CloudVisionClient: VisionService, Sendable {
             try Task.checkCancellation()
             guard response.url == url, (response as? HTTPURLResponse)?.statusCode == 200 else { diagnostics.stage = .network; return nil }
             if confirming { return Self.confirmationObject(data, key: key) }
-            let look = prompt == VisionPrompt.look || prompt == VisionPrompt.missingUpper
-            guard let object = CloudVisionClient.object(from: data, apiKey: key, single: prompt == VisionPrompt.single, legacy: !usesPresetRouting, look: look) else { diagnostics.stage = .parse; return nil }
+            let look = prompt == VisionPrompt.look || prompt == VisionPrompt.missingUpper || prompt == VisionPrompt.missingInner
+            guard let object = CloudVisionClient.object(from: data, apiKey: key, single: prompt == VisionPrompt.single, legacy: !usesPresetRouting, look: look, localized: prompt == VisionPrompt.localizedMulti, allowMalformed: allowMalformed) else { diagnostics.stage = .parse; return nil }
             return object
         } catch let error as URLError {
             diagnostics.stage = error.code == .timedOut ? .timeout : .network
@@ -369,17 +413,78 @@ struct CloudVisionClient: VisionService, Sendable {
     }
 
     /// 取 `choices[0].message.content` 里的 JSON；密钥一旦出现在回包里就整单丢弃。
-    private static func object(from data: Data, apiKey: String, single: Bool, legacy: Bool, look: Bool) -> [String: Any]? {
+    private static func object(from data: Data, apiKey: String, single: Bool, legacy: Bool, look: Bool, localized: Bool,
+                               allowMalformed: Bool) -> [String: Any]? {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let choices = root["choices"] as? [[String: Any]],
               let message = choices.first?["message"] as? [String: Any],
-              let raw = message["content"] as? String,
-              !raw.contains(apiKey) else { return nil }
-        guard let object = parseModelObject(raw, legacy: legacy, look: look) ?? (single ? recoverSingleFields(raw) : nil),
-              let encoded = try? JSONSerialization.data(withJSONObject: object),
+              let raw = message["content"] as? String else { return allowMalformed ? [:] : nil }
+        guard !raw.contains(apiKey) else { return nil }
+        let parsed = localized ? parseLocalizedPieces(raw) : parseModelObject(raw, legacy: legacy, look: look)
+        guard let object = parsed ?? (single ? recoverSingleFields(raw) : nil)
+        else { return allowMalformed ? [:] : nil }
+        guard let encoded = try? JSONSerialization.data(withJSONObject: object),
               let text = String(data: encoded, encoding: .utf8),
               !text.contains(apiKey) else { return nil }
         return object
+    }
+
+    // 在 12 件截断前检查完整周期。至少两个不同位置，逐行字段相同且框高度重合，
+    // 才能确认整份输出重复。保留最后一组定位，损坏或缺框的组不合并。
+    static func parseLocalizedPieces(_ text: String) -> [String: Any]? {
+        guard let object = localizedObject(text) else { return nil }
+        let rows = visionGarmentRows([object], unfiltered: true)
+        guard rows.count >= 4 else { return object }
+        let boxes = rows.compactMap { cleanBBox($0, defaults: object, localized: true) }
+        guard boxes.count == rows.count else { return object }
+        let fields = rows.map { row in
+            row.filter { $0.key != "bbox" && $0.key != "bbox_2d" } as NSDictionary
+        }
+        for size in 2...min(12, rows.count / 2) {
+            guard boxes.prefix(size).contains(where: { !visionBoxesMatch($0, boxes[0]) }) else { continue }
+            let repeats = (size..<rows.count).allSatisfy { index in
+                let first = index % size
+                return fields[first] == fields[index] &&
+                    visionBoxesMatch(boxes[first], boxes[index], minimumIoU: 0.8)
+            }
+            if repeats {
+                let extra = max(0, (object[visionSourceHint] as? Int ?? rows.count) - rows.count)
+                // 截断前可能已经输出了下一组的开头，取最后一整组以保留原顺序。
+                let end = rows.count - rows.count % size
+                return ["pieces": Array(rows[(end - size)..<end]), visionSourceHint: size + extra]
+            }
+        }
+        return object
+    }
+
+    /// 只在默认多件入口接收紧凑数组。字段齐全且四个坐标有效才能确定列的含义。
+    private static func localizedObject(_ text: String) -> [String: Any]? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let rows = decodeArray(trimmed) as? [[Any]], !rows.isEmpty {
+            let pieces = rows.compactMap { row -> [String: Any]? in
+                guard row.count == 7, let name = row[4] as? String, let color = row[5] as? String,
+                      let layer = row[6] as? String, EngineLayers.all.contains(layer) else { return nil }
+                let piece: [String: Any] = ["style_type": name, "color_name": color,
+                                            "layer": layer, "bbox_2d": Array(row.prefix(4))]
+                return cleanBBox(piece, defaults: [:], localized: true) == nil ? nil : piece
+            }
+            if !pieces.isEmpty { return ["pieces": pieces, visionSourceHint: rows.count] }
+        }
+
+        let parsed = parseModelObject(trimmed, look: false, localized: true)
+        // 包装损坏时只抢救自成完整 JSON 的单件，不从残缺字段猜款式或拼接两次响应。
+        if let parsed, sanitizePieces(parsed) != nil { return parsed }
+        let pattern = #"\{[^{}]*\}"#
+        guard let expression = try? NSRegularExpression(pattern: pattern) else { return parsed }
+        let fragments = expression.matches(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed))
+        let rows = fragments.compactMap { match -> [String: Any]? in
+            guard let range = Range(match.range, in: trimmed),
+                  let object = decodeObject(String(trimmed[range])),
+                  visionCollectionKey(object) == nil, sanitizePieces(object) != nil else { return nil }
+            return object
+        }
+        guard !rows.isEmpty else { return parsed }
+        return ["pieces": rows, visionSourceHint: rows.count + 1]
     }
 
     /// 兼容代码围栏、中文标点、解释文本、数组根和多个 JSON 块。
@@ -395,8 +500,8 @@ struct CloudVisionClient: VisionService, Sendable {
         return nil
     }
 
-    static func parseModelObject(_ text: String, legacy: Bool = false, look: Bool = true) -> [String: Any]? {
-        if let object = parseModelObjectRaw(text, legacy: legacy, look: look) { return object }
+    static func parseModelObject(_ text: String, legacy: Bool = false, look: Bool = true, localized: Bool = false) -> [String: Any]? {
+        if let object = parseModelObjectRaw(text, legacy: legacy, look: look, localized: localized) { return object }
         let repaired = text
             .replacingOccurrences(of: "“", with: "\"")
             .replacingOccurrences(of: "”", with: "\"")
@@ -405,7 +510,7 @@ struct CloudVisionClient: VisionService, Sendable {
             .replacingOccurrences(of: "：", with: ":")
             .replacingOccurrences(of: "，", with: ",")
             .replacingOccurrences(of: #",\s*([}\]])"#, with: "$1", options: .regularExpression)
-        return parseModelObjectRaw(repaired, legacy: legacy, look: look)
+        return parseModelObjectRaw(repaired, legacy: legacy, look: look, localized: localized)
     }
 
     // 解码器会覆盖同名键。对每个衣物对象独立计数，不把规范键和不同别名相加。
@@ -450,9 +555,10 @@ struct CloudVisionClient: VisionService, Sendable {
         return extra
     }
 
-    private static func mergeGarments(_ blocks: [String], look: Bool) -> [String: Any]? {
+    private static func mergeGarments(_ blocks: [String], look: Bool, localized: Bool) -> [String: Any]? {
         var rows = [[String: Any]]()
         var seen = Set<Data>()
+        var standaloneBoxes = [[NSNumber]]()
         var acceptedBlocks = 0
         var total = 0
         var season: Any?
@@ -467,6 +573,14 @@ struct CloudVisionClient: VisionService, Sendable {
                 total += 1 + extra
                 continue
             }
+            // 独立坐标可能来自缺少左花括号的衣物，收齐有效行后再逐个匹配。
+            if localized, let array, !array.isEmpty {
+                let boxes = (array as? [[NSNumber]]) ?? (array as? [NSNumber]).map { [$0] }
+                if let boxes, boxes.allSatisfy({ $0.count == 4 }) {
+                    standaloneBoxes.append(contentsOf: boxes)
+                    continue
+                }
+            }
             let root = object ?? ["pieces": array ?? []]
             let collection = visionCollectionKey(root)
             let expanded = visionGarmentRows([root], unfiltered: true)
@@ -474,7 +588,7 @@ struct CloudVisionClient: VisionService, Sendable {
             let outfit = look && collection == "slots"
             if collection != nil, extra == 0, !expanded.isEmpty,
                outfit ? (!duplicateKeys && completeVisionOutfit(root, rows: expanded))
-                      : expanded.allSatisfy({ cleanBBox($0, defaults: root) != nil }),
+                      : expanded.allSatisfy({ cleanBBox($0, defaults: root, localized: localized) != nil }),
                let key = try? JSONSerialization.data(withJSONObject: root, options: [.sortedKeys]),
                !seen.insert(key).inserted { continue }
             guard collection == "slots" || expanded.contains(where: { hasVisionFields($0, look: false) || $0["layers"] != nil }) else {
@@ -496,11 +610,22 @@ struct CloudVisionClient: VisionService, Sendable {
             output = [isLook ? "slots" : "pieces": rows]
             output["season"] = season
         }
+        if !standaloneBoxes.isEmpty {
+            var available = rows.compactMap { cleanBBox($0, defaults: output, localized: true) }
+            for coordinates in standaloneBoxes {
+                if let box = cleanBBox(["bbox_2d": coordinates], defaults: [:], localized: true),
+                   let match = available.firstIndex(of: box) {
+                    available.remove(at: match)
+                } else {
+                    total += 1
+                }
+            }
+        }
         output[visionSourceHint] = total
         return output
     }
 
-    private static func parseModelObjectRaw(_ text: String, legacy: Bool, look: Bool) -> [String: Any]? {
+    private static func parseModelObjectRaw(_ text: String, legacy: Bool, look: Bool, localized: Bool) -> [String: Any]? {
         var trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.hasPrefix("```") {
             if let newline = trimmed.firstIndex(of: "\n") {
@@ -517,10 +642,26 @@ struct CloudVisionClient: VisionService, Sendable {
         // 优先完整容器，避免重复收集其中的单件。说明行不能抢占后面的识别结果。
         let blocks = jsonBlocks(trimmed, includeArrays: true, keepUnfinished: !legacy)
         if !legacy {
-            if let merged = mergeGarments(blocks, look: look) { return merged }
+            if let merged = mergeGarments(blocks, look: look, localized: localized) { return merged }
             if let object = decodeObject(trimmed) { return object }
             let fragments = jsonBlocks(trimmed, includeArrays: false, keepUnfinished: true)
-            if let merged = mergeGarments(fragments, look: look) { return merged }
+            if var merged = mergeGarments(fragments, look: look, localized: localized) {
+                // 数组内缺少左花括号时，款式和框都在完整对象之外，只补计一次。
+                if localized, !fragments.contains("") {
+                    var remainder = trimmed[...]
+                    var outside = ""
+                    for fragment in fragments {
+                        guard let range = remainder.range(of: fragment) else { continue }
+                        outside += remainder[..<range.lowerBound]
+                        remainder = remainder[range.upperBound...]
+                    }
+                    outside += remainder
+                    if outside.range(of: #""(style_type|bbox_2d)"\s*:"#, options: .regularExpression) != nil {
+                        merged[visionSourceHint] = (merged[visionSourceHint] as? Int ?? 0) + 1
+                    }
+                }
+                return merged
+            }
             return fragments.compactMap(decodeObject).first
         }
         for block in blocks {

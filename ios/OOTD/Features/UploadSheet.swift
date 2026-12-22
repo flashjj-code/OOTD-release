@@ -121,14 +121,14 @@ final class Ingest: ObservableObject {
     }
 
     var missingFields: String? {
-        guard mode == "look" || mode == "multi" else {
-            let missing = drafts.contains { row in
-                row.enabled && row.usesPresetRouting && !row.recognitionFailed && row.item.localKey != nil &&
-                    Garment.filled(row.item.style_type) && (row.item.layers ?? []).isEmpty
-            }
-            return missing ? "请补填功能层" : nil
+        let fields: [Garment]
+        if mode == "look" || mode == "multi" {
+            fields = drafts.filter(\.enabled).flatMap { mode == "look" ? $0.slots : $0.pieces }
+        } else {
+            fields = drafts.filter {
+                $0.enabled && $0.usesPresetRouting && !$0.recognitionFailed && $0.item.localKey != nil
+            }.map(\.item)
         }
-        let fields = drafts.filter(\.enabled).flatMap { mode == "look" ? $0.slots : $0.pieces }
         var names = [String]()
         if fields.contains(where: { !Garment.filled($0.style_type) }) { names.append("款式") }
         if fields.contains(where: { !Garment.filled($0.layer) && ($0.layers ?? []).isEmpty }) { names.append("功能层") }
@@ -621,7 +621,8 @@ final class Ingest: ObservableObject {
                 guard !Task.isCancelled, prepared.contains(where: { $0.id == photo.id }) else { return }
                 rows[index].possibleOmissions = false
                 if let pieces = result {
-                    rows[index].possibleOmissions = (pieces.first?.sourceCount ?? 0) > pieces.count
+                    rows[index].possibleOmissions = (pieces.first?.sourceCount ?? 0) > pieces.count ||
+                        RecognizedPiece.hasLikelyDuplicate(pieces)
                     rows[index].pieces = pieces.map { piece in
                         var garment = Self.garment(RecognizedGarment(styleType: piece.styleType,
                                                                      fit: piece.fit,

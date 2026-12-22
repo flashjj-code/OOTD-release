@@ -108,15 +108,19 @@ final class AcceptanceTests: XCTestCase {
         tap(button("衣橱"), "wardrobe")
         add()
         split()
-        visible(text("识别失败，请手动调整裁切框"), "split-failed")
+        assertSplitFailureNotice()
+        captureEvidence("split-failed")
         XCTAssertFalse(save.isEnabled)
         visible(element("crop-center"), "editable-fallback-box")
-        tap(button("重试识别"), "retry-split")
-        tap(element("crop-picker"), "open-recognized-pieces")
-        visible(button("牛仔蓝牛仔裤"), "second-piece")
-        tap(button("藏青色夹克"), "select-first-piece")
+        tap(button("重试识别"), "retry-split", captureAfter: .deferred)
+        assertSplitRecovered()
+        tap(element("crop-picker"), "open-recognized-pieces", direction: .down)
+        visible(choice("牛仔蓝牛仔裤"), "second-piece")
+        visible(choice("藏青色夹克"), "first-piece")
+        captureEvidence("split-retry-pieces")
+        tap(choice("藏青色夹克"), "select-first-piece")
         XCTAssertTrue(save.isEnabled)
-        capture("split-retry-valid")
+        captureEvidence("split-retry-valid")
         discard()
         cleanCloset()
     }
@@ -1296,7 +1300,7 @@ final class AcceptanceTests: XCTestCase {
         // 手填编辑：版型改修身（关掉一图多件还原原稿时要保留）。
         // 开一图多件：split-retry 首次 recognizeMulti 失败 → 失败态（不点「重试识别」，直接关掉再开）。
         split()
-        XCTAssertTrue(waitUntil(Wait.value) { self.text("识别失败，请手动调整裁切框").exists }, "首次一图多件识别应失败")
+        assertSplitFailureNotice()
         XCTAssertFalse(save.isEnabled, "拆分失败后保存应禁用")
         visible(element("crop-center"), "split-failed-fallback-box")
         let toggle = toggleSwitch("一图多件")
@@ -1321,8 +1325,8 @@ final class AcceptanceTests: XCTestCase {
             captureInteractionFailure(save, reason: "reopen-not-re-recognized")
         }
         XCTAssertTrue(ready, "再开一图多件应作废失败过的 multi 快照并重新识别成功（保存可用）")
-        XCTAssertFalse(text("识别失败，请手动调整裁切框").exists, "重新识别成功后不应仍显示失败文案")
-        tap(element("crop-picker"), "open-reopened-pieces")
+        assertSplitRecovered()
+        tap(element("crop-picker"), "open-reopened-pieces", direction: .down)
         visible(choice("牛仔蓝牛仔裤"), "reopened-second-piece")
         visible(choice("藏青色夹克"), "reopened-first-piece")
         tap(choice("藏青色夹克"), "choose-reopened-first-piece")
@@ -2366,6 +2370,41 @@ final class AcceptanceTests: XCTestCase {
         visible(button("内搭"), "layer-visible", direction: .up)
         XCTAssertTrue(button("内搭").isSelected)
         capture("inner-layer-prefilled")
+    }
+
+    private var splitFailureNotice: XCUIElement {
+        app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "识别失败，请手动调整裁切框")).firstMatch
+    }
+
+    private func assertSplitFailureNotice() {
+        let notice = splitFailureNotice
+        let retry = button("重试识别")
+        reveal(notice)
+        reveal(retry)
+        XCTAssertTrue(waitUntil(Wait.value) { !self.element("recognizing").exists && self.save.exists && !self.save.isEnabled })
+        let label = notice.label
+        let failure = "识别失败，请手动调整裁切框"
+        XCTAssertTrue(label.hasPrefix(failure + "，"))
+        XCTAssertEqual(String(label.dropFirst(failure.count + 1)), "请补填款式、功能层、颜色")
+        let frame = notice.frame
+        XCTAssertTrue(app.windows.firstMatch.frame.contains(frame), "失败与补填提示应完整位于窗口内")
+        XCTAssertFalse(frame.intersects(retry.frame), "重试按钮不能遮挡提示")
+        XCTAssertLessThanOrEqual(frame.maxY, element("ingest-scroll").frame.minY)
+        // 无障碍标签即使被截断也可能完整。按实际宽度校验 caption 的换行高度。
+        let required = (label as NSString).boundingRect(
+            with: CGSize(width: frame.width, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin],
+            attributes: [.font: UIFont.preferredFont(forTextStyle: .caption1)], context: nil)
+        XCTAssertGreaterThanOrEqual(frame.height + 1, required.height, "补填提示被截断")
+        XCTAssertTrue(retry.isEnabled)
+    }
+
+    private func assertSplitRecovered() {
+        XCTAssertTrue(waitUntil(Wait.ingestSettled) {
+            !self.element("recognizing").exists && self.save.exists && self.save.isEnabled &&
+                !self.button("重试识别").exists && !self.splitFailureNotice.exists
+        }, "重试后应清除失败态并允许保存")
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "请补填")).firstMatch.exists)
     }
 
     private func split() {

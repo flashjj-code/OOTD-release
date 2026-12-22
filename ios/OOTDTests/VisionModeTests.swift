@@ -649,14 +649,27 @@ final class VisionModeTests: XCTestCase {
             ("sweater", "毛衣", "mid"), ("trench coat", "风衣", "outer"),
             ("denim shorts", "牛仔短裤", "bottom"), ("sneakers", "运动鞋", "shoes"),
             ("straight jeans", "牛仔裤", "bottom"), ("Mocassin", "莫卡辛鞋", "shoes"),
-            ("handbag", "手提包", "bag"), ("hat", "帽子", "accessory")
+            ("handbag", "手提包", "bag"), ("hat", "帽子", "accessory"),
+            ("Mini Skirt", "短裙", "bottom"), ("canvas shoes", "帆布鞋", "shoes"),
+            ("canvas_sneakers", "帆布鞋", "shoes"), ("sun-hat", "遮阳帽", "accessory"),
+            ("blouse", "女式衬衫", "inner"), ("cargo pants", "工装裤", "bottom"),
+            ("shoulder bag", "单肩包", "bag"), ("ankle boot", "短靴", "shoes")
         ] {
             let row = ["style": input, "layer": "outer", "color": "黑色"]
             XCTAssertEqual(sanitizeGarment(row)?.styleType, style)
             XCTAssertEqual(sanitizePieces(["pieces": [row]])?.first?.layers, [layer])
             XCTAssertEqual(sanitizeLook(["slots": [row]])?.slots.first?.styleType, style)
         }
-        XCTAssertEqual(sanitizeGarment(["style": "custom-shirt", "layer": "mid", "color": "白色"])?.styleType, "custom-shirt")
+        let row = ["style": "custom-shirt", "layer": "mid", "color": "白色"]
+        XCTAssertEqual(sanitizeGarment(row)?.styleType, "")
+        XCTAssertEqual(sanitizeGarment(row)?.layers, ["mid"])
+        XCTAssertEqual(sanitizePieces(["pieces":[row]])?.first?.styleType, "")
+        XCTAssertEqual(sanitizeLook(["slots":[row]])?.slots.first?.styleType, "")
+        XCTAssertEqual(sanitizeGarment(row, keepPartial: false)?.styleType, "custom-shirt")
+        XCTAssertEqual(sanitizeLook(["slots":[row]], keepPartial: false)?.slots.first?.styleType, "custom-shirt")
+        for name in ["POLO衫", "T恤", "A字裙"] {
+            XCTAssertEqual(sanitizeGarment(["style":name, "color":"白色"])?.styleType, name)
+        }
     }
 
     func testOnlyCompleteRepeatedLookContainersCollapse() throws {
@@ -767,6 +780,151 @@ final class VisionModeTests: XCTestCase {
         corrected[0].layers = ["inner"]
         corrected[0].needsLayerConfirmation = true
         XCTAssertEqual(fillingMissingStyles(original, from:["pieces":[answer]]), corrected)
+    }
+
+    func testCompactForegroundRowsAndDamagedWrapper() throws {
+        let fields = #"[[10,20,510,620,"草帽","米色","accessory"],[600,50,990,900,"衬衫","白色","inner"]]"#
+        let parsed = try XCTUnwrap(CloudVisionClient.parseLocalizedPieces(fields))
+        let rows = try XCTUnwrap(sanitizePieces(parsed))
+        XCTAssertEqual(rows.map(\.styleType), ["草帽", "衬衫"])
+        XCTAssertEqual(rows[0].bbox, [0.01,0.02,0.5,0.6])
+        let raw = #"{"pieces":[{"style_type":"夹克","bbox_2d":[10,20,510,620]},"{"bad]}"#
+        let broken = try XCTUnwrap(CloudVisionClient.parseLocalizedPieces(raw))
+        let partial = try XCTUnwrap(sanitizePieces(broken))
+        XCTAssertEqual(partial.first?.styleType, "夹克")
+        XCTAssertTrue(partial[0].sourceCount > partial.count)
+        XCTAssertEqual(partial[0].bbox, rows[0].bbox)
+        XCTAssertEqual(sanitizePieces(broken, keepPartial: true, photoDelete: true)?.first?.bbox, [])
+    }
+
+    func testFillingStylesRejectsConflictingCategories() throws {
+        for (layer, style) in [("mid","毛巾"), ("accessory","毛巾"), ("shoes","手提包"),
+                               ("bottom","夹克"), ("accessory","牛仔裤"), ("outer","短裙")] {
+            let row: [String: Any] = ["layer":layer, "bbox":[0,0,1,1]]
+            let pieces = try XCTUnwrap(sanitizePieces(["pieces":[row]]))
+            let fill: [String: Any] = ["style":style, "bbox":[0,0,1000,1000]]
+            XCTAssertEqual(fillingMissingStyles(pieces, from:["pieces":[fill]]), pieces)
+        }
+    }
+
+    func testPresetFillRequiresCompatibleClothing() throws {
+        for layer in ["shoes", "bag", "accessory", "bottom", "inner", ""] {
+            let row: [String: Any] = ["layer":layer, "color":"白色", "bbox":[0,0,1,1]]
+            let pieces = try XCTUnwrap(sanitizePieces(["pieces":[row]]))
+            func fill(_ style: String) -> [RecognizedPiece] {
+                let answer: [String: Any] = ["style":style, "layer":layer, "bbox":[0,0,1000,1000]]
+                return fillingMissingStyles(pieces, from:["pieces":[answer]])
+            }
+            for style in ["抱枕", "毛毯", "水杯", "玩偶", "毛巾", "不明物体"] {
+                XCTAssertEqual(fill(style), pieces, layer + style)
+            }
+            for style in ["短款上衣", "上衣", "西装", "连帽衫", "衬衣", "连衣裙", "连体短裤", "背带裤", "romper", "POLO衫"] {
+                if layer == "inner" || layer.isEmpty {
+                    XCTAssertEqual(fill(style).first?.styleType, style == "romper" ? "连体短裤" : style)
+                } else {
+                    XCTAssertEqual(fill(style), pieces, layer + style)
+                }
+            }
+        }
+    }
+
+    func testPresetMixedStyleKeepsChineseAndConventionalLetters() {
+        for (input, expected) in [("LOGO印花T恤","印花T恤"), ("oversize衬衫","衬衫"),
+                                  ("NIKE运动鞋","运动鞋"), ("JK百褶裙","百褶裙"), ("T恤(T-shirt)","T恤"),
+                                  ("LOGO印花POLO衫","印花POLO衫"), ("POLO领T恤","POLO领T恤"),
+                                  ("V领针织开衫","V领针织开衫"), ("A字裙","A字裙"), ("polo shirt","POLO衫")] {
+            let row = ["style":input, "color":"白色", "layer":"inner"]
+            XCTAssertEqual(sanitizeGarment(row)?.styleType, expected, input)
+            XCTAssertEqual(sanitizePieces(["pieces":[row]])?.first?.styleType, expected, input)
+            XCTAssertEqual(sanitizeLook(["slots":[row]])?.slots.first?.styleType, expected, input)
+            XCTAssertEqual(sanitizeGarment(row, keepPartial:false)?.styleType, input)
+            if input != "polo shirt" {
+                XCTAssertEqual(sanitizePieces(["pieces":[row]], keepPartial:true, photoDelete:true)?.first?.styleType, input)
+            }
+        }
+    }
+
+    func testMixedNameKeepsShortMarkersAndRejectsModifierAlone() {
+        for input in ["简约 T 恤", "基础圆领 T 恤", "圆领短袖 T 恤", "POLO 衫",
+                      "V字领毛衣", "V型领T恤", "A型半身裙", "T字带凉鞋", "圆领T", "3D印花T恤", "H&M衬衫"] {
+            let row = ["style": input, "color": "白色", "layer": "outer"]
+            let garment = sanitizeGarment(row)
+            XCTAssertEqual(garment?.styleType, input.replacingOccurrences(of: "T 恤", with: "T恤")
+                .replacingOccurrences(of: "POLO 衫", with: "POLO衫"), input)
+            if input.hasSuffix("恤") { XCTAssertEqual(garment?.layers, ["inner"], input) }
+        }
+        for (input, expected) in [("V-neck毛衣", "毛衣"), ("A-line半身裙", "半身裙"),
+                                  ("T-shirt短袖", "短袖"), ("Levi's牛仔裤", "牛仔裤"),
+                                  ("衬衫(oversize, white)", "衬衫"), ("T恤 / T-shirt", "T恤")] {
+            XCTAssertEqual(localizedStyle(input, cleanMixed: true), expected, input)
+        }
+        for input in ["经典 trench", "休闲 oversized", "经典 (coat)"] {
+            let row = ["style": input, "color": "白色", "layer": "outer"]
+            XCTAssertEqual(sanitizeGarment(row)?.styleType, "", input)
+            XCTAssertEqual(sanitizeGarment(row, keepPartial: false)?.styleType, input)
+        }
+    }
+
+    func testCommonFillNamesRequireCompatibleCategory() throws {
+        let groups = [
+            "accessory": ["领带", "领结", "披肩", "发箍", "发带", "胸针", "手环", "口罩", "发夹", "胸花", "shawl", "bow tie", "草编宽边帽（带装饰带）"],
+            "shoes": ["凉拖", "人字拖", "flip flops", "玛丽珍"],
+            "bag": ["帆布袋", "购物袋", "托特"],
+            "outer": ["冲锋衣", "皮衣", "防晒衣", "西服", "斗篷", "raincoat", "皮草", "披风", "棉袄"],
+            "mid": ["罩衫", "雪纺衫", "毛衫", "旗袍", "礼服裙"],
+            "inner": ["内衣", "睡袍", "睡衣", "泳衣", "文胸", "圆领短袖T恤（带胸袋）"]
+        ]
+        for (layer, names) in groups {
+            for name in names {
+                let fill: [String: Any] = ["style": name, "bbox": [0, 0, 1000, 1000]]
+                for original in [layer, layer == "bag" ? "shoes" : "bag"] {
+                    let row: [String: Any] = ["layer": original, "bbox": [0, 0, 1, 1]]
+                    let pieces = try XCTUnwrap(sanitizePieces(["pieces": [row]]))
+                    let result = fillingMissingStyles(pieces, from: ["pieces": [fill]])
+                    XCTAssertEqual(result.first?.styleType.isEmpty, original != layer, name)
+                }
+            }
+        }
+    }
+
+    func testEveningDressKeepsReportedLayer() {
+        for layer in ["inner", "mid", "outer", "bottom"] {
+            let row = ["style": "礼服裙", "color": "白色", "layer": layer]
+            XCTAssertEqual(sanitizeGarment(row)?.layers, [layer])
+            XCTAssertEqual(sanitizePieces(["pieces": [row]])?.first?.layers, [layer])
+        }
+    }
+
+    func testRomperDoesNotInferBottom() {
+        for style in ["romper", "连体短裤", "连身长裤", "连体裙"] {
+            let row = ["style":style, "color":"白色"]
+            XCTAssertEqual(sanitizeGarment(row)?.layers, [], style)
+            XCTAssertEqual(sanitizePieces(["pieces":[row]])?.first?.layers, [], style)
+        }
+        let row = ["style":"连体短裤", "color":"白色"]
+        XCTAssertEqual(sanitizePieces(["pieces":[row]], keepPartial:true, photoDelete:true)?.first?.layers, ["bottom"])
+        XCTAssertEqual(sanitizeGarment(row, keepPartial:false)?.layers, ["bottom"])
+    }
+
+    func testCheckVisibleInnerOnlyForOpenableTop() throws {
+        let cardigan = ["layer":"mid","style":"开衫毛衣","color":"深灰色"]
+        let shirt = ["layer":"inner","style":"圆领T恤","color":"白色"]
+        var look = try XCTUnwrap(sanitizeLook(["slots":[cardigan]]))
+        XCTAssertTrue(look.needsInnerCheck)
+        look.addInnerSlot(nil)
+        XCTAssertTrue(look.possibleOmissions)
+        look.addInnerSlot(sanitizeLook(["slots":[cardigan]]))
+        XCTAssertEqual(look.slots.count, 1)
+        look.addInnerSlot(sanitizeLook(["slots":[shirt]]))
+        XCTAssertEqual(look.slots.map(\.styleType), ["开衫毛衣", "圆领T恤"])
+        XCTAssertFalse(look.possibleOmissions)
+        XCTAssertFalse(look.needsInnerCheck)
+        for style in ["毛衣","连帽卫衣","短袖毛衣","针织衫"] {
+            let pullOver = try XCTUnwrap(sanitizeLook(["slots":[["style":style,"layer":"mid"]]]))
+            XCTAssertFalse(pullOver.needsInnerCheck)
+        }
+        let existing = try XCTUnwrap(sanitizeLook(["slots":[cardigan, ["style":"衬衫","layer":"mid"]]]))
+        XCTAssertFalse(existing.needsInnerCheck)
     }
 
     func testUpperRecheckKeepsPrimaryAndWarnsOnlyIfUnresolved() throws {

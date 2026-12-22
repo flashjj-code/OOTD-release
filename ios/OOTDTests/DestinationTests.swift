@@ -649,6 +649,28 @@ final class DestinationTests: XCTestCase {
 
     // MARK: - 拆分失败重试 / 无服务阻断（复审 ②③）
 
+    func testRetrySplitReplacesFallbackAndClearsBothNotices() async throws {
+        let book = try makeBook()
+        let ingest = book.ingest
+        let vision = DestinationVision(kind: .item, multiNilFirst: true)
+        ingest.serviceOverride = vision
+        ingest.begin(destination: .wardrobe)
+        await ingest.prepare([], camera: fakeCameraImage())
+        await ingest.toggleSplit()
+        XCTAssertEqual(ingest.notice, "识别失败，请手动调整裁切框")
+        XCTAssertEqual(ingest.missingFields, "请补填款式、功能层、颜色")
+        XCTAssertFalse(ingest.canSave)
+
+        await ingest.retrySplitRecognition()
+        let calls = await vision.multiCalls
+        XCTAssertEqual(calls, 2)
+        XCTAssertFalse(ingest.splitRecognitionFailed)
+        XCTAssertTrue(ingest.notice.isEmpty)
+        XCTAssertNil(ingest.missingFields)
+        XCTAssertEqual(ingest.drafts.first?.pieces.map(\.title), ["藏青色夹克", "牛仔蓝牛仔裤"])
+        XCTAssertTrue(ingest.canSave)
+    }
+
     /// 拆多件识别失败 → 关掉再打开必须重新识别（不能还原失败缓存/脏快照）。
     func testSplitRecognitionFailureInvalidatesCacheSoReopenRetries() async throws {
         let book = try makeBook()

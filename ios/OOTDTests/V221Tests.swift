@@ -216,6 +216,9 @@ final class V221Tests: XCTestCase {
         XCTAssertEqual(ingest.missingFields, "请补填功能层")
         ingest.drafts[0].item.layers = ["inner"]
         XCTAssertNil(ingest.missingFields)
+        ingest.drafts[0].item.style_type = ""
+        XCTAssertEqual(ingest.missingFields, "请补填款式")
+        ingest.drafts[0].item.style_type = "基本款"
         XCTAssertTrue(ingest.canSave)
         await ingest.toggleSplit()
         let piece = try XCTUnwrap(ingest.drafts.first?.pieces.first)
@@ -544,6 +547,158 @@ final class V221Tests: XCTestCase {
         XCTAssertEqual(pending?.slots.map(\.layer), ["bottom",""])
         XCTAssertEqual(pending?.possibleOmissions, false)
         XCTAssertEqual(Capture.requestCount, 11)
+        let open = #"{"slots":[{"layer":"mid","style":"开衫","color":"灰色"}]}"#
+        let inner = #"{"slots":[{"layer":"inner","style":"T恤","color":"白色"}]}"#
+        Capture.requestCount = 0
+        Capture.replies = [open, inner]
+        let layered = await client.recognizeLook(imageData: image)
+        XCTAssertEqual(layered?.slots.map(\.styleType), ["开衫","T恤"])
+        XCTAssertEqual(Capture.requestCount, 2)
+        try checkRequest("glm-4v-flash", prompt: VisionPrompt.missingInner)
+        let pair = #"[{"style":"衬衫","bbox_2d":[0,0,400,900]},{"style":"裤子","bbox_2d":[500,0,950,900]}]"#
+        Capture.requestCount = 0
+        Capture.replies = [pair + " [0,0,400,900] " + pair + " " + pair]
+        let repeated = await client.recognizeMulti(imageData: image)
+        XCTAssertEqual(repeated?.map(\.sourceCount), [2, 2])
+        XCTAssertEqual(Capture.requestCount, 1)
+        // 皮鞋对象缺少左花括号，只剩孤立框，重问仍少一件时保留漏件提示。
+        let missingBrace = #""style_type":"皮鞋","color_name":"黑色","layer":"shoes","bbox_2d":[700,0,950,400]}"#
+        let separate = pair.dropFirst().dropLast().replacingOccurrences(of: "},{", with: "}\n{")
+        for first in [pair, separate] {
+            Capture.requestCount = 0
+            Capture.replies = [first + "\n" + missingBrace, pair]
+            let damaged = await client.recognizeMulti(imageData: image)
+            XCTAssertEqual(damaged?.map(\.sourceCount), [3, 3])
+            XCTAssertEqual(Capture.requestCount, 2)
+        }
+        let damagedArray = String(pair.dropLast()) + "," + missingBrace + "]"
+        for first in [damagedArray, "```json\n" + damagedArray + "\n```"] {
+            Capture.requestCount = 0
+            Capture.replies = [first, pair]
+            let repaired = await client.recognizeMulti(imageData: image)
+            XCTAssertEqual(repaired?.map(\.sourceCount), [3, 3])
+            XCTAssertEqual(Capture.requestCount, 2)
+        }
+        // 坐标先出现，且同一件衣物只能抵掉一个坐标。
+        let listed = "[[0,0,400,900],[500,0,950,900]"
+        for extra in ["", ",[700,0,950,400]", ",[0,0,400,900]"] {
+            Capture.requestCount = 0
+            Capture.replies = [listed + extra + "]\n" + pair, pair]
+            let parsed = await client.recognizeMulti(imageData: image)
+            XCTAssertEqual(parsed?.map(\.sourceCount), extra.isEmpty ? [2, 2] : [3, 3])
+            XCTAssertEqual(Capture.requestCount, extra.isEmpty ? 1 : 2)
+        }
+        // 不靠额外噪声触发重问。两个有效容器，以及一个数组里的完整周期，都应只计一组。
+        Capture.requestCount = 0
+        Capture.replies = [pair + "\n" + pair]
+        let repeatedContainers = await client.recognizeMulti(imageData: image)
+        XCTAssertEqual(repeatedContainers?.map(\.sourceCount), [2, 2])
+        XCTAssertEqual(Capture.requestCount, 1)
+
+        let trio = #"{"style":"直筒裤","bbox_2d":[0,57,583,637]},{"style":"休闲鞋","bbox_2d":[158,640,786,957]},{"style":"手提包","bbox_2d":[593,176,986,528]}"#
+        for first in ["", #"[{"style":"衬衫"},{}]"#] {
+            Capture.requestCount = 0
+            Capture.replies = [first, "[\(trio),\(trio)]"]
+            let retryGroup = await client.recognizeMulti(imageData: image)
+            XCTAssertEqual(retryGroup?.map(\.sourceCount), [3, 3, 3])
+            XCTAssertEqual(Capture.requestCount, 2)
+        }
+        let narrower = trio.replacingOccurrences(of: "786,957", with: "674,957")
+        Capture.requestCount = 0
+        Capture.replies = ["[\(narrower),\(trio),\(trio)]"]
+        let repeatedRows = await client.recognizeMulti(imageData: image)
+        XCTAssertEqual(repeatedRows?.map(\.styleType), ["直筒裤", "休闲鞋", "手提包"])
+        XCTAssertEqual(repeatedRows?.map(\.sourceCount), [3, 3, 3])
+        XCTAssertEqual(Capture.requestCount, 1)
+
+        let twins = #"[{"style":"衬衫","color":"白色","bbox_2d":[0,0,400,900]},{"style":"衬衫","color":"白色","bbox_2d":[500,0,950,900]}]"#
+        Capture.replies = [twins]
+        let distinct = await client.recognizeMulti(imageData: image)
+        XCTAssertEqual(distinct?.map(\.sourceCount), [2, 2])
+
+        let five = #"[{"style":"衬衫"},{"style":"鞋"},{"color":"蓝色","bbox_2d":[0,0,300,300]},{"layer":"bag","bbox_2d":[600,600,800,800]},{}]"#
+        Capture.replies = [five, "[\(trio)]"]
+        let shorter = await client.recognizeMulti(imageData: image)
+        XCTAssertEqual(shorter?.map(\.sourceCount), [5, 5, 5])
+        let shirt = #"{"style":"衬衫","bbox_2d":[0,0,400,900]}"#
+        let overlap = shirt.replacingOccurrences(of: "400,900", with: "390,900")
+        Capture.replies = ["[\(shirt),\(overlap),{}]", "[\(shirt)]"]
+        let collapsed = await client.recognizeMulti(imageData: image)
+        XCTAssertEqual(collapsed?.map(\.sourceCount), [3, 3])
+        Capture.requestCount = 0
+        Capture.replies = ["[\(shirt),\(overlap)]"]
+        let nearCopies = await client.recognizeMulti(imageData: image)
+        XCTAssertEqual(nearCopies?.count, 2)
+        XCTAssertEqual(RecognizedPiece.hasLikelyDuplicate(nearCopies ?? []), true)
+        XCTAssertEqual(RecognizedPiece.hasLikelyDuplicate(distinct ?? []), false)
+        XCTAssertEqual(Capture.requestCount, 1)
+
+        let brokenShoe = #"{"style":"皮鞋,"bbox_2d":[0,900,500,990]}"#
+        Capture.replies = [pair + "\n" + brokenShoe, pair]
+        let repairedPair = await client.recognizeMulti(imageData: image)
+        XCTAssertEqual(repairedPair?.map(\.sourceCount), [3, 3])
+        let ordered = trio.components(separatedBy: "},{")
+        for length in [7, 8, 13, 14] {
+            let sequence = (0..<length).map { ordered[$0 % 3].trimmingCharacters(in: CharacterSet(charactersIn: "{}")) }
+            let cut = "[{" + sequence.joined(separator: "},{") + "},"
+            Capture.replies = [cut, "[\(trio)]"]
+            let recovered = await client.recognizeMulti(imageData: image)
+            XCTAssertEqual(recovered?.map(\.styleType), ["直筒裤", "休闲鞋", "手提包"])
+        }
+
+        Capture.replies = ["{}", "{}"]
+        let emptySplit = await client.recognizeMulti(imageData: image)
+        XCTAssertNil(emptySplit)
+        XCTAssertEqual(client.lastFailureStage, .parse)
+        Capture.replies = ["{}"]
+        let emptyDelete = await client.recognizePhotoDelete(imageData: image)
+        XCTAssertNil(emptyDelete)
+        XCTAssertEqual(client.lastFailureStage, .validation)
+
+        let damaged = #"{"pieces":[{"style":"衬衫","color":"白色","layer":"inner"},{}]}"#
+        let better = #"{"pieces":[{"style":"mini skirt","color":"蓝色"},{"style":"sun hat","color":"白色"}]}"#
+        for first in ["", "{broken", damaged, #"{"pieces":[{"layer":"inner"},{"layer":"bottom"}]}"#] {
+            Capture.requestCount = 0
+            Capture.replies = [first, better]
+            let result = await client.recognizeMulti(imageData: image)
+            XCTAssertEqual(result?.map(\.styleType), ["短裙", "遮阳帽"])
+            XCTAssertEqual(Capture.requestCount, 2)
+        }
+        for second in ["", damaged, unnamed] {
+            Capture.requestCount = 0
+            Capture.replies = [damaged, second]
+            let kept = await client.recognizeMulti(imageData: image)
+            XCTAssertEqual(kept?.map(\.styleType), ["衬衫"])
+            XCTAssertEqual(kept?.first?.sourceCount, 2)
+            XCTAssertEqual(Capture.requestCount, 2)
+        }
+        Capture.requestCount = 0
+        Capture.replies = ["", unnamed]
+        let retryDraft = await client.recognizeMulti(imageData: image)
+        XCTAssertEqual(retryDraft?.first?.styleType, "")
+        XCTAssertEqual(Capture.requestCount, 2)
+
+        Capture.requestCount = 0
+        Capture.replies = [better]
+        let photoForDisplay = await client.recognizePhotoDelete(imageData: image)
+        XCTAssertEqual(photoForDisplay?.first?.styleType, "mini skirt")
+        XCTAssertEqual(photoForDisplay?.first?.photoDisplayStyle, "短裙")
+        XCTAssertEqual(Capture.requestCount, 1)
+        Capture.replies = [""]
+        let failedPhoto = await client.recognizePhotoDelete(imageData: image)
+        XCTAssertNil(failedPhoto)
+        XCTAssertEqual(Capture.requestCount, 2)
+        Capture.timeout = true
+        let timedOut = await client.recognizeMulti(imageData: image)
+        XCTAssertNil(timedOut)
+        XCTAssertEqual(client.lastFailureStage, .timeout)
+        XCTAssertEqual(Capture.requestCount, 3)
+        Capture.timeout = false
+        Capture.status = 429
+        let throttled = await client.recognizeMulti(imageData: image)
+        XCTAssertNil(throttled)
+        XCTAssertEqual(Capture.requestCount, 4)
+        Capture.status = 200
         Capture.choice = #"{"match":2}"#
         let confirmed = await client.confirmPhoto(jpeg: image, ids: ["a", "b"])
         XCTAssertEqual(confirmed, "b")
@@ -569,8 +724,18 @@ final class V221Tests: XCTestCase {
             let custom = CloudVisionClient(config: VisionConfig(enabled: true, provider: preset.id,
                 baseURL: preset.baseURL, model: "custom", apiKey: "sk-test"), session: session)
             XCTAssertFalse(custom.usesPresetRouting)
+            Capture.requestCount = 0
+            Capture.replies = [""]
             _ = await custom.recognizeMulti(imageData: image)
+            XCTAssertEqual(Capture.requestCount, 1)
             try checkRequest("custom", prompt: VisionPrompt.legacyMulti)
+            Capture.replies = ["{}", "{}"]
+            let emptyCustom = await custom.recognizeMulti(imageData: image)
+            XCTAssertNil(emptyCustom)
+            XCTAssertEqual(custom.lastFailureStage, .validation)
+            let emptyPhoto = await custom.recognizePhotoDelete(imageData: image)
+            XCTAssertNil(emptyPhoto)
+            XCTAssertEqual(custom.lastFailureStage, .validation)
             _ = await custom.recognizeSingle(imageData: image)
             try checkRequest("custom", prompt: VisionPrompt.legacySingle)
             XCTAssertEqual(Capture.lastURL?.host, URL(string: preset.baseURL)?.host)

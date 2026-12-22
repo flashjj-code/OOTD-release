@@ -93,9 +93,10 @@ private final class CaptureBatch {
         guard let cloud = vision as? CloudVisionClient, cloud.usesPresetRouting else {
             return try await withTimeout { await vision.recognizeMulti(imageData: jpeg) }
         }
-        return try await recognize({ await cloud.initialMulti(jpeg) }) { primary, end in
+        let result = try await recognize({ await cloud.initialMulti(jpeg) }) { primary, end in
             await cloud.completeMulti(primary, imageData: jpeg, deadline: end)
         }
+        return result?.isEmpty == true ? nil : result
     }
 }
 
@@ -192,12 +193,14 @@ extension AIService {
             if multi {
                 let result: CaptureService.PiecesResult
                 let sourceCount: Int
+                let possibleDuplicate: Bool
                 let review: [String?]
                 do {
                     let recognized = try await batch.recognizeMulti(vision, jpeg: jpeg)
                     let pieces = Array((recognized ?? []).prefix(12))
                     guard !pieces.isEmpty else { throw AIFailure.vision }
                     sourceCount = pieces.first?.sourceCount ?? pieces.count
+                    possibleDuplicate = RecognizedPiece.hasLikelyDuplicate(pieces)
                     review = pieces.map { $0.needsLayerConfirmation ? $0.styleType : nil }
                     try batch.check()
                     _ = try AIAccess.checked(store, write: true)
@@ -229,7 +232,7 @@ extension AIService {
                 let hint = layerNotice(result.savedIndices.map { review[$0] })
                 let skipped = result.skipped.map { ["reason": $0] }
                 return (["items": saved.map(itemJSON), "count": saved.count, "skipped": skipped],
-                        "已存进衣橱 · \(saved.count) 件" + (sourceCount > saved.count ? "，可能有漏件" : "") + hint)
+                        "已存进衣橱 · \(saved.count) 件" + (possibleDuplicate || sourceCount > saved.count ? "，可能有漏件" : "") + hint)
             }
             let recognized = try await batch.withTimeout { await vision.recognizeSingle(imageData: jpeg) }
             guard let item = recognized else { throw AIFailure.vision }
