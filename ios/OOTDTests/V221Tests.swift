@@ -123,6 +123,25 @@ final class V221Tests: XCTestCase {
     }
 
     @MainActor
+    func testLayerHintFollowsActiveDraftAndDoesNotBlockSaving() async throws {
+        let book = try makeBook()
+        let ingest = book.ingest
+        let row: [String:Any] = ["style":"衬衫","layer":"outer","color":"白色","bbox":[0,0,1,1]]
+        ingest.serviceOverride = MockVision(kind:.item, garment:sanitizeGarment(row),
+                                            pieces:try XCTUnwrap(sanitizePieces(["pieces":[row]])))
+        await ingest.prepare([], camera:fakeCameraImage())
+        XCTAssertTrue(ingest.canSave)
+        XCTAssertEqual(ingest.drafts[0].item.needsLayerConfirmation, true)
+        ingest.drafts[0].item.layers = ["inner"]
+        XCTAssertNil(ingest.drafts[0].item.needsLayerConfirmation)
+        await ingest.toggleSplit()
+        XCTAssertEqual(ingest.drafts[0].pieces.first?.needsLayerConfirmation, true)
+        XCTAssertTrue(ingest.canSave)
+        await ingest.toggleSplit()
+        XCTAssertNil(ingest.drafts[0].item.needsLayerConfirmation)
+    }
+
+    @MainActor
     func testUnnamedDraftMustBeCompletedBeforeSave() async throws {
         let book = try makeBook()
         let one = try XCTUnwrap(sanitizeGarment(["style_type": "", "layer": "bottom", "color": "浅蓝色"]))
@@ -192,7 +211,11 @@ final class V221Tests: XCTestCase {
         XCTAssertFalse(draft.recognitionFailed)
         XCTAssertEqual(draft.item.style_type, "基本款")
         XCTAssertEqual(draft.item.layers, [])
+        XCTAssertNil(ingest.missingFields)
+        ingest.drafts[0].usesPresetRouting = true
+        XCTAssertEqual(ingest.missingFields, "请补填功能层")
         ingest.drafts[0].item.layers = ["inner"]
+        XCTAssertNil(ingest.missingFields)
         XCTAssertTrue(ingest.canSave)
         await ingest.toggleSplit()
         let piece = try XCTUnwrap(ingest.drafts.first?.pieces.first)
@@ -398,10 +421,13 @@ final class V221Tests: XCTestCase {
             static var status = 200
             static var timeout = false
             static var choice: String?
+            static var replies = [String]()
+            static var requestCount = 0
             static var seconds: TimeInterval = 0
             override class func canInit(with request: URLRequest) -> Bool { true }
             override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
             override func startLoading() {
+                Self.requestCount += 1
                 Self.lastURL = request.url
                 Self.seconds = request.timeoutInterval
                 if Self.timeout {
@@ -418,9 +444,10 @@ final class V221Tests: XCTestCase {
                     garment = ["pieces": [[:], garment]]
                 }
                 let content = String(decoding: try! JSONSerialization.data(withJSONObject: garment), as: UTF8.self)
+                let answer = Self.replies.isEmpty ? (Self.choice ?? content) : Self.replies.removeFirst()
                 let data = try! JSONSerialization.data(withJSONObject: [
                     "model": "glm-4.1v-thinking-flash",
-                    "choices": [["finish_reason": "stop", "message": ["content": Self.choice ?? content]]]
+                    "choices": [["finish_reason": "stop", "message": ["content": answer]]]
                 ])
                 let response = HTTPURLResponse(url: request.url!, statusCode: Self.status, httpVersion: nil, headerFields: nil)!
                 client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
@@ -482,6 +509,41 @@ final class V221Tests: XCTestCase {
         try checkRequest("glm-4v-flash")
         _ = await client.recognizePhotoDelete(imageData: image)
         try checkRequest("glm-4v-flash")
+        let unnamed = #"{"pieces":[{"layer":"bottom","color":"蓝色","bbox":[0,0,1,1]}]}"#
+        let lower = #"{"slots":[{"style":"短裤","layer":"bottom","color":"黑色"}]}"#
+        Capture.requestCount = 0
+        Capture.replies = [unnamed, #"{"pieces":[{"style_type":"牛仔裤","bbox":[0,0,1000,1000]}]}"#]
+        let filled = await client.recognizeMulti(imageData: image)
+        XCTAssertEqual(Capture.requestCount, 2)
+        XCTAssertEqual(filled?.first?.styleType, "牛仔裤")
+        try checkRequest("glm-4.1v-thinking-flash", first: "image_url")
+        Capture.replies = [unnamed, "无结果"]
+        let partial = await client.recognizeMulti(imageData: image)
+        XCTAssertEqual(Capture.requestCount, 4)
+        XCTAssertEqual(partial?.first?.styleType, "")
+        Capture.replies = [lower, #"{"slots":[{"style":"卫衣","layer":"outer","color":"白色"}]}"#]
+        let complete = await client.recognizeLook(imageData: image)
+        XCTAssertEqual(Capture.requestCount, 6)
+        XCTAssertEqual(complete?.slots.map(\.layer), ["bottom", "mid"])
+        XCTAssertEqual(complete?.possibleOmissions, false)
+        try checkRequest("glm-4v-flash", prompt: VisionPrompt.missingUpper)
+        Capture.replies = [lower, lower]
+        let incomplete = await client.recognizeLook(imageData: image)
+        XCTAssertEqual(incomplete?.slots.count, 1)
+        XCTAssertEqual(incomplete?.possibleOmissions, true)
+        XCTAssertEqual(Capture.requestCount, 8)
+        Capture.replies = [unnamed]
+        _ = await client.recognizePhotoDelete(imageData: image)
+        XCTAssertEqual(Capture.requestCount, 9)
+        Capture.replies = [#"{"pieces":[{"color":"白色","layer":"inner"}]}"#]
+        let unlocated = await client.recognizeMulti(imageData: image)
+        XCTAssertEqual(unlocated?.first?.styleType, "")
+        XCTAssertEqual(Capture.requestCount, 10)
+        Capture.replies = [#"{"slots":[{"style":"短裤","layer":"bottom","color":"黑色"},{"style":"短袖上衣","layer":"上装","color":"白色"}]}"#]
+        let pending = await client.recognizeLook(imageData: image)
+        XCTAssertEqual(pending?.slots.map(\.layer), ["bottom",""])
+        XCTAssertEqual(pending?.possibleOmissions, false)
+        XCTAssertEqual(Capture.requestCount, 11)
         Capture.choice = #"{"match":2}"#
         let confirmed = await client.confirmPhoto(jpeg: image, ids: ["a", "b"])
         XCTAssertEqual(confirmed, "b")
@@ -521,6 +583,12 @@ final class V221Tests: XCTestCase {
             let model = preset.id == "zhipu" ? "glm-4.1v-thinking-flash" : "qwen-vl-plus"
             let other = CloudVisionClient(config: VisionConfig(enabled: true, provider: preset.id,
                 baseURL: preset.baseURL, model: model, apiKey: "sk-test"), session: session)
+            Capture.requestCount = 0
+            Capture.replies = [lower, unnamed]
+            let legacyLook = await other.recognizeLook(imageData: image)
+            _ = await other.recognizeMulti(imageData: image)
+            XCTAssertEqual(legacyLook?.possibleOmissions, false)
+            XCTAssertEqual(Capture.requestCount, 2)
             for coat in [#"{"style":"大衣","layer":"outer","color":"黑色","bbox":[0,0,400,1000]}"#,
                          #"{"style":"大衣","layer":"上衣","color":"黑色","bbox":[0,0,0.4,1]}"#] {
                 Capture.choice = #"[\#(coat),{"style":"牛仔裤","layer":"bottom","color":"黑色","bbox":[0.5,0,0.5,1]}]"#
@@ -530,12 +598,17 @@ final class V221Tests: XCTestCase {
                 try checkRequest(model, prompt: VisionPrompt.legacyMulti)
             }
         }
-        Capture.choice = #"[{"style":"","layer":"outer","color":"黑色"},{"style":"牛仔裤","layer":"bottom","color":"黑色","bbox":[500,0,900,1000]}]"#
+        Capture.choice = #"[{"style":"","layer":"outer","color":"黑色"},{"style":"牛仔裤","layer":"outer","color":"黑色","bbox":[500,0,900,1000]}]"#
         let photo = await client.recognizePhotoDelete(imageData: image)
         let outfit = await client.recognizeLook(imageData: image)
         XCTAssertEqual(photo?.map(\.styleType), ["","牛仔裤"])
         XCTAssertEqual(outfit?.slots.map(\.styleType), ["","牛仔裤"])
         XCTAssertEqual(photo?.last?.sourceCount, 2)
+        XCTAssertTrue(photo?.allSatisfy { !$0.needsLayerConfirmation } == true)
+        XCTAssertEqual(photo?.last?.layers, ["bottom"])
+        XCTAssertEqual(outfit?.slots.last?.needsLayerConfirmation, true)
+        let split = await client.recognizeMulti(imageData: image)
+        XCTAssertEqual(split?.last?.needsLayerConfirmation, true)
         Capture.choice = nil
         let pieces = await client.recognizeMulti(imageData: image)
         try checkRequest("glm-4.1v-thinking-flash", first: "image_url")

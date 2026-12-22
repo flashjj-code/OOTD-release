@@ -38,8 +38,10 @@ struct Garment: Codable, Equatable {
     var selfKey: String { id ?? localKey ?? "" }
     var localKey: String?
     var id: String?
-    var layer: String?
-    var layers: [String]?
+    var layer: String? { didSet { needsLayerConfirmation = nil } }
+    var layers: [String]? { didSet { needsLayerConfirmation = nil } }
+    // 只在识别草稿上置位，修改分层即解除，不参与保存校验。
+    var needsLayerConfirmation: Bool?
     var style_type: String?
     var fit: String?
     var color_name: String?

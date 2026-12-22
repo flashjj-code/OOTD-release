@@ -93,6 +93,9 @@ struct Fields: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             if section.isEmpty || section == "功能层" {
+                if item.layer == nil && item.needsLayerConfirmation == true {
+                    Text("请确认分层").note()
+                }
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 4), spacing: 6) {
                     ForEach(layers, id: \.self) { key in
                         let selected = item.layer == key || item.layers?.contains(key) == true
@@ -190,6 +193,7 @@ struct Breakdown: View {
                         removable(key)
                     }
                 } label: {
+                    if slot.needsLayerConfirmation == true { Text("请确认分层").note() }
                     if slot.title.isEmpty {
                         Image(systemName: "square.and.pencil").target().accessibilityLabel("空白槽位")
                     } else {

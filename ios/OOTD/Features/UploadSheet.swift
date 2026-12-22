@@ -38,6 +38,7 @@ final class Ingest: ObservableObject {
         var season: String
         var recognitionFailed = false
         var possibleOmissions = false
+        var usesPresetRouting = false
     }
 
     /// 识图未开启时的提示：**不算识别失败**，直接进手动表单、不弹窗（B9 第 6 点）。
@@ -120,7 +121,13 @@ final class Ingest: ObservableObject {
     }
 
     var missingFields: String? {
-        guard mode == "look" || mode == "multi" else { return nil }
+        guard mode == "look" || mode == "multi" else {
+            let missing = drafts.contains { row in
+                row.enabled && row.usesPresetRouting && !row.recognitionFailed && row.item.localKey != nil &&
+                    Garment.filled(row.item.style_type) && (row.item.layers ?? []).isEmpty
+            }
+            return missing ? "请补填功能层" : nil
+        }
         let fields = drafts.filter(\.enabled).flatMap { mode == "look" ? $0.slots : $0.pieces }
         var names = [String]()
         if fields.contains(where: { !Garment.filled($0.style_type) }) { names.append("款式") }
@@ -330,7 +337,7 @@ final class Ingest: ObservableObject {
                 rows.append(draft)
                 continue
             }
-            draft.possibleOmissions = look.sourceCount > look.slots.count
+            draft.possibleOmissions = look.possibleOmissions
             draft.slots = look.slots.map { Self.slot($0) }
             if let season = look.season, seasons.contains(season) { draft.season = season }
             rows.append(draft)
@@ -363,6 +370,7 @@ final class Ingest: ObservableObject {
             let result = if let data { await service.recognizeSingle(imageData: data) } else { nil as RecognizedGarment? }
             guard !Task.isCancelled, prepared.indices.contains(position), prepared[position].id == photo.id else { return }
             if let garment = result {
+                draft.usesPresetRouting = (service as? CloudVisionClient)?.usesPresetRouting == true
                 draft.item = Self.garment(garment)
             } else {
                 draft.recognitionFailed = true
@@ -619,7 +627,8 @@ final class Ingest: ObservableObject {
                                                                      fit: piece.fit,
                                                                      colorName: piece.colorName,
                                                                      colorHex: piece.colorHex,
-                                                                     layers: piece.layers))
+                                                                     layers: piece.layers,
+                                                                     needsLayerConfirmation: piece.needsLayerConfirmation))
                         garment.bbox = piece.bbox.isEmpty ? nil : CropBox.clamp(piece.bbox)
                         garment.localKey = UUID().uuidString.lowercased()
                         return garment
@@ -633,6 +642,7 @@ final class Ingest: ObservableObject {
                     notice = "识别失败，请手动调整裁切框"
                 }
             } else if let garment = await service.recognizeSingle(imageData: data) {
+                rows[index].usesPresetRouting = (service as? CloudVisionClient)?.usesPresetRouting == true
                 rows[index].item = Self.garment(garment)
             }
         }
@@ -745,6 +755,7 @@ final class Ingest: ObservableObject {
                 id: nil,
                 layer: nil,
                 layers: value.layers,
+                needsLayerConfirmation: value.needsLayerConfirmation ? true : nil,
                 style_type: value.styleType,
                 fit: value.fit,
                 color_name: value.colorName,
@@ -762,6 +773,7 @@ final class Ingest: ObservableObject {
                 id: nil,
                 layer: value.layer,
                 layers: nil,
+                needsLayerConfirmation: value.needsLayerConfirmation ? true : nil,
                 style_type: value.styleType,
                 fit: value.fit,
                 color_name: value.colorName,

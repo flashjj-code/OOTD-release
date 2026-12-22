@@ -54,6 +54,7 @@ protocol CaptureTransactionOps {
 struct CaptureTransactionResult<ItemID: Hashable> {
     /// 成功入库的 id（按件序）。
     var ids: [ItemID] = []
+    var savedIndices: [Int] = []
     /// 内容问题跳过的原因（`invalid_garment` / `crop_failed`），按件序。
     var skipped: [String] = []
     /// 是否发生了整批回滚（true 时 `ids` 必为空）。
@@ -70,6 +71,7 @@ enum CaptureTransaction {
         var rows: [(id: Ops.ItemID, media: Ops.Media)] = []
         var pending: [Ops.Media] = []
         var skipped: [String] = []
+        var savedIndices = [Int]()
 
         for index in 0..<max(0, count) {
             do {
@@ -77,6 +79,7 @@ enum CaptureTransaction {
                 pending.append(media)
                 let id = try ops.insert(media, at: index)
                 rows.append((id, media))
+                savedIndices.append(index)
                 pending.removeLast()
             } catch let skip as CapturePieceSkip {
                 skipped.append(skip.reason)
@@ -98,6 +101,7 @@ enum CaptureTransaction {
         }
 
         return CaptureTransactionResult(ids: rows.map(\.id),
+                                        savedIndices: savedIndices,
                                         skipped: skipped,
                                         rolledBack: false,
                                         rollbackFailures: [])

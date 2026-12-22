@@ -380,6 +380,103 @@ final class AIScenarioTests: XCTestCase {
         }
     }
 
+    @MainActor func testLayerHintsOnlyForSavedItems() async throws {
+        try await scenario { _, file in
+            var single = ScenarioVision.defaultSingle
+            single.needsLayerConfirmation = true
+            var multi = ScenarioVision.defaultMulti
+            multi[0].bbox = []
+            multi[0].needsLayerConfirmation = true
+            multi[1].needsLayerConfirmation = true
+            var look = ScenarioVision.defaultLook
+            look.slots[0].colorName = ""
+            look.slots[0].needsLayerConfirmation = true
+            look.slots[1].needsLayerConfirmation = true
+            let fixture = ScenarioVision(single:single, look:look, multi:multi)
+            AIServiceProvider.vision = { _ in fixture }
+            let service = try AIServiceProvider.service(write:true)
+            let (_, one) = try await service.saveWardrobeItem(file.data, split:false, fit:nil, layer:nil)
+            let (_, many) = try await service.saveWardrobeItem(file.data, split:true, fit:nil, layer:nil)
+            let (_, outfit) = try await service.saveInspiration(file.data, season:nil)
+            for text in [one, many, outfit] {
+                XCTAssertTrue(text.contains("第1件衬衫"))
+                XCTAssertFalse(text.contains("大衣"))
+            }
+            XCTAssertTrue(outfit.contains("跳过 1 件"))
+        }
+    }
+
+    @MainActor func testFollowUpTimeoutSavesCompletePrimaryItemsAndWarns() async throws {
+        final class DelayedReply: URLProtocol {
+            static var first = ""
+            static var requests = [TimeInterval]()
+            override class func canInit(with request: URLRequest) -> Bool { true }
+            override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+            override func startLoading() {
+                Self.requests.append(request.timeoutInterval)
+                // 只交付首问。补问一直等到快捷指令的剩余时间耗尽。
+                guard Self.requests.count == 1 else { return }
+                let data = try! JSONSerialization.data(withJSONObject: [
+                    "choices": [["message": ["content": Self.first]]]
+                ])
+                let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                client?.urlProtocol(self, didLoad: data)
+                client?.urlProtocolDidFinishLoading(self)
+            }
+            override func stopLoading() {}
+        }
+        try await scenario { store, file in
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.protocolClasses = [DelayedReply.self]
+            let session = URLSession(configuration: configuration)
+            let preset = VisionProviderPreset.zhipu
+            let config = VisionConfig(enabled: true, provider: preset.id, baseURL: preset.baseURL,
+                                      model: preset.model, apiKey: "test-placeholder")
+            let previous = AIServiceProvider.callBudget
+            defer {
+                session.invalidateAndCancel()
+                AIServiceProvider.callBudget = previous
+            }
+            AIServiceProvider.callBudget = .seconds(2)
+            AIServiceProvider.vision = { _ in CloudVisionClient(config: config, session: session) }
+            let service = try AIServiceProvider.service(write: true)
+            DelayedReply.first = #"{"slots":[{"style":"短裤","layer":"bottom","color":"黑色"}]}"#
+            DelayedReply.requests = []
+            let (look, notice) = try await service.saveInspiration(file.data, season: nil)
+            let id = try XCTUnwrap(look["lookId"] as? String)
+            XCTAssertEqual(store.look(id: id)?.slots.map(\.styleType), ["短裤"])
+            XCTAssertTrue(notice.contains("可能有漏件"))
+            XCTAssertEqual(DelayedReply.requests.count, 2)
+            XCTAssertLessThanOrEqual(try XCTUnwrap(DelayedReply.requests.last), 2)
+
+            DelayedReply.first = #"{"pieces":[{"style":"衬衫","layer":"inner","color":"白色","bbox":[0,0,0.5,1]},{"layer":"bottom","color":"蓝色","bbox":[0.5,0,0.5,1]}]}"#
+            DelayedReply.requests = []
+            let (items, warning) = try await service.saveWardrobeItem(file.data, split: true, fit: nil, layer: nil)
+            XCTAssertEqual(items["count"] as? Int, 1)
+            let itemID = try XCTUnwrap((items["items"] as? [AIObject])?.first?["id"] as? String)
+            XCTAssertEqual(store.item(id: itemID)?.styleType, "衬衫")
+            XCTAssertTrue(warning.contains("可能有漏件"))
+            XCTAssertEqual(DelayedReply.requests.count, 2)
+            XCTAssertLessThanOrEqual(try XCTUnwrap(DelayedReply.requests.last), 2)
+        }
+    }
+
+    @MainActor func testDuplicateOutfitSavedOnlyOnce() async throws {
+        try await scenario { store, file in
+            let text = #"{"season":"summer","slots":[{"layer":"inner","style_type":"T恤","color_name":"白色"},{"layer":"bottom","style_type":"西裤","color_name":"黑色"}]}"#
+            let raw = try XCTUnwrap(CloudVisionClient.parseModelObject(text + "\n" + text, look: true))
+            let look = try XCTUnwrap(sanitizeLook(raw))
+            AIServiceProvider.vision = { _ in ScenarioVision(look: look) }
+            let service = try AIServiceProvider.service(write: true)
+            let (object, message) = try await service.saveInspiration(file.data, season: nil)
+            let id = try XCTUnwrap(object["lookId"] as? String)
+            XCTAssertEqual(store.look(id: id)?.slots.count, 2)
+            XCTAssertFalse(message.contains("可能有漏件"))
+            XCTAssertFalse(message.contains("跳过"))
+        }
+    }
+
     @MainActor func testInspirationSavesCompleteSlotsOnly() async throws {
         try await scenario { store, file in
             let partial = RecognizedSlot(layer: "bottom", styleType: "西裤", fit: "", colorName: "", colorHex: "")

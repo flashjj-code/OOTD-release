@@ -29,6 +29,16 @@ enum PhotoConfirmation {
         return scored.sorted { $0.1 > $1.1 }.prefix(3).map { $0.0 }
     }
 
+    // 对图确认仍看当前候选。分层不确定时，只允许新旧前三候选共有的 ID 自动勾选。
+    private static func canSelect(_ id: String, for piece: RecognizedPiece, items: [WardrobeItem], count: Int) -> Bool {
+        guard shortlist(piece, items: items, count: count).contains(id) else { return false }
+        guard let prior = piece.priorMatch else { return true }
+        var previous = piece
+        previous.layers = prior.layers
+        previous.styleType = prior.style
+        return shortlist(previous, items: items, count: count).contains(id)
+    }
+
     static func rows(pieces: [RecognizedPiece], items: [WardrobeItem], confirmed: [Int: String]) -> [DeleteConfirmRow] {
         let manual = DeleteConfirmBuilder.photo(pieces: pieces, items: items)
         let frequencies = Dictionary(grouping: confirmed.values, by: { $0 })
@@ -42,7 +52,7 @@ enum PhotoConfirmation {
                 ids = items.filter { !layers.isDisjoint(with: $0.layers) }.map(\.id)
             }
             if let id = confirmed[index], frequencies[id]?.count == 1,
-               shortlist(pieces[index], items: items, count: pieces.count).contains(id) {
+               canSelect(id, for: piece, items: items, count: pieces.count) {
                 selected = id
                 if !ids.contains(id) { ids.append(id) }
             }

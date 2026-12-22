@@ -46,6 +46,48 @@ final class PhotoDeleteMatcherTests: XCTestCase {
         XCTAssertTrue(PhotoConfirmation.shortlist(unlocated, items: items, count: 2).isEmpty)
     }
 
+    func testUncertainLayerCannotAddAutomaticChoices() throws {
+        let items = [item("jean", style: "牛仔裤", layers: ["bottom"])]
+        let row: [String: Any] = ["style": "牛仔裤", "color": "黑色", "layers": ["inner", "mid", "outer"]]
+        var jeans = try XCTUnwrap(sanitizePieces(["pieces": [row]])?.first)
+        XCTAssertEqual(jeans.layers, ["bottom"])
+        jeans.needsLayerConfirmation = false  // 批删界面隐藏提示，仍须限制默认勾选。
+        XCTAssertEqual(PhotoConfirmation.shortlist(jeans, items: items, count: 1), ["jean"])
+        let result = PhotoConfirmation.rows(pieces: [jeans], items: items, confirmed: [0: "jean"])
+        var selection = DeleteSelectionModel(rows: result)
+        selection.selectAll()
+        XCTAssertTrue(selection.selectedIds.isEmpty)
+        XCTAssertTrue(result[0].candidateIds.contains("jean"))
+        selection.toggle(rowID: result[0].id, itemID: "jean")
+        XCTAssertEqual(selection.selectedIds, ["jean"])
+    }
+
+    func testPriorCandidateGuardAlsoAppliesWithoutLayerHint() throws {
+        let items = [item("cardigan", style: "针织开衫", layers: ["mid"]),
+                     item("jeans", style: "牛仔裤", layers: ["bottom"])]
+        let row = ["style": "背带裤", "layer": "mid", "color": "黑色"]
+        let piece = try XCTUnwrap(sanitizePieces(["pieces": [row]])?.first)
+        XCTAssertTrue(!piece.needsLayerConfirmation)
+        XCTAssertEqual(piece.layers, ["mid"])
+        XCTAssertEqual(piece.priorMatch?.layers, ["bottom"])
+        let result = PhotoConfirmation.rows(pieces: [piece], items: items, confirmed: [0: "cardigan"])
+        XCTAssertTrue(result[0].candidateIds.contains("cardigan"))
+        XCTAssertTrue(DeleteSelectionModel(rows: result).selectedIds.isEmpty)
+        let translated = ["style": "vest", "layer": "inner", "color": "黑色"]
+        let vest = try XCTUnwrap(sanitizePieces(["pieces": [translated]])?.first)
+        XCTAssertEqual(vest.styleType, "背心")
+        XCTAssertEqual(vest.priorMatch?.style, "vest")
+    }
+
+    func testCompatibleUncertainLayerStillAllowsConfirmedChoice() throws {
+        let items = [item("shirt", style: "衬衫", layers: ["inner", "outer"])]
+        let row = ["style": "衬衫", "color": "黑色", "layer": "outer"]
+        let pieces = try XCTUnwrap(sanitizePieces(["pieces": [row]]))
+        XCTAssertTrue(pieces[0].needsLayerConfirmation)
+        let result = PhotoConfirmation.rows(pieces: pieces, items: items, confirmed: [0: "shirt"])
+        XCTAssertEqual(DeleteSelectionModel(rows: result).selectedIds, ["shirt"])
+    }
+
     func testIncompleteRowsRemainManual() throws {
         let items = [item("c", style: "大衣")]
         let parsed = try XCTUnwrap(CloudVisionClient.parseModelObject(

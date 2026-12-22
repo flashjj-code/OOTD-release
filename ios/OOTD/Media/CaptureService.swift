@@ -16,6 +16,7 @@ struct CaptureService {
     /// 多件入库结果：成功件 id 与内容问题跳过原因（`invalid_garment` / `crop_failed`）。
     struct PiecesResult: Equatable {
         var ids: [String] = []
+        var savedIndices: [Int] = []
         var skipped: [String] = []
     }
 
@@ -173,7 +174,7 @@ struct CaptureService {
         let result = CaptureTransaction.run(ops, count: pieces.count)
         try Self.requireSuccess(result)
         guard !result.ids.isEmpty else { throw AppFailure.invalid }
-        return PiecesResult(ids: result.ids, skipped: result.skipped)
+        return PiecesResult(ids: result.ids, savedIndices: result.savedIndices, skipped: result.skipped)
     }
 
     /// 清掉预裁切里没被 `finalize` 搬走的临时文件：成功件已搬走（删除是 no-op），

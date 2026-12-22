@@ -44,9 +44,11 @@ private final class CaptureBatch {
     }
 
     // 不等待忽略取消的模型任务。后台任务只持有输入字节，不能访问临时文件或提交数据。
-    func withTimeout<T: Sendable>(_ operation: @escaping @Sendable () async -> T) async throws -> T {
+    func withTimeout<T: Sendable>(until limit: ContinuousClock.Instant? = nil,
+                                  _ operation: @escaping @Sendable () async -> T) async throws -> T {
         try check()
-        let end = min(deadline, ContinuousClock.now.advanced(by: AIServiceProvider.callBudget))
+        let end = min(deadline, limit ?? ContinuousClock.now.advanced(by: AIServiceProvider.callBudget))
+        guard ContinuousClock.now < end else { throw AIFailure.timeout }
         let (stream, continuation) = AsyncStream<T>.makeStream()
         let work = Task.detached {
             continuation.yield(await operation())
@@ -66,6 +68,34 @@ private final class CaptureBatch {
             return value
         }
         throw AIFailure.timeout
+    }
+
+    // 两次请求共享一个识别截止时间。首问在时限内交付后，只有补问可以降级。
+    private func recognize<T: Sendable>(_ first: @escaping @Sendable () async -> T?,
+                                         followUp: @escaping @Sendable (T, ContinuousClock.Instant) async -> T?) async throws -> T? {
+        let end = min(deadline, ContinuousClock.now.advanced(by: AIServiceProvider.callBudget))
+        guard let primary = try await withTimeout(until: end, first) else { return nil }
+        let completed = try? await withTimeout(until: end) { await followUp(primary, end) }
+        try check()
+        return completed ?? primary
+    }
+
+    func recognizeLook(_ vision: VisionService, jpeg: Data) async throws -> RecognizedLook? {
+        guard let cloud = vision as? CloudVisionClient, cloud.usesPresetRouting else {
+            return try await withTimeout { await vision.recognizeLook(imageData: jpeg) }
+        }
+        return try await recognize({ await cloud.initialLook(jpeg) }) { primary, end in
+            await cloud.completeLook(primary, imageData: jpeg, deadline: end)
+        }
+    }
+
+    func recognizeMulti(_ vision: VisionService, jpeg: Data) async throws -> [RecognizedPiece]? {
+        guard let cloud = vision as? CloudVisionClient, cloud.usesPresetRouting else {
+            return try await withTimeout { await vision.recognizeMulti(imageData: jpeg) }
+        }
+        return try await recognize({ await cloud.initialMulti(jpeg) }) { primary, end in
+            await cloud.completeMulti(primary, imageData: jpeg, deadline: end)
+        }
     }
 }
 
@@ -90,16 +120,25 @@ extension AIService {
         return try await body(batch, photo, vision, jpeg)
     }
 
+    private func layerNotice(_ names: [String?]) -> String {
+        let items = names.enumerated().compactMap { index, name in
+            name.map { "第\(index + 1)件\($0)" }
+        }
+        return items.isEmpty ? "" : "，请在 App 内确认分层（" + items.joined(separator: "、") + "）"
+    }
+
     func saveInspiration(_ input: Data, season: String?) async throws -> Response {
         if let season, !seasons.contains(season) { throw AIFailure.invalid }
         return try await capture(input) { batch, photo, vision, jpeg in
-            let result = try await batch.withTimeout { await vision.recognizeLook(imageData: jpeg) }
+            let result = try await batch.recognizeLook(vision, jpeg: jpeg)
             guard let result, !result.slots.isEmpty else { throw AIFailure.vision }
+            var review = [String?]()
             let slots = result.slots.compactMap { slot -> Garment? in
                 guard EngineLayers.all.contains(slot.layer), Garment.filled(slot.styleType), Garment.filled(slot.colorName),
                       (try? ColorEngine.color(name: slot.colorName, hex: slot.colorHex)) != nil else {
                     return nil
                 }
+                review.append(slot.needsLayerConfirmation ? slot.styleType : nil)
                 let fit = Garment.filled(slot.fit) ? slot.fit : "常规"
                 return Garment(layer: slot.layer, layers: [slot.layer], style_type: slot.styleType,
                                fit: fit, color_name: slot.colorName, color_hex: slot.colorHex)
@@ -131,8 +170,8 @@ extension AIService {
             let count = summary.isEmpty ? slots.count : summary.count
             let skipped = result.slots.count - slots.count
             let partial = skipped > 0 ? "，跳过 \(skipped) 件，可在 App 内补充" : ""
-            let warning = result.sourceCount > result.slots.count ? "，可能有漏件" : ""
-            return (["lookId": lookID, "slots": summary], "已存为灵感 · \(count) 件单品" + partial + warning)
+            let warning = result.possibleOmissions ? "，可能有漏件" : ""
+            return (["lookId": lookID, "slots": summary], "已存为灵感 · \(count) 件单品" + partial + warning + layerNotice(review))
         }
     }
 
@@ -153,11 +192,13 @@ extension AIService {
             if multi {
                 let result: CaptureService.PiecesResult
                 let sourceCount: Int
+                let review: [String?]
                 do {
-                    let recognized = try await batch.withTimeout { await vision.recognizeMulti(imageData: jpeg) }
+                    let recognized = try await batch.recognizeMulti(vision, jpeg: jpeg)
                     let pieces = Array((recognized ?? []).prefix(12))
                     guard !pieces.isEmpty else { throw AIFailure.vision }
                     sourceCount = pieces.first?.sourceCount ?? pieces.count
+                    review = pieces.map { $0.needsLayerConfirmation ? $0.styleType : nil }
                     try batch.check()
                     _ = try AIAccess.checked(store, write: true)
                     let garments = pieces.map { piece in
@@ -185,9 +226,10 @@ extension AIService {
                 let saved = result.ids.compactMap { store.item(id: $0) }
                 guard saved.count == result.ids.count, !saved.isEmpty else { throw AIFailure.vision }
                 for item in saved { AIServiceProvider.enqueue(item.id, store: store) }
+                let hint = layerNotice(result.savedIndices.map { review[$0] })
                 let skipped = result.skipped.map { ["reason": $0] }
                 return (["items": saved.map(itemJSON), "count": saved.count, "skipped": skipped],
-                        "已存进衣橱 · \(saved.count) 件" + (sourceCount > saved.count ? "，可能有漏件" : ""))
+                        "已存进衣橱 · \(saved.count) 件" + (sourceCount > saved.count ? "，可能有漏件" : "") + hint)
             }
             let recognized = try await batch.withTimeout { await vision.recognizeSingle(imageData: jpeg) }
             guard let item = recognized else { throw AIFailure.vision }
@@ -219,7 +261,8 @@ extension AIService {
             }
             guard let saved = store.item(id: id) else { throw AIFailure.storage }
             AIServiceProvider.enqueue(saved.id, store: store)
-            return (["items": [itemJSON(saved)], "count": 1, "skipped": []], "已存进衣橱 · 1 件")
+            let hint = layerNotice([layer == nil && item.needsLayerConfirmation ? item.styleType : nil])
+            return (["items": [itemJSON(saved)], "count": 1, "skipped": []], "已存进衣橱 · 1 件" + hint)
         }
     }
 }
