@@ -315,6 +315,129 @@ final class VisionModeTests: XCTestCase {
         XCTAssertNotNil(CloudVisionClient.parseModelObject(repaired))
     }
 
+    func testWardrobeLayerCorrectionsAndNeutralControls() throws {
+        for prompt in [VisionPrompt.single, VisionPrompt.multi] {
+            for key in EngineLayers.all { XCTAssertTrue(prompt.contains(key)) }
+            XCTAssertTrue(prompt.contains("袖口"))
+        }
+        func check(_ style: String, _ value: Any, _ expected: [String]) throws {
+            let row: [String: Any] = ["style": style, "layer": value, "color": "黑", "bbox": [0, 0, 1, 1]]
+            let data = try JSONSerialization.data(withJSONObject: ["pieces": [row]])
+            let raw = try XCTUnwrap(CloudVisionClient.parseModelObject(String(decoding: data, as: UTF8.self)))
+            XCTAssertEqual(sanitizeGarment(raw)?.layers, expected, style)
+            XCTAssertEqual(sanitizePieces(raw)?.first?.layers, expected, style)
+        }
+        for key in EngineLayers.all {
+            try check("基本款", [key], [key])
+            try check("基本款", key, [key])
+        }
+        for (style, key) in [("风衣", "outer"), ("连帽夹克", "outer"), ("毛衣", "mid"), ("连帽卫衣", "mid"),
+                             ("衬衫", "inner"), ("T恤", "inner"), ("包臀裙", "bottom"), ("西裤", "bottom"),
+                             ("靴子", "shoes"), ("手提包", "bag"), ("草帽", "accessory")] {
+            try check(style, "outer", [key])
+        }
+        try check("衬衫", "mid", ["mid"])
+        try check("针织开衫", ["mid", "outer"], ["outer", "mid"])
+        try check("基本款", "内搭、中层", ["mid", "inner"])
+        XCTAssertEqual(sanitizeGarment(["style": "基本款", "color": "白", "layer": "inner", "category": "outer"])?.layers, ["inner"])
+        XCTAssertNil(sanitizeGarment(["style": "基本款", "color": "黑"]))
+    }
+
+    func testFlatLayKeepsBlackTrousersAndRejectsAmbiguousBoxes() throws {
+        let text = """
+        识别结果：[{"style":"风衣","layer":"outer","color":"卡其色","bbox":[0.02,0.1,0.3,0.8]},
+        {"style":"衬衫","layer":"inner","color":"白色","bbox":[0.35,0.1,0.3,0.8]},
+        {"style":"西裤","layer":"下装","color":"#000000","bbox":[0.7,0.1,0.25,0.8]}] 共三件
+        """
+        let raw = try XCTUnwrap(CloudVisionClient.parseModelObject(text))
+        let pieces = try XCTUnwrap(sanitizePieces(raw))
+        XCTAssertEqual(pieces.map(\.styleType), ["风衣", "衬衫", "西裤"])
+        XCTAssertEqual(pieces.map(\.layers), [["outer"], ["inner"], ["bottom"]])
+        XCTAssertEqual(pieces.last?.colorName, "黑色")
+        XCTAssertEqual(pieces.last?.colorHex, "#000000")
+        var row: [String: Any] = ["style": "风衣", "layer": "outer", "color": "卡其色", "bbox": [0.125, 0, 0.375, 1]]
+        XCTAssertEqual(sanitizePieces(["pieces": [row]])?.first?.bbox, [0.125, 0, 0.375, 1])
+        row["bbox"] = [125, 0, 375, 1000]
+        XCTAssertNil(sanitizePieces(["pieces": [row]]))
+        row["bbox_format"] = "xyxy"
+        row["bbox_scale"] = 1000
+        XCTAssertEqual(sanitizePieces(["pieces": [row]])?.first?.bbox, [0.125, 0, 0.25, 1])
+        row["bbox"] = [375, 0, 125, 1000]
+        XCTAssertNil(sanitizePieces(["pieces": [row]]))
+    }
+
+    private var coatAndPants: String {
+        #"[{"style":"风衣","layer":"outer","color":"卡其色","bbox":[0,0,0.4,1],"note":"\"}][{\\末尾"},{"style":"西裤","layer":"bottom","color":"黑色","bbox":[0.5,0,0.5,1]}]"#
+    }
+
+    private func assertCoatAndPants(_ text: String) throws {
+        let raw = try XCTUnwrap(CloudVisionClient.parseModelObject(text))
+        let pieces = try XCTUnwrap(sanitizePieces(raw))
+        XCTAssertEqual(pieces.map(\.styleType), ["风衣", "西裤"])
+        XCTAssertEqual(pieces.map(\.layers), [["outer"], ["bottom"]])
+        XCTAssertEqual(pieces.map(\.colorName), ["卡其色", "黑色"])
+        XCTAssertEqual(pieces.map(\.bbox), [[0, 0, 0.4, 1], [0.5, 0, 0.5, 1]])
+        let single = try XCTUnwrap(sanitizeGarment(raw))
+        XCTAssertEqual(single.styleType, "风衣")
+        XCTAssertEqual(single.layers, ["outer"])
+        XCTAssertEqual(single.colorName, "卡其色")
+    }
+
+    func testWrappedPieceArrays() throws {
+        for key in ["pieces", "items", "garments", "服饰", "单品"] {
+            let array = "[{\"\(key)\":\(coatAndPants)}]"
+            try assertCoatAndPants("结果：\(array) 完")
+            try assertCoatAndPants("```json\n\(array)\n```")
+        }
+    }
+
+    func testTruncatedPieceArray() throws {
+        try assertCoatAndPants("\(coatAndPants.dropLast()),{\"style\":\"残件")
+    }
+
+    func testUnclosedBracketBeforePieces() throws {
+        try assertCoatAndPants("注意[见图：{\"pieces\":\(coatAndPants)}")
+    }
+
+    func testIgnoreUnrelatedArrayBeforePieces() throws {
+        try assertCoatAndPants("说明 [{\"note\":\"x\"}] 结果 {\"pieces\":\(coatAndPants)}")
+    }
+
+    func testParserPreservesOtherTasksAndOriginalText() throws {
+        let kind = CloudVisionClient.parseModelObject(#"分类：{"kind":"multi"}"#)
+        XCTAssertEqual(kind?["kind"] as? String, "multi")
+        let look = try XCTUnwrap(CloudVisionClient.parseModelObject(
+            #"说明 [{"note":"x"}] {"season":"winter","slots":[{"layer":"outer","style":"风衣，长款","color":"黑色"}]}"#))
+        XCTAssertEqual(sanitizeLook(look)?.slots.first?.styleType, "风衣，长款")
+        XCTAssertEqual(sanitizeLook(look)?.season, "winter")
+        let flat = try XCTUnwrap(CloudVisionClient.parseModelObject(
+            #"{"layer":"inner","style":"衬衫","color":"白色"}"#))
+        XCTAssertEqual(sanitizeGarment(flat)?.styleType, "衬衫")
+        try assertCoatAndPants("[{\"note\":\"x\"},{\"items\":\(coatAndPants)}]")
+    }
+
+    func testMissingAndOuterLayerSuggestions() {
+        let examples = [
+            "mid": ["毛衣", "卫衣", "针织开衫", "针织衫"],
+            "inner": ["衬衫", "T恤", "POLO衫", "polo衫", "吊带", "背心"],
+            "accessory": ["手套", "眼镜", "袜子", "手链", "耳钉", "手表"]
+        ]
+        for (layer, styles) in examples {
+            for style in styles {
+                var row: [String: Any] = ["style": style, "color": "黑", "bbox": [0, 0, 1, 1]]
+                for input in [nil, [], ["outer"], ["inner", "outer"]] as [[String]?] {
+                    row["layers"] = input
+                    let expected = input?.count == 2 ? ["outer", "inner"] : [layer]
+                    XCTAssertEqual(sanitizeGarment(row)?.layers, expected, style)
+                    XCTAssertEqual(sanitizePieces(["pieces": [row]])?.first?.layers, expected, style)
+                }
+            }
+        }
+        XCTAssertNil(sanitizeGarment(["style": "基本款", "color": "黑"]))
+        XCTAssertEqual(sanitizeGarment(["style": "针织衫", "color": "黑", "layer": "inner"])?.layers, ["inner"])
+        XCTAssertEqual(sanitizeGarment(["style": "背心", "color": "黑", "layer": "mid"])?.layers, ["mid"])
+    }
+
     func testVisionFailureStageTagsStayCompact() {
         XCTAssertEqual(VisionFailureStage.network.promptTag, "［网络］")
         XCTAssertEqual(VisionFailureStage.timeout.promptTag, "［超时］")

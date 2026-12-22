@@ -1,6 +1,19 @@
 import SwiftUI
 
 enum CropBox {
+    static func fittedImage(_ image: CGSize, in canvas: CGSize) -> CGRect {
+        guard image.width > 0, image.height > 0, canvas.width > 0, canvas.height > 0 else { return .zero }
+        let scale = min(canvas.width / image.width, canvas.height / image.height)
+        let w = image.width * scale, h = image.height * scale
+        return CGRect(x: (canvas.width - w) / 2, y: (canvas.height - h) / 2, width: w, height: h)
+    }
+
+    static func rect(_ box: [Double], in image: CGRect) -> CGRect {
+        let b = clamp(box)
+        return CGRect(x: image.minX + image.width * CGFloat(b[0]), y: image.minY + image.height * CGFloat(b[1]),
+                      width: image.width * CGFloat(b[2]), height: image.height * CGFloat(b[3]))
+    }
+
     static func clamp(_ input: [Double]) -> [Double] {
         guard input.count == 4 else { return [0.1,0.1,0.8,0.8] }
         let x = min(0.95,max(0,input[0]))
@@ -30,12 +43,11 @@ enum CropBox {
 struct CropOverlayView: View {
     @Binding var piece: Garment
     @Binding var dragging: Bool
-    let size: CGSize
+    let imageRect: CGRect
     @State private var start: [Double]?
     var body: some View {
-        let b = CropBox.clamp(piece.bbox ?? [])
-        let w = size.width * CGFloat(b[2]), h = size.height * CGFloat(b[3])
-        let x = size.width * CGFloat(b[0]), y = size.height * CGFloat(b[1])
+        let rect = CropBox.rect(piece.bbox ?? [], in: imageRect)
+        let w = rect.width, h = rect.height, x = rect.minX, y = rect.minY
         ZStack(alignment:.topLeading) {
             Rectangle().fill(.white.opacity(0.08)).overlay(Rectangle().stroke(.white,lineWidth:2))
                 .frame(width:w,height:h).contentShape(Rectangle())
@@ -59,8 +71,8 @@ struct CropOverlayView: View {
                 if start == nil { start = CropBox.clamp(piece.bbox ?? []) }
                 dragging = true
                 piece.bbox = CropBox.move(start!,corner:corner,
-                    dx:Double(value.translation.width/max(1,size.width)),
-                    dy:Double(value.translation.height/max(1,size.height)))
+                    dx:Double(value.translation.width/max(1,imageRect.width)),
+                    dy:Double(value.translation.height/max(1,imageRect.height)))
             }
             .onEnded { _ in dragging = false; start = nil }
     }
@@ -75,14 +87,15 @@ struct MultiCropEditorView: View {
     var body: some View {
         VStack {
             Image(uiImage:image).resizable().scaledToFit()
+                .frame(maxHeight: 360)
                 .overlay {
                     if pieces.indices.contains(index) {
                         GeometryReader { proxy in
-                            CropOverlayView(piece:$pieces[index],dragging:$dragging,size:proxy.size)
+                            CropOverlayView(piece: $pieces[index], dragging: $dragging,
+                                            imageRect: CropBox.fittedImage(image.size, in: proxy.size))
                         }.coordinateSpace(name:"cropCanvas")
                     }
                 }
-                .frame(maxHeight: 360)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("crop-canvas")
                 .padding(22)

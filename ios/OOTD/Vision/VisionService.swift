@@ -117,7 +117,7 @@ private func firstGarment(in raw: [String: Any]) -> RecognizedGarment? {
 private func garmentFields(_ raw: [String: Any]) -> RecognizedGarment? {
     guard let styleType = plainText(raw["style_type"]) else { return nil }
     guard let color = cleanColor(raw["color_name"], raw["color_hex"]) else { return nil }
-    let layers = cleanLayers(raw["layers"])
+    let layers = garmentLayers(raw["layers"], style: styleType)
     guard !layers.isEmpty else { return nil }
     return RecognizedGarment(styleType: styleType,
                              fit: cleanFit(raw["fit"]),
@@ -154,7 +154,7 @@ func sanitizePieces(_ raw: [String: Any]) -> [RecognizedPiece]? {
     guard let rows = visionObjectArray(raw["pieces"]) else { return nil }
     var pieces = [RecognizedPiece]()
     for row in rows {
-        guard let item = garmentFields(row), let box = cleanBBox(row["bbox"]) else { continue }
+        guard let item = garmentFields(row), let box = cleanBBox(row, defaults: raw) else { continue }
         pieces.append(RecognizedPiece(layers: item.layers,
                                       styleType: item.styleType,
                                       fit: item.fit,
@@ -182,9 +182,12 @@ private func normalizedVisionObject(_ input: [String: Any]) -> [String: Any] {
         "season": "season", "季节": "season"
     ]
     let canonicalFields = Set(["style_type", "fit", "color_name", "color_hex", "layers", "bbox", "pieces", "slots", "season"])
-    let entries = input.sorted { lhs, rhs in
-        canonicalFields.contains(lhs.key) && !canonicalFields.contains(rhs.key)
+    // 规范字段优先，单数 layer 比泛分类 category 更具体。
+    func priority(_ key: String) -> Int {
+        if canonicalFields.contains(key) { return 0 }
+        return ["layer", "功能层", "层"].contains(key.lowercased()) ? 1 : 2
     }
+    let entries = input.sorted { (priority($0.key), $0.key) < (priority($1.key), $1.key) }
     for (key, value) in entries {
         let compact = key.lowercased().replacingOccurrences(of: "_", with: "")
             .replacingOccurrences(of: "-", with: "").replacingOccurrences(of: " ", with: "")
@@ -212,6 +215,25 @@ private func normalizedVisionObject(_ input: [String: Any]) -> [String: Any] {
     return output
 }
 
+/// 数组可能含说明行或多层包装。沿用字段别名，保留每个包装声明的坐标约定。
+func visionGarmentRows(_ rows: [Any]) -> [[String: Any]] {
+    func flatten(_ row: [String: Any]) -> [[String: Any]] {
+        if let nested = visionObjectArray(row["pieces"]) {
+            return nested.flatMap { child -> [[String: Any]] in
+                var child = child
+                for key in ["bbox_format", "bbox_scale"] where child[key] == nil {
+                    child[key] = row[key]
+                }
+                return flatten(child)
+            }
+        }
+        guard plainText(row["style_type"]) != nil,
+              row["color_name"] != nil || row["color_hex"] != nil else { return [] }
+        return [row]
+    }
+    return rows.compactMap { $0 as? [String: Any] }.map(normalizedVisionObject).flatMap(flatten)
+}
+
 private func visionObjectArray(_ value: Any?) -> [[String: Any]]? {
     if let rows = value as? [[String: Any]] { return rows }
     if let row = value as? [String: Any] {
@@ -237,6 +259,33 @@ private func cleanFit(_ value: Any?) -> String {
     plainText(value) ?? "常规"
 }
 
+private func garmentLayers(_ value: Any?, style: String) -> [String] {
+    let aliases = ["外层": "outer", "外套": "outer", "中层": "mid", "内搭": "inner", "内层": "inner",
+                   "下装": "bottom", "裤子": "bottom", "裙子": "bottom", "pants": "bottom", "skirt": "bottom",
+                   "鞋": "shoes", "鞋靴": "shoes", "shoe": "shoes", "包": "bag", "包袋": "bag",
+                   "配饰": "accessory", "饰品": "accessory", "accessories": "accessory"]
+    let values = (value as? [Any]) ?? [value ?? ""]
+    let keys = values.compactMap(plainText).flatMap {
+        $0.lowercased().split { ",，、/|;；".contains($0) || $0.isWhitespace }
+    }.map { aliases[String($0)] ?? String($0) }
+    let layers = EngineLayers.normalize(keys)
+    // 只纠正唯一上身层或补明确缺层。用末尾品类，避免把连帽卫衣、包臀裙按前缀归类。
+    guard (layers.isEmpty && keys.isEmpty) || (layers.count == 1 && ["outer", "mid", "inner"].contains(layers[0])) else { return layers }
+    if style.hasSuffix("连帽") || style.hasSuffix("面包") { return layers }
+    let rules: [(String, [String])] = [
+        ("bottom", ["裤", "裤子", "裙", "裙子"]),
+        ("shoes", ["鞋", "鞋子", "靴", "靴子"]),
+        ("bag", ["包", "包袋", "手袋", "背囊"]),
+        ("accessory", ["帽", "帽子", "围巾", "丝巾", "墨镜", "太阳镜", "腰带", "皮带", "首饰", "项链", "耳环",
+                       "手套", "眼镜", "袜子", "手链", "耳钉", "手表"])
+    ]
+    for (key, endings) in rules where endings.contains(where: { style.hasSuffix($0) }) { return [key] }
+    guard layers.isEmpty || layers == ["outer"] else { return layers }
+    if ["卫衣", "毛衣", "针织开衫", "针织衫"].contains(where: { style.hasSuffix($0) }) { return ["mid"] }
+    if ["T恤", "T恤衫", "衬衫", "打底衫", "POLO衫", "吊带", "背心"].contains(where: { style.uppercased().hasSuffix($0) }) { return ["inner"] }
+    return layers
+}
+
 private func cleanLayers(_ value: Any?) -> [String] {
     if let rows = value as? [Any] {
         return EngineLayers.normalize(rows.compactMap { plainText($0) })
@@ -250,10 +299,12 @@ private func cleanLayers(_ value: Any?) -> [String] {
 /// 色名先按 15 预设色归一（含同义词与色值），归不了保留原词；
 /// 色值缺省时用预设标准值，两者都拿不到就判该件非法。
 private func cleanColor(_ nameValue: Any?, _ hexValue: Any?) -> (name: String, hex: String)? {
-    let rawName = plainText(nameValue) ?? ""
+    let input = plainText(nameValue) ?? ""
+    let embeddedHex = input.hasPrefix("#") ? cleanHex(input) : nil
+    let rawName = embeddedHex == nil ? input : ""
     let preset = rawName.isEmpty ? nil : ColorEngine.presetName(rawName)
     var name = preset ?? rawName
-    var hex = cleanHex(hexValue)
+    var hex = cleanHex(hexValue) ?? embeddedHex
     if hex == nil, let preset { hex = ColorEngine.palette[preset] }
     if name.isEmpty, let hex { name = ColorEngine.nearest(hex: hex).name }
     guard let hex, !name.isEmpty else { return nil }
@@ -277,11 +328,17 @@ private func cleanHex(_ value: Any?) -> String? {
 }
 
 /// bbox 必须是 4 个有限数：左上角落在 [0,1)，宽高在 (0,1]，且右下角不越界。
-private func cleanBBox(_ value: Any?) -> [Double]? {
+private func cleanBBox(_ row: [String: Any], defaults: [String: Any]) -> [Double]? {
+    let value = row["bbox"]
+    // 无标注数组始终按归一化 xywh 解释，不能从数值猜测像素、千分比或右下角。
+    let format = plainText(row["bbox_format"] ?? defaults["bbox_format"])?.lowercased() ?? "xywh"
+    guard ["xywh", "xyxy"].contains(format) else { return nil }
+    let scale = row["bbox_scale"] ?? defaults["bbox_scale"] ?? 1
+    guard let divisor = Double(String(describing: scale)), divisor == 1 || divisor == 1000 else { return nil }
     let rows: [Any]
     if let array = value as? [Any] { rows = array }
     else if let text = value as? String {
-        rows = text.split { $0 == "," || $0 == " " || $0 == "[" || $0 == "]" }.map(String.init)
+        rows = text.split { ",，[]".contains($0) || $0.isWhitespace }.map(String.init)
     } else { return nil }
     guard rows.count == 4 else { return nil }
     var numbers = [Double]()
@@ -292,7 +349,11 @@ private func cleanBBox(_ value: Any?) -> [Double]? {
         else if let value = row as? String { number = Double(value.trimmingCharacters(in: .whitespacesAndNewlines)) }
         else { number = nil }
         guard let number, number.isFinite else { return nil }
-        numbers.append(number)
+        numbers.append(number / divisor)
+    }
+    if format == "xyxy" {
+        numbers[2] -= numbers[0]
+        numbers[3] -= numbers[1]
     }
     let x = numbers[0], y = numbers[1], width = numbers[2], height = numbers[3]
     guard x >= -0.02, x < 1.02, y >= -0.02, y < 1.02,

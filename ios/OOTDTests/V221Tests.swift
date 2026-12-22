@@ -101,6 +101,26 @@ final class V221Tests: XCTestCase {
     }
 
     @MainActor
+    func testRecognizedLayersSurviveQuickSplitAndRestore() async throws {
+        let book = try makeBook()
+        let ingest = book.ingest
+        let rows: [[String: Any]] = EngineLayers.all.map { key in
+            ["style": "基本款", "color": "黑色", "layer": key, "bbox": [0, 0, 1, 1]]
+        }
+        let pieces = try XCTUnwrap(sanitizePieces(["pieces": rows]))
+        let single = try XCTUnwrap(sanitizeGarment(rows[3]))
+        ingest.serviceOverride = MockVision(kind: .item, garment: single, pieces: pieces)
+        await ingest.prepare([], camera: fakeCameraImage())
+        XCTAssertEqual(ingest.drafts.first?.item.layers, ["bottom"])
+        await ingest.toggleSplit()
+        let split = try XCTUnwrap(ingest.drafts.first)
+        XCTAssertEqual(split.pieces.compactMap(\.layers), EngineLayers.all.map { [$0] })
+        XCTAssertTrue(split.pieces.allSatisfy { $0.layer == nil })
+        await ingest.toggleSplit()
+        XCTAssertEqual(ingest.drafts.first?.item.layers, ["bottom"])
+    }
+
+    @MainActor
     func testToggleSplitUsesRecognizedPieces() async throws {
         let book = try makeBook()
         let ingest = book.ingest

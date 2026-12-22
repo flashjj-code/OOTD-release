@@ -40,13 +40,15 @@ enum VisionPrompt {
         "有人物穿着的全身或半身成套穿搭为 look；没有人物的单件衣物平铺、挂拍或实拍为 item；" +
         "没有人物的多件衣物平铺或合照为 multi；混合图或拿不准为 unknown。"
 
-    private static let pieceFormat = ##"只返回一个 JSON 对象，格式示例 {"pieces":[{"layers":["inner"],"style_type":"衬衫","fit":"常规","color_name":"白色","color_hex":"#ffffff","bbox":[0.1,0.1,0.8,0.8]}]}。"## +
-        "按实际图片填写，款式和版型用中文。layers 至少选一个：" + layerList +
-        "。颜色选最接近的一种：" + colorList +
-        "。bbox 是整图归一化左上角横纵坐标和宽高，范围 0 到 1，不得越界。不要解释文字或代码围栏。"
+    private static let pieceFormat = """
+    仅返回 JSON {"pieces":[{"layers":["层键"],"style_type":"具体中文款式","fit":"版型","color_name":"色名","color_hex":"#rrggbb","bbox":[0.1,0.1,0.3,0.7]}]}。按实物替换所有示例值和坐标，layers 至少填一个英文键。
+    每件独立按款式选层，不能默认外层或照抄所有层。inner 内搭=T恤/衬衫/打底，mid 中层=毛衣/卫衣/针织开衫，outer 外层=大衣/风衣/夹克/羽绒服，bottom 下装=裤/裙，shoes 鞋靴，bag 包，accessory 配饰=帽/围巾/墨镜/腰带/首饰。
+    颜色选最接近的：\(colorList)。bbox 以整张输入图左上角为原点，向右为 x 正向，向下为 y 正向，按图宽、高归一化到 0~1，输出 [x,y,w,h]，前两项为左上角，后两项为宽高，绝非右下角坐标。框紧贴整件轮廓，完整包含两侧袖口和下摆，排除相邻衣物，不越界。
+    不要解释文字或代码围栏。
+    """
 
     static let single = "只识别最主要的一件服饰，pieces 只放这一件。" + pieceFormat
-    static let multi = "逐件识别服饰，最多12件。" + pieceFormat
+    static let multi = "从左到右、从上到下扫描全图，逐件输出，最多12件。复查下装（裤、裙）、鞋、包和配饰，尤其别漏掉深色衣物。" + pieceFormat
 
     static let look = "只输出服饰 JSON {\"season\":\"summer|winter|spring_autumn\"," +
         "\"slots\":[{\"layer\":\"\",\"style_type\":\"\",\"fit\":\"\",\"color_name\":\"\"}]}。功能层只能用 " +
@@ -262,38 +264,53 @@ struct CloudVisionClient: VisionService, Sendable {
         }
         trimmed = trimmed.trimmingCharacters(in: .whitespacesAndNewlines)
         if let object = decodeObject(trimmed) { return object }
-        if let array = decodeArray(trimmed) { return ["pieces": array] }
+        // 优先完整容器，避免重复收集其中的单件。说明行不能抢占后面的识别结果。
+        let blocks = jsonBlocks(trimmed, includeArrays: true)
+        for block in blocks {
+            if let array = decodeArray(block) {
+                let rows = visionGarmentRows(array)
+                if !rows.isEmpty { return ["pieces": rows] }
+            } else if let object = decodeObject(block) {
+                if object["kind"] != nil || object["slots"] != nil || !visionGarmentRows([object]).isEmpty {
+                    return object
+                }
+            }
+        }
 
-        // 逐个提取平衡的对象，避免「解释文本 + 对象 + 另一个日志对象」时把它们
-        // 拼成一个不可解析的大对象。优先含业务字段的候选，兼容多个 JSON 块。
-        var candidates = [[String: Any]]()
-        var starts = [String.Index]()
+        // 前文方括号未闭合或数组尾部截断时，只取完整对象，按原序合并。
+        let objects = jsonBlocks(trimmed, includeArrays: false).compactMap(decodeObject)
+        let rows = visionGarmentRows(objects)
+        if !rows.isEmpty { return ["pieces": rows] }
+        return objects.first
+    }
+
+    private static func jsonBlocks(_ text: String, includeArrays: Bool) -> [String] {
+        var blocks = [String]()
+        var start: String.Index?
         var depth = 0
         var inString = false
         var escaped = false
-        for index in trimmed.indices {
-            let character = trimmed[index]
+        for index in text.indices {
+            let character = text[index]
             if inString {
                 if escaped { escaped = false }
                 else if character == "\\" { escaped = true }
                 else if character == "\"" { inString = false }
                 continue
             }
-            if character == "\"" { inString = true; continue }
-            if character == "{" {
-                if depth == 0 { starts.append(index) }
+            if character == "\"" && depth > 0 { inString = true; continue }
+            if character == "{" || (includeArrays && character == "[") {
+                if depth == 0 { start = index }
                 depth += 1
-            } else if character == "}" {
+            } else if character == "}" || (includeArrays && character == "]") {
+                guard depth > 0 else { continue }
                 depth -= 1
-                if depth == 0, let start = starts.popLast(), start < index,
-                   let object = decodeObject(String(trimmed[start...index])) {
-                    candidates.append(object)
+                if depth == 0, let start {
+                    blocks.append(String(text[start...index]))
                 }
             }
         }
-        return candidates.first { object in
-            object.keys.contains { ["pieces", "slots", "items", "garments", "layers", "style_type", "styleType", "item", "garment"].contains($0) }
-        } ?? candidates.first
+        return blocks
     }
 
     private static func decodeArray(_ text: String) -> [Any]? {
