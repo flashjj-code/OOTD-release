@@ -7,7 +7,7 @@ on:
         required: true
         type: choice
         default: all
-        options: [all, ipa]
+        options: [all, ipa, ui2, ui4, walk390]
   push:
     tags: ['v*']
 
@@ -16,6 +16,7 @@ permissions:
 
 jobs:
   ipa:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.scope == 'all' || inputs.scope == 'ipa' }}
     runs-on: macos-15
     timeout-minutes: 45
     defaults:
@@ -121,22 +122,13 @@ jobs:
           retention-days: 7
 
   ui:
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.scope != 'ipa' }}
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.scope == 'all' || inputs.scope == 'ui2' || inputs.scope == 'ui4' }}
     name: UI group ${{ matrix.shard }}
     runs-on: macos-15
     timeout-minutes: 55
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - shard: 1
-            cases: testS5CS2CMultiCropControlsAndSave testBatchRetryKeepsVisiblePhotoTwoRow testU2WardrobeAddDestinationTrimAndFailure testU13SecondPieceSaveFailureThenRetry testMixedImportEmptyBoxesRetryAndSave testU6PhotoDeleteMulti testS2ALookZoomKeepsForm testU15PhotoDeleteRetryNoCandidateAndFallbackToMultiSelect testD06CloseDisabledDuringRecognitionThenAbandonFailure testS1CSplitFailureAndRetry testU7TripSelectedLooks testD04DiscardBatchItemsWithSecondDisabled testS1BRetryRecognizesAndS5AConfirmsPrefill testU14LowConfidencePhotoDeleteAndMultiSelectRetention
-          - shard: 2
-            cases: testS3SaveRepresentativeStylesAndOpenItemDetails testFivePhotosScrollBothWaysWithoutSnapBack testU9ZoomSingleTapDismiss testS3StyleMenusForAllSevenLayers testBatchDeleteManualRetryAndDeduplicate testU12SplitReopenReRecognizesAndKeepsEdits testS4S5BSingleAndBatchWardrobeSaves testU4MultiDeleteConfirmList testU5TrashRestorePurgeAndEmpty testU10AISwitchesInSettings testU8TripTendenciesAndThemeColor testS1ARetryDialogCancelAndAbandon testS4BatchLookSaveClosesWithBothCovers
-          - shard: 3
-            cases: testU3MultiFlatAndSplitFromLook testSplitCountShortageAndLimit testD08CancelLookEditorAfterSeasonAndSlotChanges testS2BSingleAndBatchZoomUseTheirOwnOriginals testD10CancelThreeBatchEditorsAndDeletion testMixedImportSaveRestAndTurnOffSplit testU11ManualDraftReadback testD05DiscardSplitAfterAddingRemovingAndEditingCrop testS4S7LookSaveClosesAndListAndDetailShowClearImages testD09CancelWardrobeEditorRestoresLayersStyleAndColor testD01DiscardSingleLookAfterCancelPreservesEdits testD02DiscardBatchLooksAfterEditingSecond testU1InspirationAddDestinationAndLine testD03DiscardSingleItemAfterEditing
-          - shard: 4
-            cases: testBatchMoreReturnsToSameRowAfterRetry testRetryDuringCandidatePanAndStationaryHold testRetryWhileReturningToTopKeepsFirstPhotoInPlace
+      matrix: ${{ fromJSON(inputs.scope == 'ui2' && '{"include":[{"shard":2,"cases":"testS3SaveRepresentativeStylesAndOpenItemDetails testFivePhotosScrollBothWaysWithoutSnapBack testU9ZoomSingleTapDismiss testS3StyleMenusForAllSevenLayers testBatchDeleteManualRetryAndDeduplicate testU12SplitReopenReRecognizesAndKeepsEdits testS4S5BSingleAndBatchWardrobeSaves testU4MultiDeleteConfirmList testU5TrashRestorePurgeAndEmpty testU10AISwitchesInSettings testU8TripTendenciesAndThemeColor testS1ARetryDialogCancelAndAbandon testS4BatchLookSaveClosesWithBothCovers"}]}' || inputs.scope == 'ui4' && '{"include":[{"shard":4,"cases":"testBatchMoreReturnsToSameRowAfterRetry testRetryDuringCandidatePanAndStationaryHold testRetryWhileReturningToTopKeepsFirstPhotoInPlace"}]}' || '{"include":[{"shard":1,"cases":"testS5CS2CMultiCropControlsAndSave testBatchRetryKeepsVisiblePhotoTwoRow testU2WardrobeAddDestinationTrimAndFailure testU13SecondPieceSaveFailureThenRetry testMixedImportEmptyBoxesRetryAndSave testU6PhotoDeleteMulti testS2ALookZoomKeepsForm testU15PhotoDeleteRetryNoCandidateAndFallbackToMultiSelect testD06CloseDisabledDuringRecognitionThenAbandonFailure testS1CSplitFailureAndRetry testU7TripSelectedLooks testD04DiscardBatchItemsWithSecondDisabled testS1BRetryRecognizesAndS5AConfirmsPrefill testU14LowConfidencePhotoDeleteAndMultiSelectRetention"},{"shard":2,"cases":"testS3SaveRepresentativeStylesAndOpenItemDetails testFivePhotosScrollBothWaysWithoutSnapBack testU9ZoomSingleTapDismiss testS3StyleMenusForAllSevenLayers testBatchDeleteManualRetryAndDeduplicate testU12SplitReopenReRecognizesAndKeepsEdits testS4S5BSingleAndBatchWardrobeSaves testU4MultiDeleteConfirmList testU5TrashRestorePurgeAndEmpty testU10AISwitchesInSettings testU8TripTendenciesAndThemeColor testS1ARetryDialogCancelAndAbandon testS4BatchLookSaveClosesWithBothCovers"},{"shard":3,"cases":"testU3MultiFlatAndSplitFromLook testSplitCountShortageAndLimit testD08CancelLookEditorAfterSeasonAndSlotChanges testS2BSingleAndBatchZoomUseTheirOwnOriginals testD10CancelThreeBatchEditorsAndDeletion testMixedImportSaveRestAndTurnOffSplit testU11ManualDraftReadback testD05DiscardSplitAfterAddingRemovingAndEditingCrop testS4S7LookSaveClosesAndListAndDetailShowClearImages testD09CancelWardrobeEditorRestoresLayersStyleAndColor testD01DiscardSingleLookAfterCancelPreservesEdits testD02DiscardBatchLooksAfterEditingSecond testU1InspirationAddDestinationAndLine testD03DiscardSingleItemAfterEditing"},{"shard":4,"cases":"testBatchMoreReturnsToSameRowAfterRetry testRetryDuringCandidatePanAndStationaryHold testRetryWhileReturningToTopKeepsFirstPhotoInPlace"}]}') }}
     defaults:
       run:
         working-directory: ios
@@ -207,20 +199,13 @@ jobs:
           retention-days: 7
 
   walkthrough:
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.scope != 'ipa' }}
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.scope == 'all' || inputs.scope == 'walk390' }}
     name: Walkthrough ${{ matrix.width }}pt
     runs-on: macos-15
     timeout-minutes: 40
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - width: 390
-            model: iPhone 16e
-            pixels: 1170x2532
-          - width: 375
-            model: iPhone SE (3rd generation)
-            pixels: 750x1334
+      matrix: ${{ fromJSON(inputs.scope == 'walk390' && '{"include":[{"width":390,"model":"iPhone 16e","pixels":"1170x2532"}]}' || '{"include":[{"width":390,"model":"iPhone 16e","pixels":"1170x2532"},{"width":375,"model":"iPhone SE (3rd generation)","pixels":"750x1334"}]}') }}
     defaults:
       run:
         working-directory: ios
