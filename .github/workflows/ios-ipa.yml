@@ -1,6 +1,13 @@
 name: OOTD iOS IPA
 on:
   workflow_dispatch:
+    inputs:
+      scope:
+        description: "Run all jobs or only unit tests and unsigned package"
+        required: true
+        type: choice
+        default: all
+        options: [all, ipa]
   push:
     tags: ['v*']
 
@@ -114,6 +121,7 @@ jobs:
           retention-days: 7
 
   ui:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.scope != 'ipa' }}
     name: UI group ${{ matrix.shard }}
     runs-on: macos-15
     timeout-minutes: 55
@@ -199,6 +207,7 @@ jobs:
           retention-days: 7
 
   walkthrough:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.scope != 'ipa' }}
     name: Walkthrough ${{ matrix.width }}pt
     runs-on: macos-15
     timeout-minutes: 40
