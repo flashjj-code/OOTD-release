@@ -96,7 +96,7 @@ final class AcceptanceTests: XCTestCase {
         XCTAssertTrue(button("外层").isSelected)
         XCTAssertTrue(save.isEnabled)
         capture("retry-prefilled-valid")
-        chooseStyle("夹克", step: "look-ingest-style-options")
+        chooseStyle("夹克", alongside: "风衣", step: "look-ingest-style-options")
         tap(save, "save-after-successful-retry", toast: "已存为灵感")
         gone(button("ingest-close"), "retry-save-dismissed")
         visible(button("look-card"), "retry-result-saved")
@@ -173,27 +173,26 @@ final class AcceptanceTests: XCTestCase {
             ("配饰", ["帽子", "腰带", "围巾", "丝巾", "手套", "棒球帽", "眼镜", "墨镜", "项链", "耳环", "耳钉", "手链", "手表", "袜子"]),
         ]
         let known = Set(baseline.flatMap { $0.1 })
-        tap(button("款式选项"), "open-no-layer-menu")
-        assertStyles(["衬衫", "开衫", "卫衣", "针织衫", "休闲裤", "半身裙", "运动鞋", "帽子", "腰带"],
-                     known: known, step: "no-layer-catalog")
-        // 修正证据：风格建议菜单打开时截图（走 captureEvidence，不占步骤预算）。
-        captureEvidence("style-suggestions")
-        tap(choice("衬衫"), "select-default-style")
+        chooseStyle("衬衫", alongside: "卫衣", step: "open-no-layer-menu", selection: "select-default-style") {
+            assertStyles(["衬衫", "开衫", "卫衣", "针织衫", "休闲裤", "半身裙", "运动鞋", "帽子", "腰带"],
+                         known: known, step: "no-layer-catalog")
+            captureEvidence("style-suggestions")
+        }
         for (index, entry) in baseline.enumerated() {
             let (layer, expected) = entry
             tap(button(layer), "select-layer-\(index)", direction: .up)
             XCTAssertTrue(button(layer).isSelected)
-            tap(button("款式选项"), "open-layer-\(index)", direction: .down)
-            assertStyles(expected, known: known, step: "verify-catalog-\(index)")
-            tap(choice(expected[0]), "choose-style-\(index)")
+            chooseStyle(expected[0], alongside: expected[1], step: "open-layer-\(index)", selection: "choose-style-\(index)") {
+                assertStyles(expected, known: known, step: "verify-catalog-\(index)")
+            }
             value(field("款式"), expected[0])
             tap(button(layer), "clear-layer-\(index)", direction: .up)
         }
         tap(button("中层"), "select-mid")
         tap(button("内搭"), "also-select-inner")
-        tap(button("款式选项"), "open-merged-menu", direction: .down)
-        assertStyles(Array(Set(baseline[1].1 + baseline[2].1)), known: known, step: "deduplicated-merged-catalog")
-        tap(choice("衬衫"), "select-merged-option")
+        chooseStyle("衬衫", alongside: "毛衣", step: "open-merged-menu", selection: "select-merged-option") {
+            assertStyles(Array(Set(baseline[1].1 + baseline[2].1)), known: known, step: "deduplicated-merged-catalog")
+        }
         discard()
         cleanCloset()
     }
@@ -201,14 +200,14 @@ final class AcceptanceTests: XCTestCase {
     func testS3SaveRepresentativeStylesAndOpenItemDetails() {
         launch("S3-save", "item")
         tap(button("衣橱"), "wardrobe")
-        let examples = [("外层", "西装外套"), ("鞋", "乐福鞋"), ("包", "托特包"), ("配饰", "围巾")]
+        let examples = [("外层", "西装外套", "风衣"), ("鞋", "乐福鞋", "皮鞋"),
+                        ("包", "托特包", "单肩包"), ("配饰", "围巾", "丝巾")]
         for (index, entry) in examples.enumerated() {
-            let (layer, style) = entry
+            let (layer, style, peer) = entry
             add()
             tap(button("内搭"), "clear-prefilled-layer")
             tap(button(layer), "select-layer-\(index)")
-            tap(button("款式选项"), "open-category-options-\(index)", direction: .down)
-            tap(choice(style), "select-category-style-\(index)")
+            chooseStyle(style, alongside: peer, step: "open-category-options-\(index)", selection: "select-category-style-\(index)")
             value(field("款式"), style)
             tap(save, "save-category-style-\(index)")
             gone(button("ingest-close"), "style-save-dismissed-\(index)")
@@ -296,7 +295,7 @@ final class AcceptanceTests: XCTestCase {
         addAndRemoveCrop()
         zoom(button("放大图片"), pixels: "1200x1600", direction: .up)
         selectSecondCrop()
-        chooseStyle("牛仔裤", step: "split-style-options")
+        chooseStyle("牛仔裤", alongside: "西裤", step: "split-style-options")
         tap(save, "save-cropped-pieces", toast: "已放进衣橱 · 2 件")
         gone(button("ingest-close"), "split-save-closed")
         assertCards(2)
@@ -445,7 +444,7 @@ final class AcceptanceTests: XCTestCase {
         tap(button("＋ 添加槽位"), "add-blank-slot")
         visible(element("blank-slot"), "blank-slot-added")
         lookFields("藏青色夹克")
-        chooseStyle("夹克", step: "breakdown-editor-style-options")
+        chooseStyle("夹克", alongside: "风衣", step: "breakdown-editor-style-options")
         // 删除校验用计数法：SwiftUI 的 .sheet 不在 XCUITest 的 app.sheets 里，无法靠作用域区分
         // 编辑器里那一行与背后详情页里被遮住的同名按钮；改数「label 以 藏青色夹克 开头的按钮」总数，
         // 删除前后应正好少 1，为空不许算通过。
@@ -480,8 +479,7 @@ final class AcceptanceTests: XCTestCase {
         tap(button("closet-card"), "open-item")
         tap(button("中层"), "edit-layers", direction: .down)
         XCTAssertTrue(button("中层").isSelected)
-        tap(button("款式选项"), "open-style-menu")
-        tap(choice("针织衫"), "change-style")
+        chooseStyle("针织衫", alongside: "毛衣", step: "open-style-menu", selection: "change-style")
         tap(button("酒红色"), "change-color", direction: .down)
         value(field("款式"), "针织衫", direction: .up)
         value(field("色名"), "酒红色", direction: .down)
@@ -2626,9 +2624,41 @@ final class AcceptanceTests: XCTestCase {
         return matches.firstMatch
     }
 
-    private func chooseStyle(_ name: String, step: String) {
-        tap(button("款式选项"), step, direction: .down)
-        tap(choice(name), "choose-style")
+    /// 用同菜单另一项判断是否关闭，避免把写入输入框的款名误当成菜单。
+    private func chooseStyle(_ name: String, alongside peer: String, step: String,
+                             selection: String = "choose-style", inspect: () -> Void = {}) {
+        let menu = button("款式选项")
+        reveal(menu, direction: .down)
+        let input = field("款式")
+        let old = input.exists ? input.value as? String : nil
+        tap(menu, step)
+        inspect()
+        let item = choice(name)
+        reveal(item)
+        guard hasDialogOption([peer]) else {
+            XCTFail("未找到款式菜单参照项「\(peer)」")
+            return
+        }
+        tap(item, selection)
+        // 沿用菜单等待上限：慢机上菜单还在收起时补点，会误点到下面的功能层按钮。
+        if !waitUntil(Wait.menu, { !self.hasDialogOption([peer]) }) {
+            guard let old, input.exists, input.value as? String == old, item.exists, item.isHittable else {
+                XCTFail("款式菜单未关闭或无法确认旧值，禁止补点「\(name)」")
+                return
+            }
+            print("[MENU-RETAP] \(step) \(name)")
+            attachScreenshot("MENU-RETAP-\(step)")
+            guard input.exists, input.value as? String == old, hasDialogOption([peer]),
+                  item.exists, item.isHittable else {
+                XCTFail("补点前菜单或款式已变化")
+                return
+            }
+            item.tap()
+            guard waitUntil(Wait.menu, { !self.hasDialogOption([peer]) }) else {
+                XCTFail("补点「\(name)」后款式菜单仍未关闭")
+                return
+            }
+        }
         value(field("款式"), name)
     }
 
@@ -2943,7 +2973,7 @@ final class AcceptanceTests: XCTestCase {
         expandManualSlot()
         tap(button("外层"), "manual-slot-layer")
         XCTAssertTrue(button("外层").isSelected)
-        chooseStyle("夹克", step: "manual-slot-style")
+        chooseStyle("夹克", alongside: "风衣", step: "manual-slot-style")
         // 色板与色名在表单下方：先手动上滑弹层内容（避免 reveal 误滚到背后页面的 ScrollView）。
         scrollSheetUp()
         tap(button("白色"), "manual-slot-color")
@@ -2959,7 +2989,7 @@ final class AcceptanceTests: XCTestCase {
         }, "放弃识别后手动单品表单应可操作")
         tap(button("内搭"), "manual-item-layer")
         XCTAssertTrue(button("内搭").isSelected)
-        chooseStyle("衬衫", step: "manual-item-style")
+        chooseStyle("衬衫", alongside: "T恤", step: "manual-item-style")
         scrollSheetUp()
         tap(button("白色"), "manual-item-color")
         value(field("色名"), "白色")
