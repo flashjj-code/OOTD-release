@@ -13,7 +13,8 @@ final class ImportPhoto: Identifiable {
     var one: Garment?
     var boxes: [Garment] = []
     var expected = 0
-    var removed = 0
+    var initialBoxCount = 0
+    var savedCount = 0
     var checkCount = false
     var missingIndices = false
     var splitReady = false
@@ -24,7 +25,21 @@ final class ImportPhoto: Identifiable {
 
     init(_ source:PreparedPhoto) { self.source = source }
 
-    var remaining: Int { SplitLayout.remaining(expected:expected, removed:removed) }
+    var remaining: Int {
+        SplitLayout.remaining(expected:expected, initial:initialBoxCount, boxes:boxes.count, saved:savedCount)
+    }
+
+    var hasManualContent: Bool {
+        guard manualSingle, let one else { return false }
+        return ([one.style_type, one.color_name, one.color_hex, one.layer] + (one.layers ?? []).map(Optional.some))
+            .contains { !($0 ?? "").trimmingCharacters(in:.whitespacesAndNewlines).isEmpty }
+    }
+
+    func removeBox(at index:Int) {
+        dirty.remove(boxes[index].selfKey)
+        boxes.remove(at:index)
+    }
+
     var missing: Bool { missingIndices || remaining > boxes.count }
     var ready: [Garment] {
         if split { return phase == .ready ? boxes.filter { $0.valid && $0.bbox?.count == 4 } : [] }
@@ -108,6 +123,7 @@ final class WardrobeImport {
         photo.review = review
         photo.image = UIImage(data:data)
         if photo.boxes.isEmpty { photo.boxes = detected.map { ImportPhoto.piece(box:$0) } }
+        photo.initialBoxCount = detected.count
         photo.expected = detected.count
         photo.split = photo.userSplit ?? (detected.count != 1)
         photo.phase = photo.split ? .pending : .queued
@@ -157,7 +173,8 @@ final class WardrobeImport {
         } else {
             photo.forceSingle = true
             photo.checkCount = false
-            photo.phase = photo.one == nil ? .queued : (photo.manualSingle ? .failed : .ready)
+            if photo.manualSingle { photo.phase = photo.hasManualContent ? .failed : .queued }
+            else { photo.phase = photo.one == nil ? .queued : .ready }
         }
         pump()
     }
@@ -203,7 +220,7 @@ final class WardrobeImport {
                     guard token == revision, !Task.isCancelled else { return }
                     switch review.state {
                     case .single(let garment):
-                        if !next.manualSingle || next.one == nil { next.one = Ingest.garment(garment) }
+                        if !next.hasManualContent { next.one = Ingest.garment(garment) }
                         next.manualSingle = false
                         next.checkCount = review.checkCount
                         next.phase = .ready
@@ -270,8 +287,7 @@ final class WardrobeImport {
 
     func remove(_ photo:ImportPhoto, at index:Int? = nil) {
         if let index, photo.boxes.indices.contains(index) {
-            photo.boxes.remove(at:index)
-            photo.removed += 1
+            photo.removeBox(at:index)
             if !photo.boxes.isEmpty { return }
         }
         photos.removeAll { $0.id == photo.id }
@@ -308,7 +324,7 @@ final class WardrobeImport {
             return
         }
         for photo in photos where photo.split && photo.phase == .ready {
-            photo.removed += photo.boxes.filter { saved.contains($0.selfKey) }.count
+            photo.savedCount += photo.boxes.filter { saved.contains($0.selfKey) }.count
             photo.boxes.removeAll { saved.contains($0.selfKey) }
         }
         photos.removeAll { p in

@@ -1,6 +1,7 @@
 import SwiftUI
 import PhotosUI
 import AVFoundation
+import UIKit.UIGestureRecognizerSubclass
 
 extension View {
     func batchAction(_ tint: Color = .ink) -> some View {
@@ -129,6 +130,7 @@ struct BatchDeleteView: View {
     @State private var job: Task<Void,Never>?
     @State private var retries = [Int:Task<Void,Never>]()
     @State private var position = BatchPosition()
+    @State private var motion = BatchMotion(target:nil, action:nil)
     @State private var correction: Task<Void,Never>?
     @State private var collapsed = Set<Int>()
     @ScaledMetric private var titleSize: CGFloat = 26
@@ -217,54 +219,79 @@ struct BatchDeleteView: View {
             else { count = 0 }
             return BatchSection(rows:count, manual:batch.showsManual(index), extras:batch.extra[index])
         }
-        return GeometryReader { viewport in
-            ScrollViewReader { reader in
-                ScrollView {
-                    LazyVStack(spacing:0,pinnedViews:[.sectionHeaders]) {
-                        ForEach(batch.states.indices,id:\.self) { i in
-                            Section {
-                                VStack(spacing:0) {
-                                    Button {
-                                        if let image = photos[i] { zoom = BatchZoom(image:image) }
-                                    } label: {
-                                        BatchImage(image:photos[i]).frame(width:heroWidth(photos[i]),height:144)
-                                    }.frame(maxWidth:.infinity,alignment:.leading)
-                                        .accessibilityLabel("放大照片 \(i+1)")
-                                        .batchPart("hero-\(i)")
-                                    content(batch,i).padding(.bottom,32)
-                                }
-                            } header: { header(batch,i) }
+        // 最多五组。纵向全部实排，避免离屏高度估算和找不到被推出视窗的行。
+        return ScrollView {
+            VStack(spacing:0) {
+                ForEach(batch.states.indices,id:\.self) { i in
+                    VStack(spacing:0) {
+                        header(batch,i).hidden().accessibilityHidden(true)
+                        Button {
+                            if let image = photos[i] { zoom = BatchZoom(image:image) }
+                        } label: {
+                            BatchImage(image:photos[i]).frame(width:heroWidth(photos[i]),height:144)
+                        }.frame(maxWidth:.infinity,alignment:.leading)
+                            .accessibilityLabel("放大照片 \(i+1)")
+                            .batchPart("hero-\(i)")
+                        content(batch,i).padding(.bottom,32)
+                    }.overlay {
+                        GeometryReader { section in
+                            let frame = section.frame(in:.named("batch-list"))
+                            header(batch,i).visualEffect { effect, geometry in
+                                effect.offset(y:max(0,min(-frame.minY,frame.height - geometry.size.height)))
+                            }
                         }
-                    }.padding(.horizontal,16).batchPart("stack")
-                }
-                .padding(.horizontal,-16)
-                .coordinateSpace(name:"batch-list")
-                .accessibilityIdentifier("batch-list")
-                .transformPreference(BatchFrames.self) { snapshot in
-                    snapshot.sections = sections
-                }
-                .simultaneousGesture(DragGesture().onChanged { _ in
-                    if position.pending { correction?.cancel(); position.cancel() }
-                })
-                .onDisappear { correction?.cancel(); position.cancel() }
-                .onPreferenceChange(BatchFrames.self) { snapshot in
-                    let frames = snapshot.rects
-                    guard frames["stack"] != nil else { return }
-                    position.update(frames, sections:snapshot.sections)
-                    for i in batch.states.indices {
-                        if let rect = frames["hero-\(i)"] {
-                            if rect.maxY <= 48 { collapsed.insert(i) } else { collapsed.remove(i) }
-                        }
+                        .accessibilityElement(children:.contain)
+                        .accessibilitySortPriority(1)
                     }
-                    guard position.pending else { return }
-                    // 合并连续布局帧，只有内容变化才启动一次校正。拖动优先于旧锚点。
-                    correction?.cancel()
-                    let height = viewport.size.height
-                    correction = Task { @MainActor in
-                        do { try await Task.sleep(for:.milliseconds(50)) } catch { return }
-                        guard !Task.isCancelled, let target = position.consume(height:height) else { return }
-                        reader.scrollTo(target.id, anchor:UnitPoint(x:0.5,y:target.alignment))
+                    .accessibilityElement(children:.contain)
+                }
+            }.padding(.horizontal,16).batchPart("stack")
+                .background(BatchScrollProbe(motion:motion))
+        }
+        .padding(.horizontal,-16)
+        .coordinateSpace(name:"batch-list")
+        .accessibilityIdentifier("batch-list")
+        .transformPreference(BatchFrames.self) { $0.sections = sections }
+        .onAppear {
+            position.setVisible(true)
+            scheduleCorrection()
+        }
+        .onDisappear {
+            position.setVisible(false)
+            correction?.cancel()
+        }
+        .onPreferenceChange(BatchFrames.self) { snapshot in
+            let frames = snapshot.rects
+            guard frames["stack"] != nil else { return }
+            position.update(frames, sections:snapshot.sections)
+            for i in batch.states.indices {
+                if let rect = frames["hero-\(i)"] {
+                    if rect.maxY <= 48 { collapsed.insert(i) } else { collapsed.remove(i) }
+                }
+            }
+            scheduleCorrection()
+        }
+    }
+
+    private func scheduleCorrection() {
+        guard position.canCorrect else { return }
+        correction?.cancel()
+        correction = Task { @MainActor in
+            do { try await Task.sleep(for:.milliseconds(50)) } catch { return }
+            // 全屏返回时，列表出现可能早于滚动视图重新挂载。
+            while !Task.isCancelled, position.canCorrect {
+                if let scroll = motion.view as? UIScrollView {
+                    let inset = scroll.adjustedContentInset
+                    if let delta = position.consume(height:scroll.bounds.height, offsetY:scroll.contentOffset.y,
+                                                    adjustedTop:inset.top, interacting:motion.interacting) {
+                        let maxY = scroll.contentSize.height - scroll.bounds.height + inset.bottom
+                        var offset = scroll.contentOffset
+                        offset.y = max(-inset.top, min(maxY, offset.y + delta))
+                        scroll.setContentOffset(offset, animated:false)
                     }
+                }
+                if position.canCorrect {
+                    do { try await Task.sleep(for:.milliseconds(16)) } catch { return }
                 }
             }
         }
@@ -278,8 +305,9 @@ struct BatchDeleteView: View {
     private func header(_ batch: PhotoDeleteBatch, _ index:Int) -> some View {
         let small = collapsed.contains(index)
         return HStack(spacing:8) {
-            if small { BatchImage(image:photos[index]).frame(width:36,height:36) }
+            if small { BatchImage(image:photos[index]).frame(width:36,height:36).accessibilityHidden(true) }
             Text("照片 \(index+1) / \(photos.count)").font(Magazine.serif(small ? labelSize*0.8 : labelSize))
+                .accessibilityAddTraits(.isHeader)
             switch batch.states[index] {
             case .waiting: Text("等待识别").note()
             case .recognizing: Text("识别中").note()
@@ -308,6 +336,7 @@ struct BatchDeleteView: View {
                             Text("照片中").note()
                             BatchImage(image:photos[i],crop:row.piece.bbox).frame(width:80,height:80)
                             Text(row.piece.colorName+row.piece.styleType).font(.caption)
+                                .accessibilityIdentifier("batch-source-\(i)-\(j)")
                         }.frame(width:80,alignment:.leading)
                         Rectangle().fill(Color.hairline).frame(width:1)
                         VStack(alignment:.leading,spacing:6) {
@@ -342,18 +371,29 @@ struct BatchDeleteView: View {
             if let j, case .ready(let rows) = batch.states[i] { return rows[j] }
             return nil
         }()
-        return ScrollView(.horizontal,showsIndicators:false) {
-            HStack(alignment:.top,spacing:6) {
-                if keys.isEmpty { Text("衣橱里没找到这件").note().frame(minHeight:80) }
-                ForEach(keys,id:\.self) { id in
-                    if let item = items.first(where: { $0.id == id }) {
+        let candidates = keys.compactMap { key in items.first { $0.id == key } }
+        // 只预量文字，固定为最长标题所需高度。横滑时再创建带图按钮。
+        return VStack(spacing:4) {
+            Color.clear.frame(height:80)
+            ZStack {
+                ForEach(candidates) { item in
+                    Text(item.title).font(.caption).frame(width:96).fixedSize(horizontal:false,vertical:true)
+                }
+            }
+        }.frame(maxWidth:.infinity).hidden().overlay(alignment:.topLeading) {
+            ScrollView(.horizontal,showsIndicators:false) {
+                LazyHStack(alignment:.top,spacing:6) {
+                    if candidates.isEmpty { Text("衣橱里没找到这件").note().frame(minHeight:80) }
+                    ForEach(candidates) { item in
+                        let id = item.id
                         let on = j == nil ? batch.manual[i].contains(id) : row?.selected == id
                         Button {
                             if let j { batch.select(photo:i,row:j,itemID:on ? nil : id) }
                             else { batch.toggleExtra(photo:i,itemID:id) }
                         } label: {
                             VStack(alignment:.leading,spacing:4) {
-                                Photo(paths:item.paths+[item.originalImagePath],ratio:1.2)
+                                Photo(paths:[item.cutoutImagePath,item.thumbImagePath,item.previewImagePath,item.originalImagePath].compactMap { $0 },
+                                      ratio:1.2, maxPixelEdge:288)
                                     .frame(width:96,height:80)
                                     .overlay { if on { Rectangle().strokeBorder(Color.removal,lineWidth:2) } }
                                     .overlay(alignment:.topTrailing) {
@@ -366,13 +406,13 @@ struct BatchDeleteView: View {
                             .accessibilityAddTraits(on ? .isSelected : [])
                             .accessibilityIdentifier("batch-\(i)-\(j ?? -1)-\(id)")
                     }
+                    if let j {
+                        Button("更多 ›") { search = ClosetSearch(photo:i,row:j,layer:row?.piece.layers.first) }
+                            .frame(minWidth:44,minHeight:80).accessibilityIdentifier("batch-more-\(i)-\(j)")
+                    }
                 }
-                if let j {
-                    Button("更多 ›") { search = ClosetSearch(photo:i,row:j,layer:row?.piece.layers.first) }
-                        .frame(minWidth:44,minHeight:80).accessibilityIdentifier("batch-more-\(i)-\(j)")
-                }
-            }
-        }.id(keys.first)
+            }.id(keys.first)
+        }
     }
 
     private enum Input {
@@ -446,6 +486,8 @@ struct BatchDeleteView: View {
     }
 
     private func stop() {
+        correction?.cancel()
+        position.cancel()
         job?.cancel()
         for task in retries.values { task.cancel() }
         retries.removeAll()
@@ -583,4 +625,75 @@ private extension View {
             Color.clear.preference(key:BatchFrames.self, value:.init(rects:[key:proxy.frame(in:.named("batch-list"))]))
         }).id(key)
     }
+}
+
+/// iOS 17 没有滚动阶段回调。只观察触摸，不识别手势、不接管滚动代理。
+private final class BatchMotion: UIGestureRecognizer {
+    private var fingers = Set<UITouch>()
+    private weak var nested: UIScrollView?
+
+    var interacting: Bool {
+        func busy(_ scroll: UIScrollView?) -> Bool {
+            guard let scroll else { return false }
+            return scroll.isTracking || scroll.isDragging || scroll.isDecelerating
+        }
+        return !fingers.isEmpty || busy(view as? UIScrollView) || busy(nested)
+    }
+
+    override func touchesBegan(_ touches:Set<UITouch>, with event:UIEvent) {
+        fingers.formUnion(touches)
+        var ancestor = touches.first?.view
+        while let current = ancestor, current !== view {
+            if let scroll = current as? UIScrollView { nested = scroll; break }
+            ancestor = current.superview
+        }
+    }
+
+    override func touchesEnded(_ touches:Set<UITouch>, with event:UIEvent) {
+        fingers.subtract(touches)
+        if fingers.isEmpty { state = .failed }
+    }
+
+    override func touchesCancelled(_ touches:Set<UITouch>, with event:UIEvent) {
+        fingers.removeAll()
+        state = .failed
+    }
+
+    override func reset() { fingers.removeAll(); super.reset() }
+    override func canPrevent(_ otherGestureRecognizer: UIGestureRecognizer) -> Bool { false }
+    override func canBePrevented(by otherGestureRecognizer: UIGestureRecognizer) -> Bool { false }
+}
+
+private struct BatchScrollProbe: UIViewRepresentable {
+    let motion: BatchMotion
+
+    final class Marker: UIView {
+        var motion: BatchMotion?
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            guard let motion else { return }
+            motion.view?.removeGestureRecognizer(motion)
+            guard window != nil else { return }
+            var parent = superview
+            while let current = parent {
+                if let scroll = current as? UIScrollView {
+                    scroll.addGestureRecognizer(motion)
+                    break
+                }
+                parent = current.superview
+            }
+        }
+    }
+
+    func makeUIView(context:Context) -> Marker {
+        motion.cancelsTouchesInView = false
+        motion.delaysTouchesBegan = false
+        motion.delaysTouchesEnded = false
+        let marker = Marker()
+        marker.motion = motion
+        marker.isUserInteractionEnabled = false
+        return marker
+    }
+
+    func updateUIView(_ uiView:Marker, context:Context) {}
 }

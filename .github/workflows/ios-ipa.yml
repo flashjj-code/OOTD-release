@@ -127,6 +127,8 @@ jobs:
             cases: testS3SaveRepresentativeStylesAndOpenItemDetails testFivePhotosScrollBothWaysWithoutSnapBack testU9ZoomSingleTapDismiss testS3StyleMenusForAllSevenLayers testBatchDeleteManualRetryAndDeduplicate testU12SplitReopenReRecognizesAndKeepsEdits testS4S5BSingleAndBatchWardrobeSaves testU4MultiDeleteConfirmList testU5TrashRestorePurgeAndEmpty testU10AISwitchesInSettings testU8TripTendenciesAndThemeColor testS1ARetryDialogCancelAndAbandon testS4BatchLookSaveClosesWithBothCovers
           - shard: 3
             cases: testU3MultiFlatAndSplitFromLook testSplitCountShortageAndLimit testD08CancelLookEditorAfterSeasonAndSlotChanges testS2BSingleAndBatchZoomUseTheirOwnOriginals testD10CancelThreeBatchEditorsAndDeletion testMixedImportSaveRestAndTurnOffSplit testU11ManualDraftReadback testD05DiscardSplitAfterAddingRemovingAndEditingCrop testS4S7LookSaveClosesAndListAndDetailShowClearImages testD09CancelWardrobeEditorRestoresLayersStyleAndColor testD01DiscardSingleLookAfterCancelPreservesEdits testD02DiscardBatchLooksAfterEditingSecond testU1InspirationAddDestinationAndLine testD03DiscardSingleItemAfterEditing
+          - shard: 4
+            cases: testBatchMoreReturnsToSameRowAfterRetry testRetryDuringCandidatePanAndStationaryHold testRetryWhileReturningToTopKeepsFirstPhotoInPlace
     defaults:
       run:
         working-directory: ios

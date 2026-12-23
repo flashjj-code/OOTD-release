@@ -906,7 +906,7 @@ final class AcceptanceTests: XCTestCase {
         tap(button("先存其余 1 件"),"save-rest")
         visible(element("import-split-0"),"pending-kept")
         XCTAssertFalse(element("ingest-save").isEnabled)
-        tap(toggleSwitch("import-toggle-0"),"force-single")
+        setSwitch(toggleSwitch("import-toggle-0"), to:"0", "force-single")
         XCTAssertTrue(waitUntil(Wait.cards) { self.element("ingest-save").isEnabled })
         XCTAssertFalse(element("import-count-warning-0").exists)
         tap(element("ingest-close"),"discard")
@@ -941,9 +941,111 @@ final class AcceptanceTests: XCTestCase {
         XCTAssertTrue(text("识别中 1/1").exists)
         let y = row.frame.minY
         XCTAssertTrue(waitUntil(10) { self.text("点选要移出衣橱的").exists })
-        XCTAssertTrue(row.isHittable)
+        // 若苹果端虚拟机慢导致不稳定，按实测再定等待时间，位移容差仍为 2 点。
+        XCTAssertTrue(waitUntil(0.5) { row.isHittable && abs(row.frame.minY-y) <= 2 })
         XCTAssertEqual(row.frame.minY,y,accuracy:2)
         XCTAssertEqual(element("batch-submit").label,"移出 1 件")
+    }
+
+    func testBatchMoreReturnsToSameRowAfterRetry() {
+        launch("BatchMoreAnchor","batch-anchor")
+        tap(button("衣橱"),"wardrobe")
+        openClosetMenu("open-more")
+        tapClosetMenuItem("拍照批量删除","batch")
+        tap(button("测试图片 2"),"choose")
+        let retry = element("batch-retry-0")
+        visible(retry,"failed")
+        XCTAssertEqual(app.staticTexts.matching(NSPredicate(format:"label == %@", "照片 1 / 2")).count,1)
+        XCTAssertEqual(app.buttons.matching(identifier:"batch-retry-0").count,1)
+        XCTAssertTrue(retry.isHittable)
+        XCTAssertTrue(button("放大照片 1").isHittable)
+        retry.tap()
+        let list = element("batch-list")
+        let start = list.coordinate(withNormalizedOffset:CGVector(dx:0.15,dy:0.8))
+        start.press(forDuration:0.1,thenDragTo:start.withOffset(CGVector(dx:0,dy:-300)),
+                    withVelocity:.slow,thenHoldForDuration:0.3)
+        let source = element("batch-source-1-1")
+        let more = element("batch-more-1-1")
+        if !more.isHittable { element("batch-1-1-seed_wine_top").swipeLeft() }
+        XCTAssertTrue(source.isHittable)
+        XCTAssertTrue(text("识别中 1/1").exists)
+        let y = source.frame.minY
+        more.tap()
+        let choice = element("batch-found-seed_white_shirt")
+        XCTAssertTrue(choice.waitForExistence(timeout:2))
+        // 保持选择器打开，跨过照片 1 的六秒夹具延迟。
+        text("衣橱已有").press(forDuration:6.1)
+        choice.tap()
+        XCTAssertTrue(list.waitForExistence(timeout:2))
+        XCTAssertTrue(waitUntil(0.5) { source.isHittable && abs(source.frame.minY-y) <= 2 })
+        XCTAssertEqual(source.frame.minY,y,accuracy:2)
+        let selected = element("batch-1-1-seed_white_shirt")
+        XCTAssertTrue(selected.isHittable)
+        XCTAssertEqual(selected.value as? String,"已勾选")
+    }
+
+    func testRetryWhileReturningToTopKeepsFirstPhotoInPlace() {
+        launch("BatchTop","batch-anchor")
+        tap(button("衣橱"),"wardrobe")
+        openClosetMenu("open-more")
+        tapClosetMenuItem("拍照批量删除","batch")
+        tap(button("测试图片 2"),"choose")
+        let retry = element("batch-retry-0")
+        visible(retry,"first-failure")
+        let list = element("batch-list")
+        let first = button("放大照片 1")
+        let initial = first.frame.minY
+        retry.tap()
+        let start = list.coordinate(withNormalizedOffset:CGVector(dx:0.15,dy:0.8))
+        start.press(forDuration:0.1,thenDragTo:start.withOffset(CGVector(dx:0,dy:-300)),
+                    withVelocity:.slow,thenHoldForDuration:0.2)
+        XCTAssertTrue(element("batch-source-1-0").isHittable)
+        XCTAssertFalse(first.isHittable)
+        XCTAssertTrue(text("识别中 1/1").exists)
+        // 按住跨过第 1 张的六秒延迟，再用同一次触摸拖到顶端。
+        let finger = list.coordinate(withNormalizedOffset:CGVector(dx:0.12,dy:0.08))
+        finger.press(forDuration:6.1,thenDragTo:list.coordinate(withNormalizedOffset:CGVector(dx:0.12,dy:0.95)),
+                     withVelocity:.fast,thenHoldForDuration:0.3)
+        XCTAssertTrue(text("点选要移出衣橱的").exists)
+        XCTAssertTrue(waitUntil(2) { first.isHittable && abs(first.frame.minY-initial) <= 2 })
+        let pushed = XCTNSPredicateExpectation(predicate:NSPredicate { _,_ in
+            !first.isHittable || abs(first.frame.minY-initial) > 2
+        },object:nil)
+        pushed.isInverted = true
+        XCTAssertEqual(XCTWaiter.wait(for:[pushed],timeout:0.6),.completed)
+        XCTAssertEqual(first.frame.minY,initial,accuracy:2)
+    }
+
+    func testRetryDuringCandidatePanAndStationaryHold() {
+        for horizontal in [true,false] {
+            launch(horizontal ? "BatchPan" : "BatchHold","batch-anchor")
+            tap(button("衣橱"),"wardrobe")
+            openClosetMenu("open-more")
+            tapClosetMenuItem("拍照批量删除","batch")
+            tap(button("测试图片 2"),"choose")
+            let retry = element("batch-retry-0")
+            visible(retry,"first-failure")
+            retry.tap()
+            let list = element("batch-list")
+            let start = list.coordinate(withNormalizedOffset:CGVector(dx:0.15,dy:0.8))
+            start.press(forDuration:0.1,thenDragTo:start.withOffset(CGVector(dx:0,dy:-300)),
+                        withVelocity:.slow,thenHoldForDuration:0.3)
+            let row = element("batch-source-1-1")
+            XCTAssertTrue(row.isHittable)
+            let y = row.frame.minY
+            let candidate = element("batch-1-1-seed_wine_top")
+            XCTAssertTrue(text("识别中 1/1").exists)
+            if horizontal {
+                let finger = candidate.coordinate(withNormalizedOffset:CGVector(dx:0.85,dy:0.5))
+                finger.press(forDuration:0.1,thenDragTo:finger.withOffset(CGVector(dx:-75,dy:0)),
+                             withVelocity:.slow,thenHoldForDuration:6)
+            } else {
+                row.press(forDuration:6)
+            }
+            XCTAssertTrue(waitUntil(3) { self.text("点选要移出衣橱的").exists && row.isHittable && abs(row.frame.minY-y) <= 2 })
+            XCTAssertEqual(row.frame.minY,y,accuracy:2)
+            app.terminate()
+        }
     }
 
     func testFivePhotosScrollBothWaysWithoutSnapBack() {
@@ -985,7 +1087,7 @@ final class AcceptanceTests: XCTestCase {
         tap(button("添加框"),"add-box")
         visible(text("还差 1 件没框"),"one-missing")
         tap(button("移除框"),"remove-and-recount")
-        visible(text("还差 1 件没框"),"removed-is-not-missing")
+        visible(text("还差 2 件没框"),"removed-new-box-restores-shortage")
         tap(button("添加框"),"put-back")
         visible(text("还差 1 件没框"),"restored-expected")
         tap(button("返回"),"return")

@@ -49,7 +49,11 @@ struct WardrobeImportView: View {
                         Hairline()
                     }
                 }
-            }.disabled(model.saving)
+                .padding(.horizontal,16)
+            }
+            // 抵消 paperPage 的外边距，给系统开关留出绘制空间，内容仍内缩 16 点。
+            .padding(.horizontal,-16)
+            .disabled(model.saving)
             Hairline()
             let count = model.validCount
             Button { requestSave() } label: {
@@ -282,14 +286,12 @@ private struct SplitBoxes: View {
                     let dy = Double(photo.boxes.count)*0.02
                     photo.boxes.append(ImportPhoto.piece(box:CGRect(x:0.1,y:0.1+dy,width:0.7,height:0.6)))
                     selected = photo.boxes.count-1
-                    photo.removed = max(0,photo.removed-1)
                     invalidate()
                 }.target().disabled(photo.boxes.count >= 12 || photo.image == nil)
                 Spacer()
                 Button("移除框") {
                     guard photo.boxes.indices.contains(selected) else { return }
-                    photo.boxes.remove(at:selected)
-                    photo.removed += 1
+                    photo.removeBox(at:selected)
                     selected = max(0,selected-1)
                     invalidate()
                 }.target().foregroundStyle(Color.removal).disabled(photo.boxes.isEmpty)

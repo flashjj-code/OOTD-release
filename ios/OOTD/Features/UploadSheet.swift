@@ -1042,6 +1042,7 @@ struct UploadSheet: View {
         NavigationStack {
             VStack(spacing: 8) {
                 header
+                let scrollInset: CGFloat = ingest.mode == "look" ? 0 : 16
                 ScrollView {
                     LazyVStack(spacing: 16) {
                         if let image = ingest.image, ingest.mode == "quick" {
@@ -1061,7 +1062,9 @@ struct UploadSheet: View {
                             Divider()
                         }
                     }
+                    .padding(.horizontal, scrollInset)
                 }
+                .padding(.horizontal, -scrollInset)
                 .accessibilityIdentifier("ingest-scroll")
                 // S5C：形态切换（quick → multi）时重建滚动容器，从顶部开始排版新内容，
                 // 避免「已滚动位置 + 内容整段替换 + 裁切编辑器内的 GeometryReader」的布局抖动/卡死。

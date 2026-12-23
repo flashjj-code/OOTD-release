@@ -163,6 +163,79 @@ final class V221Tests: XCTestCase {
     }
 
     @MainActor
+    func testManualDraftRetryAndReturningFromSplit() async throws {
+        let book = try makeBook()
+        let service = mock
+        book.ingest.serviceOverride = service
+        await book.ingest.prepare([],camera:fakeCameraImage())
+        let source = try XCTUnwrap(book.ingest.prepared.first)
+        let model = WardrobeImport([source],service:service,readPreview:{ _ in nil })
+        model.start()
+        while model.counting { await Task.yield() }
+        let photo = model.photos[0]
+        for viaToggle in [false,true] {
+            for field in 0...5 {
+                photo.review = WardrobeReview(image:Data([1]),service:service,
+                    detect:{ _ in [CGRect(x:0,y:0,width:1,height:1)] },recount:nil)
+                photo.phase = .failed
+                photo.split = false
+                photo.manualSingle = true
+                var draft = Garment.blank
+                switch field {
+                case 1: draft.style_type = "夹克"
+                case 2: draft.color_name = "红色"
+                case 3: draft.layers = ["mid"]
+                case 4: draft.color_hex = "#ffeeff"
+                case 5: draft.style_type = "夹克"; draft.style_type = "  "
+                default: break
+                }
+                photo.one = draft
+                if viaToggle { model.toggle(photo); model.toggle(photo) }
+                else { model.retry(photo) }
+                while model.busy { await Task.yield() }
+                if field == 0 || field == 5 {
+                    XCTAssertEqual(photo.phase,.ready)
+                    XCTAssertEqual(photo.one?.style_type,"衬衫")
+                } else { XCTAssertEqual(photo.one,draft) }
+            }
+        }
+    }
+
+    @MainActor
+    func testBoxShortageSurvivesReopeningAndSwitchingModes() async throws {
+        let book = try makeBook()
+        book.ingest.serviceOverride = mock
+        await book.ingest.prepare([],camera:fakeCameraImage())
+        let model = WardrobeImport([try XCTUnwrap(book.ingest.prepared.first)],service:mock)
+        let photo = model.photos[0]
+        photo.review = WardrobeReview(image:Data([1]),service:mock,detect:{ _ in [] },recount:nil)
+        photo.one = Garment(layers:["inner"],style_type:"衬衫",color_name:"白色")
+        photo.split = true
+        photo.phase = .pending
+        photo.expected = 2
+        photo.initialBoxCount = 1
+        let rect = CGRect(x:0,y:0,width:1,height:1)
+        photo.boxes = [ImportPhoto.piece(box:rect)]
+        photo.boxes.append(ImportPhoto.piece(box:rect))
+        photo.removeBox(at:1)
+        model.toggle(photo)
+        model.toggle(photo)
+        model.editSplit(photo)
+        XCTAssertEqual(photo.remaining,2)
+        XCTAssertTrue(photo.missing)
+        XCTAssertEqual(SplitLayout.hint(expected:photo.remaining,boxes:1),"还差 1 件没框")
+        photo.boxes.append(ImportPhoto.piece(box:rect))
+        model.remove(photo,at:1)
+        XCTAssertTrue(photo.missing)
+        photo.expected = 3
+        photo.initialBoxCount = 2
+        photo.savedCount = 1
+        photo.boxes.append(ImportPhoto.piece(box:rect))
+        XCTAssertEqual(photo.remaining,2)
+        XCTAssertFalse(photo.missing)
+    }
+
+    @MainActor
     func testThirteenBoxesStayPendingUntilReduced() async throws {
         let book = try makeBook()
         book.ingest.serviceOverride = mock
@@ -172,6 +245,7 @@ final class V221Tests: XCTestCase {
         let photo = model.photos[0]
         photo.phase = .pending
         photo.split = true
+        photo.initialBoxCount = 13
         photo.expected = 13
         photo.boxes = (0..<13).map { _ in ImportPhoto.piece(box:CGRect(x:0,y:0,width:1,height:1)) }
         model.confirm(photo)

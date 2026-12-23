@@ -1,14 +1,15 @@
 import Foundation
 
 enum BatchAnchor {
-    // scrollTo 把行与视窗的同一比例点对齐。反算比例，保留被吸顶条遮住的部分。
+    // 行相对于内容顶端的变化才是插入高度，列表本身的位移属于用户。
     static func restore(old: [String:CGRect], new: [String:CGRect], pinned: CGFloat,
-                        height: CGFloat) -> (id:String, alignment:CGFloat)? {
-        let visible = old.filter { $0.value.maxY > pinned && $0.value.minY < height && new[$0.key] != nil }
+                        height: CGFloat) -> (id:String, delta:CGFloat)? {
+        let visible = old.filter { $0.key != "stack" && $0.value.maxY > pinned &&
+            $0.value.minY < height && new[$0.key] != nil }
         guard let (id, rect) = visible.min(by: { $0.value.minY < $1.value.minY }),
-              let current = new[id], abs(current.minY - rect.minY) > 0.5,
-              abs(height - current.height) > 0.5 else { return nil }
-        return (id, rect.minY / (height - current.height))
+              let current = new[id] else { return nil }
+        let delta = (current.minY - (new["stack"]?.minY ?? 0)) - (rect.minY - (old["stack"]?.minY ?? 0))
+        return abs(delta) > 0.5 ? (id,delta) : nil
     }
 }
 
@@ -22,34 +23,52 @@ struct BatchSection: Equatable {
 struct BatchPosition {
     private var last = [String:CGRect]()
     private var sections = [BatchSection]()
-    private var origin: [String:CGRect]?
-    var pending: Bool { origin != nil }
+    private var origins = [[String:CGRect]]()
+    private var visible = true
+    var pending: Bool { !origins.isEmpty }
+    var canCorrect: Bool { visible && pending }
+
+    mutating func setVisible(_ value: Bool) { visible = value }
 
     mutating func update(_ frames: [String:CGRect], sections next: [BatchSection]) {
         guard frames["stack"] != nil else { return }
-        if sections != next, origin == nil, let stack = last["stack"], stack.minY < -0.5 {
-            // 同一轮重排可能有中间帧，始终以内容改变前的最后一帧为准。
-            origin = last.filter { $0.key != "stack" }
+        if sections != next, let stack = last["stack"], stack.minY < -0.5 {
+            // 每次内容变化记下前一帧。普通滚动或同一次重排的中间帧只更新 last。
+            origins.append(last)
         }
         sections = next
         last = frames
     }
 
-    mutating func cancel() { origin = nil }
+    mutating func cancel() { origins.removeAll() }
 
-    mutating func consume(height: CGFloat) -> (id:String, alignment:CGFloat)? {
-        guard let origin else { return nil }
-        self.origin = nil
-        return BatchAnchor.restore(old:origin, new:last, pinned:48, height:height)
+    mutating func consume(height: CGFloat, offsetY: CGFloat, adjustedTop: CGFloat,
+                          interacting: Bool = false) -> CGFloat? {
+        let distance = offsetY + adjustedTop
+        // 回弹越过顶端时继续等。停在真实顶端才丢弃整批补偿，下一次滚动不再补。
+        guard canCorrect, !interacting, distance >= -0.5 else { return nil }
+        defer { cancel() }
+        guard distance > 0.5 else { return nil }
+        var shift: CGFloat = 0
+        for (before, after) in zip(origins, origins.dropFirst() + [last]) {
+            // 下一张完成时用户可能已滑进其他分区。先扣除尚未应用的补偿，再选可见行。
+            let visible = before.mapValues { $0.offsetBy(dx:0,dy:-shift) }
+            shift += BatchAnchor.restore(old:visible, new:after, pinned:48, height:height)?.delta ?? 0
+        }
+        return abs(shift) > 0.5 ? shift : nil
     }
 }
 
 enum SplitLayout {
-    static func remaining(expected: Int, removed: Int) -> Int { max(0, expected - removed) }
+    // 初稿框数 − 当前框数 − 已保存数 = 删掉的原框 − 仍保留或已存的新框。
+    static func remaining(expected: Int, initial: Int, boxes: Int, saved: Int) -> Int {
+        let removed = max(0, initial - boxes - saved)
+        return max(0, expected - removed - saved)
+    }
 
     static func title(expected: Int, boxes: Int) -> String {
         if boxes == 0 { return expected == 0 ? "识别失败" : "还没有框" }
-        return "识别出 \(expected > 0 ? expected : boxes) 件"
+        return "识别出 \(max(expected, boxes)) 件"
     }
 
     static func hint(expected: Int, boxes: Int) -> String? {

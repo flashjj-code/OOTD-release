@@ -315,6 +315,7 @@ private actor FixtureVision: VisionService {
                 RecognizedPiece(layers: ["bottom"], styleType: "休闲裤", fit: "常规", colorName: "驼色",
                                 colorHex: "#b08256", bbox: [0.22, 0.54, 0.50, 0.38]),
             ]
+            if scenario == "batch-anchor" && splits == 3 { return pieces + pieces }
             if scenario == "batch-scroll" {
                 return (0..<splits).map { pieces[$0 % pieces.count] }
             }

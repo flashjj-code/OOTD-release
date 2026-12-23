@@ -57,6 +57,7 @@ struct Photo: View {
     @Environment(\.displayScale) private var displayScale
     let paths: [String]
     var ratio: CGFloat = 0.75
+    var maxPixelEdge: Int? = nil
     var naturalSize = false
     var zoomable = false
     var zoomPaths: [String] = []
@@ -100,11 +101,12 @@ struct Photo: View {
             }
             .clipShape(Rectangle())
             .hairlineFrame()
-            .task(id: paths + [String(book.imageRetry)]) {
+            .task(id: paths + [String(book.imageRetry),String(maxPixelEdge ?? 0)]) {
                 image = nil
                 failed = false
-                let result = await book.image(paths: paths,
-                                              scale: displayScale > 0 ? displayScale : nil)
+                let scale = displayScale > 0 ? displayScale : UIScreen.main.scale
+                let edge = maxPixelEdge.map { max(1,Int(CGFloat($0) / scale)) } ?? 800
+                let result = await book.image(paths:paths, edge:edge, scale:scale)
                 if !Task.isCancelled {
                     image = result
                     failed = result == nil
