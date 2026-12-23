@@ -6,15 +6,16 @@ struct WardrobeImportView: View {
     @EnvironmentObject private var ingest: Ingest
     @EnvironmentObject private var book: Catalog
     @State private var editing: ImportPhoto?
+    @State private var opening: ImportPhoto?
     @State private var zoom: ZoomPhoto?
     @State private var discard = false
     @State private var reminder = false
     @State private var open = Set<String>()
-    @ScaledMetric private var textSize: CGFloat = 13
+    @ScaledMetric private var textSize: CGFloat = 15
 
     var body: some View {
         VStack(spacing:0) {
-            Text("存进衣橱").font(Magazine.serif(textSize))
+            Text("存进衣橱").font(Magazine.sizedSerif(textSize))
                 .frame(maxWidth:.infinity,minHeight:48)
                 .overlay(alignment:.leading) {
                     Button("关闭") { discard = true }.target().disabled(model.saving)
@@ -64,6 +65,10 @@ struct WardrobeImportView: View {
                 }
             }
             .interactiveDismissDisabled()
+            .onChange(of: opening?.phase) { _, phase in
+                if phase == .pending { editing = opening; opening = nil }
+                else if phase == .failed { opening = nil }
+            }
             .fullScreenCover(item:$editing) { photo in
                 SplitBoxes(photo:photo) { model.confirm(photo) }
             }
@@ -111,6 +116,7 @@ struct WardrobeImportView: View {
             Toggle("一图多件",isOn:Binding(get:{ photo.split },set:{ value in
                 if value != photo.split {
                     open.remove(photo.source.id)
+                    if opening === photo { opening = nil }
                     model.toggle(photo)
                 }
             })).tint(Color.ink).font(.subheadline).frame(minHeight:44)
@@ -160,6 +166,11 @@ struct WardrobeImportView: View {
                 }
             }
             Spacer()
+            Button("拆分") {
+                model.editSplit(photo)
+                if photo.image != nil { editing = photo }
+                else { opening = photo }
+            }.target().padding(.horizontal,4).lineBox().accessibilityIdentifier("import-split-\(index)")
             Button("重试") {
                 open.remove(photo.source.id)
                 model.retry(photo)
@@ -170,9 +181,9 @@ struct WardrobeImportView: View {
                     if photo.phase == .pending {
                         if photo.boxes.isEmpty {
                             Text(photo.expected == 0 ? "识别失败" : "还没有框").foregroundStyle(Color.removal)
-                        } else { Text("识别出 \(photo.boxes.count) 件").font(Magazine.serif(textSize)) }
+                        } else { Text(SplitLayout.title(expected:photo.remaining,boxes:photo.boxes.count)).font(Magazine.sizedSerif(textSize)) }
                     } else {
-                        Text("\(photo.boxes.count) 件").font(Magazine.serif(textSize))
+                        Text("\(photo.boxes.count) 件").font(Magazine.sizedSerif(textSize))
                         if photo.missing { Text("可能有漏件").font(.caption).foregroundStyle(Color.removal) }
                     }
                 }
@@ -199,7 +210,7 @@ struct WardrobeImportView: View {
                        Garment.filled(value.color_name) ? "" : "颜色",
                        (value.layers ?? []).isEmpty ? "分层" : ""].filter { !$0.isEmpty }
         return VStack(alignment:.leading,spacing:4) {
-            Text(value.title.isEmpty ? "没认出来" : value.title).font(Magazine.serif(textSize))
+            Text(value.title.isEmpty ? "没认出来" : value.title).font(Magazine.sizedSerif(textSize))
             if missing.isEmpty { Text((value.layers ?? []).map { labelFor($0) }.joined(separator:"、")).note() }
             else { Text("请补全"+missing.joined(separator:"、")).font(.caption).foregroundStyle(Color.removal) }
             if value.needsLayerConfirmation == true { Text("请确认分层").note() }
@@ -242,12 +253,13 @@ private struct SplitBoxes: View {
     let photo: ImportPhoto
     let confirm: () -> Void
     @Environment(\.dismiss) private var dismiss
+    @ScaledMetric private var titleSize: CGFloat = 15
     @State private var selected = 0
     @State private var dragging = false
 
     var body: some View {
         VStack(spacing:0) {
-            Text("拆分").font(.headline).frame(maxWidth:.infinity,minHeight:48)
+            Text("拆分").font(Magazine.sizedSerif(titleSize)).frame(maxWidth:.infinity,minHeight:48)
                 .overlay(alignment:.leading) { Button("返回") { dismiss() }.target() }
             if let image = photo.image {
                 GeometryReader { g in
@@ -255,11 +267,15 @@ private struct SplitBoxes: View {
                     ZStack(alignment:.topLeading) {
                         Image(uiImage:image).resizable().scaledToFit()
                             .frame(width:g.size.width,height:g.size.height)
-                        ForEach(photo.boxes.indices,id:\.self) { i in
-                            overlay(i,fit)
+                        let frames = photo.boxes.map { CropBox.rect($0.bbox ?? [],in:fit) }
+                        ForEach(SplitLayout.order(frames,selected:selected),id:\.self) { i in
+                            overlay(i,fit,frames)
                         }
                     }.coordinateSpace(name:"cropCanvas")
                 }.padding(.horizontal,10).padding(.vertical,22)
+            }
+            if let hint = SplitLayout.hint(expected:photo.remaining, boxes:photo.boxes.count) {
+                Text(hint).note().accessibilityIdentifier("split-hint")
             }
             HStack {
                 Button("添加框") {
@@ -284,7 +300,7 @@ private struct SplitBoxes: View {
                 confirm()
             } label: {
                 Text(photo.boxes.isEmpty ? "先添加框" : "确认 \(photo.boxes.count) 件，拆分").batchAction()
-            }.disabled(photo.boxes.isEmpty).opacity(photo.boxes.isEmpty ? 0.35:1)
+            }.disabled(!SplitLayout.canConfirm(photo.boxes.count)).opacity(SplitLayout.canConfirm(photo.boxes.count) ? 1:0.35)
                 .padding(.vertical,8).accessibilityIdentifier("import-confirm-boxes")
         }.paperPage().buttonStyle(.plain).foregroundStyle(Color.ink).interactiveDismissDisabled()
     }
@@ -294,7 +310,7 @@ private struct SplitBoxes: View {
         photo.splitReady = false
     }
 
-    @ViewBuilder private func overlay(_ i:Int,_ fit:CGRect) -> some View {
+    @ViewBuilder private func overlay(_ i:Int,_ fit:CGRect,_ frames:[CGRect]) -> some View {
         if photo.boxes.indices.contains(i) {
             let piece = photo.boxes[i]
             let frame = CropBox.rect(piece.bbox ?? [],in:fit)
@@ -308,7 +324,9 @@ private struct SplitBoxes: View {
                     photo.dirty.insert(value.selfKey)
                     invalidate()
                 })
-                CropOverlayView(piece:binding,dragging:$dragging,imageRect:fit)
+                CropOverlayView(piece:binding,dragging:$dragging,imageRect:fit, selectedNumber:i+1, onBodyTap:{ point in
+                    selected = SplitLayout.next(frames,selected:i,point:point,moved:false)
+                })
                     .id(piece.selfKey)
             } else {
                 Button { selected = i } label: {

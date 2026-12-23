@@ -20,10 +20,12 @@ final class ImportPhoto: Identifiable {
     var dirty = Set<String>()
     var manualSingle = false
     var forceSingle = false
+    var userSplit: Bool?
 
     init(_ source:PreparedPhoto) { self.source = source }
 
-    var missing: Bool { missingIndices || expected > boxes.count + removed }
+    var remaining: Int { SplitLayout.remaining(expected:expected, removed:removed) }
+    var missing: Bool { missingIndices || remaining > boxes.count }
     var ready: [Garment] {
         if split { return phase == .ready ? boxes.filter { $0.valid && $0.bbox?.count == 4 } : [] }
         guard phase == .ready || phase == .failed, let one, one.valid else { return [] }
@@ -67,39 +69,47 @@ final class WardrobeImport {
         return reasons.isEmpty ? "" : "还有 " + reasons.joined(separator:"，")
     }
 
-    init(_ sources:[PreparedPhoto], service:VisionService) {
+    private let readPreview: @MainActor (URL) async -> Data?
+
+    init(_ sources:[PreparedPhoto], service:VisionService, readPreview: @escaping @MainActor (URL) async -> Data? = {
+        try? await ImagePipeline.downsampledJPEGAsync(url:$0, edge:1024, quality:0.8)
+    }) {
+        self.readPreview = readPreview
         photos = sources.map { ImportPhoto($0) }
         self.service = service
     }
 
     private func prepare(_ photo:ImportPhoto) async {
-        guard let data = try? await ImagePipeline.downsampledJPEGAsync(url:photo.source.previewURL,
-                                                                       edge:1024, quality:0.8),
-              !Task.isCancelled else { photo.phase = .failed; return }
-        photo.image = UIImage(data:data)
+        let token = revision
+        let loaded = await readPreview(photo.source.previewURL)
+        guard token == revision, !Task.isCancelled else { return }
+        guard let data = loaded else { photo.phase = .failed; return }
         let review: WardrobeReview
         #if DEBUG && targetEnvironment(simulator)
-        if AcceptanceFixture.scenario == "batch-upload" {
+        if ["batch-upload","batch-bounds"].contains(AcceptanceFixture.scenario ?? "") {
             let index = photos.firstIndex { $0.id == photo.id }
-            let mock: [CGRect] = index == 0 ? [] : [CGRect(x:0.1,y:0.1,width:0.8,height:0.8)]
-            review = WardrobeReview(image:data,service:service,detect:{ _ in mock },delay:.zero,recount:{ _ in nil })
+            let bounds = AcceptanceFixture.scenario == "batch-bounds"
+            let count = bounds ? (index == 0 ? 1 : 13) : (index == 0 ? 0 : 1)
+            let mock = Array(repeating:CGRect(x:0.1,y:0.1,width:0.8,height:0.8), count:count)
+            review = WardrobeReview(image:data,service:service,detect:{ _ in mock },delay:.zero,recount:{ _ in bounds ? 3 : nil })
         } else {
             review = WardrobeReview(image:data,service:service)
         }
         #else
         review = WardrobeReview(image:data,service:service)
         #endif
-        photo.review = review
         await review.prepare()
-        guard !Task.isCancelled else { return }
+        guard token == revision, !Task.isCancelled else { return }
         guard let detected = review.detected else {
             // 用户取消不会变为零框失败，也不能加入上传队列。
             photo.phase = .waiting
             return
         }
-        photo.boxes = detected.map { ImportPhoto.piece(box:$0) }
-        photo.expected = photo.boxes.count
-        photo.split = photo.boxes.count != 1
+        photo.review = review
+        photo.image = UIImage(data:data)
+        if photo.boxes.isEmpty { photo.boxes = detected.map { ImportPhoto.piece(box:$0) } }
+        photo.expected = detected.count
+        photo.split = photo.userSplit ?? (detected.count != 1)
         photo.phase = photo.split ? .pending : .queued
     }
 
@@ -141,8 +151,9 @@ final class WardrobeImport {
         guard photo.phase != .counting && photo.phase != .waiting && !saving else { return }
         interrupt(photo)
         photo.split.toggle()
+        photo.userSplit = photo.split
         if photo.split {
-            photo.phase = photo.splitReady ? .ready : .pending
+            photo.phase = photo.review == nil ? .queued : (photo.splitReady ? .ready : .pending)
         } else {
             photo.forceSingle = true
             photo.checkCount = false
@@ -151,14 +162,25 @@ final class WardrobeImport {
         pump()
     }
 
+    func editSplit(_ photo:ImportPhoto) {
+        guard !saving, photo.phase != .recognizing else { return }
+        if !photo.split { toggle(photo) }
+        else if photo.review == nil { retry(photo) }
+    }
+
     func confirm(_ photo:ImportPhoto) {
-        guard photo.split, !photo.boxes.isEmpty, !saving, photo.phase == .pending || photo.phase == .ready else { return }
+        guard photo.split, SplitLayout.canConfirm(photo.boxes.count), !saving,
+              photo.phase == .pending || photo.phase == .ready || photo.phase == .failed else { return }
         photo.phase = .queued
         pump()
     }
 
     func retry(_ photo:ImportPhoto) {
         guard photo.phase == .failed && !saving else { return }
+        if photo.split && photo.review != nil && !SplitLayout.canConfirm(photo.boxes.count) {
+            photo.phase = .pending
+            return
+        }
         photo.phase = .queued
         pump()
     }
@@ -170,6 +192,7 @@ final class WardrobeImport {
         active = next.id
         next.phase = .recognizing
         worker = Task { @MainActor in
+            guard token == revision, !Task.isCancelled else { return }
             if next.review == nil { await prepare(next) }
             guard token == revision, !Task.isCancelled else { return }
             if let review = next.review, next.phase != .pending, next.phase != .waiting {
@@ -180,7 +203,7 @@ final class WardrobeImport {
                     guard token == revision, !Task.isCancelled else { return }
                     switch review.state {
                     case .single(let garment):
-                        next.one = Ingest.garment(garment)
+                        if !next.manualSingle || next.one == nil { next.one = Ingest.garment(garment) }
                         next.manualSingle = false
                         next.checkCount = review.checkCount
                         next.phase = .ready

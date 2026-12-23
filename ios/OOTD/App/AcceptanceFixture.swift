@@ -41,7 +41,7 @@ enum AcceptanceFixture {
     static func photos(_ count: Int) -> [Data] {
         do {
             return try FixtureLibrary.photos(count,
-                                             scenario: scenario == "batch-delete" ? "multi-delete" : scenario,
+                                             scenario: ["batch-delete","batch-anchor","batch-scroll"].contains(scenario ?? "") ? "multi-delete" : scenario,
                                              directory: ProcessInfo.processInfo.environment[FixtureLibrary.environmentKey])
         } catch {
             preconditionFailure("验收夹具不可用：\(error)")
@@ -64,7 +64,7 @@ enum AcceptanceFixture {
     /// 验收模式的内存库按场景放入种子；没有种子的场景保持空库。
     private static func seed(_ scenario: String, store: LocalStore, media: MediaStore) throws {
         switch scenario {
-        case "multi-delete", "batch-delete":
+        case "multi-delete", "batch-delete", "batch-anchor", "batch-scroll":
             try seedWardrobe(store, media: media)
         case "trash-seed":
             try seedWardrobe(store, media: media)
@@ -303,10 +303,11 @@ private actor FixtureVision: VisionService {
                 RecognizedPiece(layers: ["accessory"], styleType: "围巾", fit: "常规", colorName: "酒红色",
                                 colorHex: "#762f39", bbox: [0.16, 0.58, 0.30, 0.30]),
             ]
-        case "multi-delete", "batch-delete":
-            if scenario == "batch-delete" && splits == 1 { return nil }
+        case "multi-delete", "batch-delete", "batch-anchor", "batch-scroll":
+            if ["batch-delete","batch-anchor"].contains(scenario) && splits == 1 { return nil }
+            if scenario == "batch-anchor" && splits == 3 { try? await Task.sleep(for:.seconds(6)) }
             // 对应 group/delete_01：黑大衣（立领双排扣）/ 酒红上装 / 驼色下装，bbox 固定。
-            return [
+            let pieces = [
                 RecognizedPiece(layers: ["outer"], styleType: "立领双排扣", fit: "宽松", colorName: "黑色",
                                 colorHex: "#26262a", bbox: [0.06, 0.06, 0.40, 0.42]),
                 RecognizedPiece(layers: ["inner"], styleType: "针织衫", fit: "常规", colorName: "酒红色",
@@ -314,6 +315,10 @@ private actor FixtureVision: VisionService {
                 RecognizedPiece(layers: ["bottom"], styleType: "休闲裤", fit: "常规", colorName: "驼色",
                                 colorHex: "#b08256", bbox: [0.22, 0.54, 0.50, 0.38]),
             ]
+            if scenario == "batch-scroll" {
+                return (0..<splits).map { pieces[$0 % pieces.count] }
+            }
+            return pieces
         default:
             // S1C/S5C 的 2 件：夹克 + 牛仔裤。
             return [

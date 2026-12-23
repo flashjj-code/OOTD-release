@@ -20,10 +20,14 @@ enum Magazine {
     }
 
     static func serif(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
-        if hasSerif {
-            return .custom(serifPostScript, size: bumped(size))
-        }
+        if hasSerif { return .custom(serifPostScript, size: bumped(size)) }
         return .system(size: bumped(size), weight: weight, design: .serif)
+    }
+
+    /// 已经按原型字号和动态字体缩放时，不再额外放大或重复缩放。
+    static func sizedSerif(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
+        if hasSerif { return .custom(serifPostScript, fixedSize: size) }
+        return .system(size: size, weight: weight, design: .serif)
     }
 
     static func sans(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {

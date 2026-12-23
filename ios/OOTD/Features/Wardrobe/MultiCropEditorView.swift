@@ -44,6 +44,8 @@ struct CropOverlayView: View {
     @Binding var piece: Garment
     @Binding var dragging: Bool
     let imageRect: CGRect
+    var selectedNumber: Int? = nil
+    var onBodyTap: ((CGPoint) -> Void)? = nil
     @State private var start: [Double]?
     var body: some View {
         let rect = CropBox.rect(piece.bbox ?? [], in: imageRect)
@@ -53,6 +55,7 @@ struct CropOverlayView: View {
                 .frame(width:w,height:h).contentShape(Rectangle())
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("裁切框").accessibilityIdentifier("crop-center")
+                .accessibilityValue(selectedNumber.map { "第 \($0) 件" } ?? "")
                 .accessibilityActions { movement(4) }
                 .highPriorityGesture(drag(4)).position(x:x+w/2,y:y+h/2)
             ForEach(0..<4,id:\.self) { corner in
@@ -82,13 +85,20 @@ struct CropOverlayView: View {
         DragGesture(minimumDistance:0,coordinateSpace:.named("cropCanvas"))
             .onChanged { value in
                 guard value.translation != .zero else { return }
+                if onBodyTap != nil && start == nil && hypot(value.translation.width,value.translation.height) < 4 { return }
                 if start == nil { start = CropBox.clamp(piece.bbox ?? []) }
                 dragging = true
                 piece.bbox = CropBox.move(start!,corner:corner,
                     dx:Double(value.translation.width/max(1,imageRect.width)),
                     dy:Double(value.translation.height/max(1,imageRect.height)))
             }
-            .onEnded { _ in dragging = false; start = nil }
+            .onEnded { value in
+                if corner == 4 && start == nil && hypot(value.translation.width,value.translation.height) < 4 {
+                    onBodyTap?(value.location)
+                }
+                dragging = false
+                start = nil
+            }
     }
 }
 

@@ -868,10 +868,6 @@ final class AcceptanceTests: XCTestCase {
         tap(button("返回"), "back-to-closet-after-empty-check")
     }
 
-    /// U6 拍照批量删除（`multi-delete`：衣橱预置 5 件，合照 `group_02.jpg` = `delete_01` 识别 3 件）：
-    /// 清单 3 行（1 个识别件 = 1 行）；黑大衣行 2 个并列 chips（A/B）默认不勾；酒红/驼默认勾选；
-    /// P4 第 2 轮 ①：点并列行整行/点「全选」必须跳过未决行（仍不勾），必须点具体 chip；改选 B 不增件；
-    /// 勾选 A 后相似高亮 → 移出 3 件 → 最近删除多 3 件；成功后临时文件清零。
     private func openMixedImport() {
         launch("BatchImport","batch-upload")
         tap(button("衣橱"),"wardrobe")
@@ -897,6 +893,7 @@ final class AcceptanceTests: XCTestCase {
         XCTAssertFalse(confirm.isEnabled)
         tap(button("添加框"),"re-add")
         tap(confirm,"confirm-crop")
+        visible(element("import-split-0"),"failed-still-editable")
         tap(element("import-retry-0"),"retry-split")
         XCTAssertTrue(waitUntil(Wait.cards) { self.element("ingest-save").label == "放进衣橱 2 件" })
         tap(element("ingest-save"),"save-two",toast:"已放进衣橱 · 2 件")
@@ -917,6 +914,95 @@ final class AcceptanceTests: XCTestCase {
         tap(element("ingest-close"),"close-again")
         tap(button("放弃"),"discard-draft")
         XCTAssertTrue(waitUntil(Wait.cards) { self.cards.count == 1 })
+    }
+
+    func testBatchRetryKeepsVisiblePhotoTwoRow() {
+        launch("RetryAnchor","batch-anchor")
+        tap(button("衣橱"),"wardrobe")
+        openClosetMenu("open-more")
+        tapClosetMenuItem("拍照批量删除","batch")
+        tap(button("测试图片 2"),"choose")
+        let retry = element("batch-retry-0")
+        let row = element("batch-1-1-seed_wine_top")
+        visible(retry,"first-failure")
+        XCTAssertLessThanOrEqual(app.frame.maxX - retry.frame.maxX, 26)
+        tap(element("batch-manual-0"),"manual-before-retry")
+        tap(element("batch-found-seed_wine_top"),"manual-item")
+        visible(retry,"first-retry")
+        retry.tap()
+        XCTAssertTrue(text("识别中 1/1").waitForExistence(timeout:2))
+        XCTAssertTrue(element("batch-0--1-seed_wine_top").exists)
+        XCTAssertEqual(element("batch-0--1-seed_wine_top").value as? String, "已勾选")
+        let list = element("batch-list")
+        list.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.87))
+            .press(forDuration:0.1, thenDragTo:list.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.18)),
+                   withVelocity:.slow, thenHoldForDuration:0.3)
+        XCTAssertTrue(row.isHittable)
+        XCTAssertTrue(text("识别中 1/1").exists)
+        let y = row.frame.minY
+        XCTAssertTrue(waitUntil(10) { self.text("点选要移出衣橱的").exists })
+        XCTAssertTrue(row.isHittable)
+        XCTAssertEqual(row.frame.minY,y,accuracy:2)
+        XCTAssertEqual(element("batch-submit").label,"移出 1 件")
+    }
+
+    func testFivePhotosScrollBothWaysWithoutSnapBack() {
+        launch("BatchScroll","batch-scroll")
+        tap(button("衣橱"),"wardrobe")
+        openClosetMenu("open-more")
+        tapClosetMenuItem("拍照批量删除","batch")
+        tap(button("测试图片 5"),"choose-five")
+        XCTAssertTrue(text("点选要移出衣橱的").waitForExistence(timeout:10))
+        let list = element("batch-list")
+        func traverse(to end:XCUIElement, up:Bool) {
+            for _ in 0..<20 {
+                if end.isHittable { break }
+                let before = (0..<5).map { self.element("batch-manual-\($0)") }.filter { $0.isHittable }
+                let positions = before.map { $0.frame.minY }
+                let start = list.coordinate(withNormalizedOffset:CGVector(dx:0.15,dy:up ? 0.78 : 0.28))
+                let finish = list.coordinate(withNormalizedOffset:CGVector(dx:0.15,dy:up ? 0.28 : 0.78))
+                start.press(forDuration:0.1,thenDragTo:finish,withVelocity:.slow,thenHoldForDuration:0.3)
+                for (i, footer) in before.enumerated() where footer.isHittable {
+                    let delta = (positions[i] - footer.frame.minY) * (up ? 1 : -1)
+                    XCTAssertGreaterThan(delta,0)
+                }
+            }
+            XCTAssertTrue(end.isHittable)
+        }
+        traverse(to:element("batch-manual-4"),up:true)
+        traverse(to:button("放大照片 1"),up:false)
+    }
+
+    func testSplitCountShortageAndLimit() {
+        launch("SplitBounds","batch-bounds")
+        tap(button("衣橱"),"wardrobe")
+        guard openAddMenuForDestination() != nil else { return }
+        tap(choice("测试图片 2"),"two-photos")
+        visible(text("识别出 3 件"),"expected-not-boxes")
+        tap(element("import-split-0"),"open-shortage")
+        visible(text("还差 2 件没框"),"two-missing")
+        XCTAssertTrue(element("import-confirm-boxes").isEnabled)
+        tap(button("添加框"),"add-box")
+        visible(text("还差 1 件没框"),"one-missing")
+        tap(button("移除框"),"remove-and-recount")
+        visible(text("还差 1 件没框"),"removed-is-not-missing")
+        tap(button("添加框"),"put-back")
+        visible(text("还差 1 件没框"),"restored-expected")
+        tap(button("返回"),"return")
+        tap(element("import-split-1"),"over-limit")
+        visible(text("最多 12 件"),"limit")
+        let center = element("crop-center")
+        XCTAssertEqual(center.value as? String,"第 1 件")
+        center.tap()
+        XCTAssertTrue(waitUntil(2) { center.value as? String == "第 2 件" })
+        let start = center.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.5))
+        start.press(forDuration:0.1, thenDragTo:start.withOffset(CGVector(dx:16,dy:12)))
+        XCTAssertEqual(center.value as? String,"第 2 件")
+        XCTAssertFalse(element("import-confirm-boxes").isEnabled)
+        tap(button("移除框"),"within-limit")
+        XCTAssertFalse(element("split-hint").exists)
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format:"label BEGINSWITH %@", "还差")).firstMatch.exists)
+        XCTAssertTrue(element("import-confirm-boxes").isEnabled)
     }
 
     func testBatchDeleteManualRetryAndDeduplicate() {
@@ -949,6 +1035,10 @@ final class AcceptanceTests: XCTestCase {
         visible(element("trash-restore-seed_black_coat_b"), "one-restorable")
     }
 
+    /// U6 拍照批量删除（`multi-delete`：衣橱预置 5 件，合照 `group_02.jpg` = `delete_01` 识别 3 件）：
+    /// 清单 3 行（1 个识别件 = 1 行）；黑大衣行 2 个并列 chips（A/B）默认不勾；酒红/驼默认勾选；
+    /// P4 第 2 轮 ①：点并列行整行/点「全选」必须跳过未决行（仍不勾），必须点具体 chip；改选 B 不增件；
+    /// 勾选 A 后相似高亮 → 移出 3 件 → 最近删除多 3 件；成功后临时文件清零。
     func testU6PhotoDeleteMulti() {
         launch("U6", "multi-delete")
         tap(button("衣橱"), "wardrobe")

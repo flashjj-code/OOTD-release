@@ -109,7 +109,7 @@ final class Ingest: ObservableObject {
 
     private func useBatch(_ service: VisionService) -> Bool {
         #if DEBUG && targetEnvironment(simulator)
-        if AcceptanceFixture.scenario == "batch-upload" { return true }
+        if ["batch-upload","batch-bounds"].contains(AcceptanceFixture.scenario ?? "") { return true }
         #endif
         return serviceOverride == nil && (service as? CloudVisionClient)?.usesPresetRouting == true
     }

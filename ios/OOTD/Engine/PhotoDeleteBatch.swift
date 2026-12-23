@@ -25,12 +25,14 @@ final class PhotoDeleteBatch {
     private(set) var extra: [[String]] = []
     private(set) var manual: [[String]] = []
 
-    var completed: Int {
-        states.reduce(0) { total, state in
-            switch state {
-            case .ready, .failed: return total + 1
-            default: return total
-            }
+    private(set) var total = 0
+    private(set) var completed = 0
+    private(set) var retried = Set<Int>()
+
+    func showsManual(_ index: Int) -> Bool {
+        switch states[index] {
+        case .waiting, .recognizing: return retried.contains(index)
+        case .ready, .failed: return true
         }
     }
 
@@ -48,17 +50,22 @@ final class PhotoDeleteBatch {
 
     func run() async {
         guard !busy else { return }
+        total = states.filter { $0 == .waiting }.count
+        completed = 0
         busy = true
         defer { busy = false }
         while let index = states.firstIndex(of: .waiting) {
             guard !Task.isCancelled else { return }
             await recognize(index)
+            if !Task.isCancelled { completed += 1 }
         }
     }
 
     func retry(_ index: Int, replacing image: Data? = nil) async {
         guard states.indices.contains(index), case .failed = states[index], !Task.isCancelled else { return }
         if let image { images[index] = image }
+        retried.insert(index)
+        if busy { total += 1 }
         states[index] = .waiting
         await run()
     }

@@ -53,19 +53,32 @@ struct PhotoDeleteFlow: View {
     }
 
     // 正式默认智谱与新清单夹具使用手选流程；自选服务、未启用和旧兼容夹具沿用原入口。
-    private var batchService: VisionService? {
+    private enum Route {
+        case manual(VisionService)
+        case legacy(VisionService?)
+    }
+    @State private var route: Route?
+
+    private func initialRoute() -> Route {
+        let service = visionService()
         #if DEBUG && targetEnvironment(simulator)
-        if AcceptanceFixture.scenario == "batch-delete" { return book.ingest.serviceOverride }
+        if ["batch-delete", "batch-anchor", "batch-scroll"].contains(AcceptanceFixture.scenario ?? ""), let service { return .manual(service) }
         #endif
-        guard let cloud = visionService() as? CloudVisionClient, cloud.usesPresetRouting else { return nil }
-        return cloud
+        guard let cloud = service as? CloudVisionClient, cloud.usesPresetRouting else { return .legacy(service) }
+        return .manual(cloud)
     }
 
     var body: some View {
-        if let service = batchService {
+        switch route {
+        case .manual(let service):
             BatchDeleteView(service:service, onDeleted:onDeleted)
-        } else {
+        case .legacy:
             legacy
+        case nil:
+            ProgressView().onAppear {
+                guard route == nil else { return }
+                route = initialRoute()
+            }
         }
     }
 
@@ -330,7 +343,7 @@ struct PhotoDeleteFlow: View {
     private func recognize(using photo: PreparedPhoto) async {
         guard !Task.isCancelled, scratch.prepared?.id == photo.id else { return }
         phase = .recognizing
-        guard let service = visionService() else {
+        guard case .legacy(let service?) = route else {
             phase = .failed("识图未开启，请在设置里开启识图")
             return
         }

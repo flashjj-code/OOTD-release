@@ -60,13 +60,19 @@ private struct ClosetSearch: Identifiable {
 private struct BatchClosetPicker: View {
     let items: [WardrobeItem]
     let choose: (String) -> Void
-    @State var category: Int
+    @ScaledMetric private var titleSize: CGFloat = 15
+    @State private var category: Int
+    init(items: [WardrobeItem], choose: @escaping (String) -> Void, category: Int) {
+        self.items = items
+        self.choose = choose
+        _category = State(initialValue: category)
+    }
     @Environment(\.dismiss) private var dismiss
     static let groups = [("全部", [String]()), ("上装", ["mid","inner"]), ("外套",["outer"]),
                          ("下装",["bottom"]), ("鞋包配饰",["shoes","bag","accessory"])]
     var body: some View {
         VStack(spacing:8) {
-            Text("衣橱已有").font(.headline).frame(maxWidth:.infinity,minHeight:44)
+            Text("衣橱已有").font(Magazine.sizedSerif(titleSize)).frame(maxWidth:.infinity,minHeight:44)
                 .overlay(alignment:.leading) { Button("返回") { dismiss() }.target() }
             HStack(spacing:0) {
                 ForEach(Self.groups.indices,id:\.self) { i in
@@ -122,6 +128,8 @@ struct BatchDeleteView: View {
     @State private var leaving = false
     @State private var job: Task<Void,Never>?
     @State private var retries = [Int:Task<Void,Never>]()
+    @State private var position = BatchPosition()
+    @State private var correction: Task<Void,Never>?
     @State private var collapsed = Set<Int>()
     @ScaledMetric private var titleSize: CGFloat = 26
     @ScaledMetric private var labelSize: CGFloat = 17
@@ -134,7 +142,9 @@ struct BatchDeleteView: View {
                 VStack(alignment:.leading, spacing:3) {
                     Text("拍照批量删除").font(Magazine.serif(titleSize))
                     if let batch {
-                        Text(busy ? "识别中 \(min(batch.completed+1,photos.count))/\(photos.count)" : "点选要移出衣橱的").note()
+                        let total = batch.busy ? batch.total : max(1, reloading.count)
+                        let current = batch.busy ? min(batch.completed + 1, total) : 1
+                        Text(busy ? "识别中 \(current)/\(total)" : "点选要移出衣橱的").note()
                     } else if loading { ProgressView() }
                 }
                 Spacer()
@@ -159,8 +169,10 @@ struct BatchDeleteView: View {
                         Text("从相册选").frame(maxWidth:.infinity,minHeight:48).lineBox()
                     }
                     #if DEBUG && targetEnvironment(simulator)
-                    if AcceptanceFixture.scenario == "batch-delete" {
+                    if ["batch-delete","batch-anchor"].contains(AcceptanceFixture.scenario ?? "") {
                         Button("测试图片 2") { load(.fixture(2)) }.target()
+                    } else if AcceptanceFixture.scenario == "batch-scroll" {
+                        Button("测试图片 5") { load(.fixture(5)) }.target()
                     }
                     #endif
                 }.disabled(loading)
@@ -199,25 +211,63 @@ struct BatchDeleteView: View {
     }
 
     private func list(_ batch: PhotoDeleteBatch) -> some View {
-        ScrollView {
-            LazyVStack(spacing:0,pinnedViews:[.sectionHeaders]) {
-                ForEach(batch.states.indices,id:\.self) { i in
-                    Section {
-                        Button {
-                            if let image = photos[i] { zoom = BatchZoom(image:image) }
-                        } label: {
-                            BatchImage(image:photos[i]).frame(width:heroWidth(photos[i]),height:144)
-                        }.frame(maxWidth:.infinity,alignment:.leading).accessibilityLabel("放大照片 \(i+1)")
-                            .background(GeometryReader { g in
-                                Color.clear.onChange(of:g.frame(in:.named("batch-list")).maxY < 48, initial:true) { _,up in
-                                    if up { collapsed.insert(i) } else { collapsed.remove(i) }
+        let sections = batch.states.indices.map { index in
+            let count: Int
+            if case .ready(let rows) = batch.states[index] { count = rows.count }
+            else { count = 0 }
+            return BatchSection(rows:count, manual:batch.showsManual(index), extras:batch.extra[index])
+        }
+        return GeometryReader { viewport in
+            ScrollViewReader { reader in
+                ScrollView {
+                    LazyVStack(spacing:0,pinnedViews:[.sectionHeaders]) {
+                        ForEach(batch.states.indices,id:\.self) { i in
+                            Section {
+                                VStack(spacing:0) {
+                                    Button {
+                                        if let image = photos[i] { zoom = BatchZoom(image:image) }
+                                    } label: {
+                                        BatchImage(image:photos[i]).frame(width:heroWidth(photos[i]),height:144)
+                                    }.frame(maxWidth:.infinity,alignment:.leading)
+                                        .accessibilityLabel("放大照片 \(i+1)")
+                                        .batchPart("hero-\(i)")
+                                    content(batch,i).padding(.bottom,32)
                                 }
-                            })
-                        content(batch,i).padding(.bottom,32)
-                    } header: { header(batch,i) }
+                            } header: { header(batch,i) }
+                        }
+                    }.padding(.horizontal,16).batchPart("stack")
+                }
+                .padding(.horizontal,-16)
+                .coordinateSpace(name:"batch-list")
+                .accessibilityIdentifier("batch-list")
+                .transformPreference(BatchFrames.self) { snapshot in
+                    snapshot.sections = sections
+                }
+                .simultaneousGesture(DragGesture().onChanged { _ in
+                    if position.pending { correction?.cancel(); position.cancel() }
+                })
+                .onDisappear { correction?.cancel(); position.cancel() }
+                .onPreferenceChange(BatchFrames.self) { snapshot in
+                    let frames = snapshot.rects
+                    guard frames["stack"] != nil else { return }
+                    position.update(frames, sections:snapshot.sections)
+                    for i in batch.states.indices {
+                        if let rect = frames["hero-\(i)"] {
+                            if rect.maxY <= 48 { collapsed.insert(i) } else { collapsed.remove(i) }
+                        }
+                    }
+                    guard position.pending else { return }
+                    // 合并连续布局帧，只有内容变化才启动一次校正。拖动优先于旧锚点。
+                    correction?.cancel()
+                    let height = viewport.size.height
+                    correction = Task { @MainActor in
+                        do { try await Task.sleep(for:.milliseconds(50)) } catch { return }
+                        guard !Task.isCancelled, let target = position.consume(height:height) else { return }
+                        reader.scrollTo(target.id, anchor:UnitPoint(x:0.5,y:target.alignment))
+                    }
                 }
             }
-        }.coordinateSpace(name:"batch-list")
+        }
     }
 
     private func heroWidth(_ image: UIImage?) -> CGFloat {
@@ -241,7 +291,7 @@ struct BatchDeleteView: View {
                     retry(batch,index)
                 }.target().padding(.horizontal,8).lineBox().disabled(reloading.contains(index)).accessibilityIdentifier("batch-retry-\(index)")
             }
-            Spacer(minLength:0)
+            if !isFailure(batch.states[index]) { Spacer(minLength:0) }
         }.frame(minHeight:48).background(Color.paper)
             .overlay(alignment:.bottom) { if small { Hairline() } }
     }
@@ -249,7 +299,7 @@ struct BatchDeleteView: View {
     @ViewBuilder private func content(_ batch:PhotoDeleteBatch,_ i:Int) -> some View {
         let state = batch.states[i]
         let rows: [PhotoDeleteBatch.Row] = { if case .ready(let rows) = state { return rows }; return [] }()
-        if !rows.isEmpty || isFailure(state) {
+        if batch.showsManual(i) {
             VStack(spacing:0) {
                 ForEach(rows.indices,id:\.self) { j in
                     let row = rows[j]
@@ -262,13 +312,13 @@ struct BatchDeleteView: View {
                         Rectangle().fill(Color.hairline).frame(width:1)
                         VStack(alignment:.leading,spacing:6) {
                             Text("衣橱已有").font(.caption)
-                            tiles(batch,i,j,row.candidates)
+                            tiles(batch,i,j,row.candidates).padding(.trailing,-16)
                         }.frame(maxWidth:.infinity,alignment:.leading)
-                    }.padding(.top,20)
+                    }.padding(.top,20).batchPart("row-\(i)-\(j)")
                 }
                 if !batch.extra[i].isEmpty {
                     Text("手动选择").note().frame(maxWidth:.infinity,alignment:.leading).padding(.top,16)
-                    tiles(batch,i,nil,batch.extra[i])
+                    tiles(batch,i,nil,batch.extra[i]).batchPart("extra-\(i)").padding(.trailing,-16)
                 }
                 HStack {
                     if rows.count < (rows.first?.piece.sourceCount ?? 0) || RecognizedPiece.hasLikelyDuplicate(rows.map(\.piece)) {
@@ -277,7 +327,7 @@ struct BatchDeleteView: View {
                     Spacer()
                     Button("手动选择 ›") { search = ClosetSearch(photo:i,row:nil,layer:nil) }
                         .target().accessibilityIdentifier("batch-manual-\(i)")
-                }
+                }.batchPart("manual-\(i)")
             }
         }
     }
@@ -457,7 +507,13 @@ private struct BatchCamera: UIViewControllerRepresentable {
             shoot.accessibilityLabel = "拍照"
             shoot.addTarget(self,action:#selector(capture),for:.touchUpInside)
             shoot.setImage(UIImage(systemName:"circle.inset.filled",withConfiguration:UIImage.SymbolConfiguration(pointSize:56)),for:.normal)
-            let controls = UIStackView(arrangedSubviews:[cancel,shoot,done])
+            let end = UIView()
+            done.translatesAutoresizingMaskIntoConstraints = false
+            end.addSubview(done)
+            NSLayoutConstraint.activate([done.leadingAnchor.constraint(equalTo:end.leadingAnchor),
+                done.trailingAnchor.constraint(equalTo:end.trailingAnchor),
+                done.topAnchor.constraint(equalTo:end.topAnchor), done.bottomAnchor.constraint(equalTo:end.bottomAnchor)])
+            let controls = UIStackView(arrangedSubviews:[cancel,shoot,end])
             controls.distribution = .fillEqually
             controls.tintColor = .white
             controls.heightAnchor.constraint(greaterThanOrEqualToConstant:72).isActive = true
@@ -486,6 +542,7 @@ private struct BatchCamera: UIViewControllerRepresentable {
         private func refresh() {
             status.text = photos.count == 5 ? "最多拍 5 张" : "\(photos.count)/5"
             shoot.isEnabled = photos.count < 5
+            done.isHidden = photos.isEmpty
             done.isEnabled = !photos.isEmpty
             UIAccessibility.post(notification:.announcement,argument:status.text)
         }
@@ -504,5 +561,26 @@ private struct BatchCamera: UIViewControllerRepresentable {
             refresh()
         }
         func imagePickerControllerDidCancel(_ picker:UIImagePickerController) { cancelled() }
+    }
+}
+
+private struct BatchFrames: PreferenceKey {
+    struct Snapshot: Equatable {
+        var rects = [String:CGRect]()
+        var sections = [BatchSection]()
+    }
+    static let defaultValue = Snapshot()
+    static func reduce(value: inout Snapshot, nextValue: () -> Snapshot) {
+        let next = nextValue()
+        value.rects.merge(next.rects, uniquingKeysWith: { _,latest in latest })
+        if !next.sections.isEmpty { value.sections = next.sections }
+    }
+}
+
+private extension View {
+    func batchPart(_ key: String) -> some View {
+        background(GeometryReader { proxy in
+            Color.clear.preference(key:BatchFrames.self, value:.init(rects:[key:proxy.frame(in:.named("batch-list"))]))
+        }).id(key)
     }
 }

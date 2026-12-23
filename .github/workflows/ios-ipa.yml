@@ -122,11 +122,11 @@ jobs:
       matrix:
         include:
           - shard: 1
-            cases: testS5CS2CMultiCropControlsAndSave testU2WardrobeAddDestinationTrimAndFailure testU13SecondPieceSaveFailureThenRetry testMixedImportEmptyBoxesRetryAndSave testU6PhotoDeleteMulti testS2ALookZoomKeepsForm testU15PhotoDeleteRetryNoCandidateAndFallbackToMultiSelect testD06CloseDisabledDuringRecognitionThenAbandonFailure testS1CSplitFailureAndRetry testU7TripSelectedLooks testD04DiscardBatchItemsWithSecondDisabled testS1BRetryRecognizesAndS5AConfirmsPrefill testU14LowConfidencePhotoDeleteAndMultiSelectRetention
+            cases: testS5CS2CMultiCropControlsAndSave testBatchRetryKeepsVisiblePhotoTwoRow testU2WardrobeAddDestinationTrimAndFailure testU13SecondPieceSaveFailureThenRetry testMixedImportEmptyBoxesRetryAndSave testU6PhotoDeleteMulti testS2ALookZoomKeepsForm testU15PhotoDeleteRetryNoCandidateAndFallbackToMultiSelect testD06CloseDisabledDuringRecognitionThenAbandonFailure testS1CSplitFailureAndRetry testU7TripSelectedLooks testD04DiscardBatchItemsWithSecondDisabled testS1BRetryRecognizesAndS5AConfirmsPrefill testU14LowConfidencePhotoDeleteAndMultiSelectRetention
           - shard: 2
-            cases: testS3SaveRepresentativeStylesAndOpenItemDetails testU9ZoomSingleTapDismiss testS3StyleMenusForAllSevenLayers testBatchDeleteManualRetryAndDeduplicate testU12SplitReopenReRecognizesAndKeepsEdits testS4S5BSingleAndBatchWardrobeSaves testU4MultiDeleteConfirmList testU5TrashRestorePurgeAndEmpty testU10AISwitchesInSettings testU8TripTendenciesAndThemeColor testS1ARetryDialogCancelAndAbandon testS4BatchLookSaveClosesWithBothCovers
+            cases: testS3SaveRepresentativeStylesAndOpenItemDetails testFivePhotosScrollBothWaysWithoutSnapBack testU9ZoomSingleTapDismiss testS3StyleMenusForAllSevenLayers testBatchDeleteManualRetryAndDeduplicate testU12SplitReopenReRecognizesAndKeepsEdits testS4S5BSingleAndBatchWardrobeSaves testU4MultiDeleteConfirmList testU5TrashRestorePurgeAndEmpty testU10AISwitchesInSettings testU8TripTendenciesAndThemeColor testS1ARetryDialogCancelAndAbandon testS4BatchLookSaveClosesWithBothCovers
           - shard: 3
-            cases: testU3MultiFlatAndSplitFromLook testD08CancelLookEditorAfterSeasonAndSlotChanges testS2BSingleAndBatchZoomUseTheirOwnOriginals testD10CancelThreeBatchEditorsAndDeletion testMixedImportSaveRestAndTurnOffSplit testU11ManualDraftReadback testD05DiscardSplitAfterAddingRemovingAndEditingCrop testS4S7LookSaveClosesAndListAndDetailShowClearImages testD09CancelWardrobeEditorRestoresLayersStyleAndColor testD01DiscardSingleLookAfterCancelPreservesEdits testD02DiscardBatchLooksAfterEditingSecond testU1InspirationAddDestinationAndLine testD03DiscardSingleItemAfterEditing
+            cases: testU3MultiFlatAndSplitFromLook testSplitCountShortageAndLimit testD08CancelLookEditorAfterSeasonAndSlotChanges testS2BSingleAndBatchZoomUseTheirOwnOriginals testD10CancelThreeBatchEditorsAndDeletion testMixedImportSaveRestAndTurnOffSplit testU11ManualDraftReadback testD05DiscardSplitAfterAddingRemovingAndEditingCrop testS4S7LookSaveClosesAndListAndDetailShowClearImages testD09CancelWardrobeEditorRestoresLayersStyleAndColor testD01DiscardSingleLookAfterCancelPreservesEdits testD02DiscardBatchLooksAfterEditingSecond testU1InspirationAddDestinationAndLine testD03DiscardSingleItemAfterEditing
     defaults:
       run:
         working-directory: ios
@@ -434,8 +434,19 @@ jobs:
                   launch("batch-delete")
                   guard batchEntry() else { return }
                   record("b01", "批删入口", wait(button("测试图片 2")))
+                  if tap(button("从相册选"), "open batch deletion photo picker", seconds: 3) {
+                      let cancel = button("取消")
+                      let systemCancel = springboard.buttons["取消"]
+                      if wait(cancel, seconds: 3) || wait(systemCancel, seconds: 3) {
+                          inspectAlbumLimit(5, state: "b02")
+                          if !tap(cancel, "cancel batch picker", seconds: 1) {
+                              tap(systemCancel, "cancel system batch picker", seconds: 1)
+                          }
+                      }
+                  }
                   if tap(button("拍照"), "check Simulator camera gate", seconds: 2) {
-                      record("b03-camera-limit", "模拟器相机能力提示", wait(contains("相机"), seconds: 4))
+                      let message = label("此设备没有可用的相机")
+                      record("b03-camera-limit", "模拟器相机入口的能力提示", wait(message, seconds: 4))
                   }
                   guard tap(button("测试图片 2"), "pick two simulated deletion photos") else { return }
                   record("b04", "批删识别中", contains("识别中").exists)
@@ -451,7 +462,12 @@ jobs:
                   record("b05", "候选默认未勾选", a.value as? String == "未勾选" && !submit.isEnabled)
                   let more = item("batch-more-0-0")
                   scroll("horizontal candidate scroll", from: .init(dx:0.83,dy:0.51), to: .init(dx:0.43,dy:0.51))
-                  record("b05-more", "候选横滑到更多", more.exists && more.isHittable)
+                  let moreReady = more.exists && more.isHittable
+                  if moreReady {
+                      let window = app.windows.firstMatch.frame
+                      log("interaction|candidate-edge|more=\(more.frame)|window=\(window)|rightMarginPt=\(window.maxX - more.frame.maxX)")
+                  }
+                  record("b05-more", "候选横滑到更多", moreReady)
                   if tap(more, "open more", seconds: 2) {
                       record("b10-more", "更多进入分类衣橱", wait(label("衣橱已有"), seconds: 4) && button("返回").exists)
                       tap(button("返回"), "return from more", seconds: 4)
@@ -513,10 +529,200 @@ jobs:
                       }
                   }
               }
+
+              private func moveList(_ list: XCUIElement, upwards: Bool) {
+                  let from = list.coordinate(withNormalizedOffset: .init(dx: 0.48, dy: upwards ? 0.84 : 0.22))
+                  let to = list.coordinate(withNormalizedOffset: .init(dx: 0.48, dy: upwards ? 0.22 : 0.84))
+                  from.press(forDuration: 0.1, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.25)
+              }
+
+              func testRetryAnchorEvidence() {
+                  launch("batch-anchor")
+                  guard batchEntry(), tap(button("测试图片 2"), "retry fixture") else { return }
+                  let retry = item("batch-retry-0")
+                  guard wait(retry) else { return }
+                  record("b07-anchor-failed", "照片1失败", retry.exists)
+                  guard tap(item("batch-manual-0"), "choose before retry"),
+                        tap(item("batch-found-seed_wine_top"), "manual wine top"),
+                        tap(retry, "retry photo one") else { return }
+                  let working = label("识别中 1/1")
+                  guard wait(working, seconds: 2) else { return }
+                  let row = item("batch-1-1-seed_wine_top")
+                  let list = item("batch-list")
+                  guard wait(list) else { return }
+                  moveList(list, upwards: true)
+                  guard row.isHittable, working.exists else {
+                      log("uncovered|b07-anchor|照片2同一候选未在成功前可见")
+                      return
+                  }
+                  let before = row.frame.minY
+                  log("interaction|retry-anchor-before|epoch=\(Date().timeIntervalSince1970)|id=batch-1-1-seed_wine_top|windowY=\(before)")
+                  record("b07-anchor-before", "照片2可见，重试仍在进行", row.isHittable)
+                  guard wait(label("点选要移出衣橱的"), seconds: 12) else { return }
+                  let after = row.frame.minY
+                  let delta = abs(after - before)
+                  log("interaction|retry-anchor-after|epoch=\(Date().timeIntervalSince1970)|id=batch-1-1-seed_wine_top|windowY=\(after)|deltaPt=\(delta)|hittable=\(row.isHittable)|meets2pt=\(row.isHittable && delta <= 2)")
+                  record("b07-anchor-after", "照片1重试完成后仍停在照片2", row.isHittable)
+              }
+
+              func testFivePhotoEvidence() {
+                  launch("batch-scroll")
+                  guard batchEntry(), tap(button("测试图片 5"), "five fixture photos") else { return }
+                  let ready = label("点选要移出衣橱的")
+                  record("b04-five", "批删五图识别中", contains("识别中").exists)
+                  guard wait(ready, seconds: 12) else { return }
+                  let list = item("batch-list")
+                  guard wait(list) else { return }
+                  let first = button("放大照片 1")
+                  let last = item("batch-manual-4")
+                  record("b15", "五图清单第一张，保留连续录屏", first.isHittable && contains("照片 1 / 5").exists)
+                  for upwards in [true, false] {
+                      let end = upwards ? last : first
+                      for step in 1...20 {
+                          if end.isHittable { break }
+                          let visible = (0..<5).filter { item("batch-manual-\($0)").isHittable }
+                          let positions = visible.map { item("batch-manual-\($0)").frame.minY }
+                          moveList(list, upwards: upwards)
+                          let movements = visible.enumerated().compactMap { offset, index -> String? in
+                              let marker = item("batch-manual-\(index)")
+                              guard marker.isHittable else { return nil }
+                              return "\(index):\(positions[offset])->\(marker.frame.minY)"
+                          }
+                          let headers = (1...5).compactMap { index -> String? in
+                              let header = label("照片 \(index) / 5")
+                              guard header.exists else { return nil }
+                              return "\(index):\(header.frame.minY)"
+                          }
+                          log("interaction|five-scroll|epoch=\(Date().timeIntervalSince1970)|up=\(upwards)|step=\(step)|rows=\(movements)|headerY=\(headers)")
+                          if headers.count >= 2 { record("b15-crossing", "滚动中相邻照片序号交界", true) }
+                          let missing = label("可能有漏件")
+                          let noCandidates = label("衣橱里没找到这件")
+                          record("b08", "批量删除漏件提示", missing.exists && missing.isHittable)
+                          record("b09", "批量删除某识别件无候选", noCandidates.exists && noCandidates.isHittable)
+                      }
+                      log("interaction|five-scroll-end|up=\(upwards)|end=\(end.isHittable)")
+                      record(upwards ? "b15-bottom" : "b15-return", upwards ? "滚到第五张底部" : "从第五张回到第一张", end.isHittable)
+                  }
+              }
+
+              func testSplitBoundsEvidence() {
+                  launch("batch-bounds")
+                  guard mixed() else { return }
+                  let split = item("import-split-0")
+                  record("a06-ready", "已有框，等待用户拆分", wait(split) && label("识别出 3 件").exists)
+                  guard tap(split, "open shortage") else { return }
+                  record("a07-shortage", "少两件待框", label("还差 2 件没框").exists)
+                  guard tap(button("返回"), "return to choose second"), tap(item("import-split-1"), "open thirteen boxes") else { return }
+                  let confirm = item("import-confirm-boxes")
+                  guard wait(label("最多 12 件")) else { return }
+                  record("a07-over-limit", "最多12件，13框禁用确认", !confirm.isEnabled)
+                  let center = item("crop-center")
+                  let old = center.value as? String ?? "missing"
+                  guard tap(center, "select next overlapping box") else { return }
+                  let selected = center.value as? String ?? "missing"
+                  log("interaction|split-cycle|before=\(old)|after=\(selected)")
+                  record("a07-overlap-selected", "重叠框点选后的层叠顺序", selected != old)
+                  crop("crop-corner-0", .init(dx: 12, dy: 15))
+                  let afterDrag = center.value as? String ?? "missing"
+                  log("interaction|split-corner-selection|before=\(selected)|after=\(afterDrag)")
+                  record("a07-overlap-after-corner", "拖角后选中编号", afterDrag == selected && selected != "missing")
+                  guard tap(button("移除框"), "remove box to reach twelve") else { return }
+                  record("a07-within-limit", "删至12框，确认可用", confirm.isEnabled && !label("最多 12 件").exists)
+              }
+
+              private func albumTiles() -> [XCUIElement] {
+                  let candidates = [app, springboard, XCUIApplication(bundleIdentifier: "com.apple.mobileslideshow")]
+                  for owner in candidates {
+                      let cells = owner.cells.allElementsBoundByIndex.filter { $0.isHittable }
+                      if cells.count >= 4 { return cells }
+                  }
+                  return []
+              }
+
+              private func inspectAlbumLimit(_ limit: Int, state: String) {
+                  var tiles = albumTiles()
+                  guard tiles.count >= 4 else {
+                      log("uncovered|\(state)|系统选图未通过可访问性暴露可点照片")
+                      return
+                  }
+                  var picked = 0
+                  for _ in 0...6 {
+                      for tile in tiles where tile.isHittable && !tile.isSelected {
+                          guard picked <= limit else { break }
+                          let before = tile.value ?? ""
+                          tile.tap()
+                          let changed = tile.isSelected || String(describing: tile.value ?? "") != String(describing: before)
+                          log("interaction|album-pick|limit=\(limit)|prior=\(picked)|changed=\(changed)|label=\(tile.label)|value=\(String(describing: tile.value))")
+                          if changed { picked += 1 }
+                          else if picked == limit {
+                              record(state, "系统选图已选满并尝试再选一张，截图须人工复核", true)
+                              return
+                          } else {
+                              log("uncovered|\(state)|系统选图计数不可验证")
+                              return
+                          }
+                      }
+                      if picked > limit {
+                          log("interaction|album-limit|limit=\(limit)|selected=\(picked)|review=over-limit")
+                          return
+                      }
+                      app.swipeUp()
+                      tiles = albumTiles()
+                  }
+                  log("uncovered|\(state)|未观察到额外一张试选")
+              }
+
+              func testNativePhotoPickerEvidence() {
+                  // 仅打开系统选择器与取消。导入流程不提交相册选项。
+                  if app.state != .notRunning { app.terminate() }
+                  seen = []
+                  large = false
+                  start = Date()
+                  app.launchArguments = ["-AppleLanguages", "(zh-Hans)"]
+                  app.launch()
+                  width = app.windows.firstMatch.frame.width
+                  log("device|native-picker|window=\(app.windows.firstMatch.frame)")
+                  XCTAssertTrue(width == 375 || width == 390, "Actual logical width \(width)")
+                  guard tap(button("衣橱"), "wardrobe without fixture menu") else { return }
+                  openMenu("add-photos-menu")
+                  guard tap(button("从相册选"), "native wardrobe photo picker") else { return }
+                  let cancel = button("取消")
+                  let systemCancel = springboard.buttons["取消"]
+                  let shown = wait(cancel, seconds: 3) || wait(systemCancel, seconds: 3)
+                  record("a02", "系统相册选图页面", shown)
+                  if shown { log("uncovered|a03|原生入库选图模式未注入安全识别替身，仅走到选图并取消") }
+                  if !tap(cancel, "cancel album without importing", seconds: 1) {
+                      tap(systemCancel, "cancel system album without importing", seconds: 1)
+                  }
+              }
           }
           SWIFT
           command -v xcodegen >/dev/null || brew install xcodegen
           xcodegen generate
+          python3 - <<'PY'
+          import pathlib, struct, zlib
+          root = pathlib.Path("build/walkthrough/album-fixtures")
+          root.mkdir(parents=True, exist_ok=True)
+          def chunk(tag, content):
+              return struct.pack(">I",len(content)) + tag + content + struct.pack(">I",zlib.crc32(tag+content))
+          for index in range(24):
+              width, height = 160, 200
+              color = bytes((72 + 7*index, (37*index)%255, (97+9*index)%255))
+              image = b"\x89PNG\r\n\x1a\n"
+              image += chunk(b"IHDR", struct.pack(">IIBBBBB",width,height,8,2,0,0,0))
+              image += chunk(b"IDAT", zlib.compress((b"\x00" + color*width)*height))
+              image += chunk(b"IEND", b"")
+              (root/f"synthetic-{index:02d}.png").write_bytes(image)
+          PY
+          xcrun simctl addmedia "$WALK_DEVICE" build/walkthrough/album-fixtures/*.png
+          python3 -c 'import time; print(time.time())' > build/walkthrough/video-start-epoch.txt
+          xcrun simctl io "$WALK_DEVICE" recordVideo --codec=h264 build/walkthrough/walkthrough.mp4 > build/walkthrough/recording.log 2>&1 &
+          recorder=$!
+          stop_recording() {
+            kill -INT "$recorder" 2>/dev/null || true
+            wait "$recorder" || true
+          }
+          trap stop_recording EXIT
           xcodebuild test -project OOTD.xcodeproj -scheme OOTD -configuration Debug \
             -only-testing:OOTDUITests/SimulatorWalkthrough -parallel-testing-enabled NO \
             -destination "platform=iOS Simulator,id=$WALK_DEVICE" \
@@ -537,7 +743,7 @@ jobs:
           for test in json.loads((exported/"manifest.json").read_text()):
               for a in test["attachments"]:
                   name=a["suggestedHumanReadableName"]
-                  m=re.match(r"walk-((?:large-)?[ab]\d\d(?:-[a-z-]+)?)(?:[_-]0[_-]|\.)",name)
+                  m=re.match(r"walk-((?:large-)?[ab]\d\d(?:-[a-z-]+)?)(?=[_0-9.]|-[0-9]|$)",name)
                   source=exported/a["exportedFileName"]
                   if not m or source.suffix.lower()!=".png": continue
                   state=m[1]
@@ -562,5 +768,8 @@ jobs:
             ios/build/walkthrough/states/
             ios/build/walkthrough/states.json
             ios/build/walkthrough/interactions.txt
+            ios/build/walkthrough/walkthrough.mp4
+            ios/build/walkthrough/video-start-epoch.txt
+            ios/build/walkthrough/recording.log
           if-no-files-found: warn
           retention-days: 7

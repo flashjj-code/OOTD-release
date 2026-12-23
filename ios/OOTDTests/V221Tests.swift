@@ -129,6 +129,62 @@ final class V221Tests: XCTestCase {
     }
 
     @MainActor
+    func testLastToggleOwnsFailedPreviewRetry() async throws {
+        let book = try makeBook()
+        book.ingest.serviceOverride = mock
+        await book.ingest.prepare([],camera:fakeCameraImage())
+        let source = try XCTUnwrap(book.ingest.prepared.first)
+        var reads = 0
+        var resume: CheckedContinuation<Data?,Never>?
+        let model = WardrobeImport([source],service:mock) { _ in
+            reads += 1
+            if reads == 1 { return nil }
+            return await withCheckedContinuation { resume = $0 }
+        }
+        defer { model.cancel() }
+        let photo = model.photos[0]
+        model.start()
+        for _ in 0..<100 where model.counting { await Task.yield() }
+        XCTAssertEqual(photo.phase,.failed)
+        photo.one = Garment.blank
+        photo.one?.style_type = "手填"
+        photo.manualSingle = true
+        model.toggle(photo)
+        for _ in 0..<100 where resume == nil { await Task.yield() }
+        let finish = try XCTUnwrap(resume)
+        model.toggle(photo)
+        finish.resume(returning:fakeCameraImage().jpegData(compressionQuality:0.8))
+        for _ in 0..<10 { await Task.yield() }
+        XCTAssertFalse(photo.split)
+        XCTAssertEqual(photo.phase,.failed)
+        XCTAssertEqual(photo.one?.style_type,"手填")
+        XCTAssertNil(photo.review)
+        XCTAssertEqual(reads,2)
+    }
+
+    @MainActor
+    func testThirteenBoxesStayPendingUntilReduced() async throws {
+        let book = try makeBook()
+        book.ingest.serviceOverride = mock
+        await book.ingest.prepare([],camera:fakeCameraImage())
+        let source = try XCTUnwrap(book.ingest.prepared.first)
+        let model = WardrobeImport([source],service:mock)
+        let photo = model.photos[0]
+        photo.phase = .pending
+        photo.split = true
+        photo.expected = 13
+        photo.boxes = (0..<13).map { _ in ImportPhoto.piece(box:CGRect(x:0,y:0,width:1,height:1)) }
+        model.confirm(photo)
+        XCTAssertEqual(photo.phase,.pending)
+        model.remove(photo,at:0)
+        XCTAssertEqual(photo.remaining,12)
+        XCTAssertFalse(photo.missing)
+        XCTAssertNil(SplitLayout.hint(expected:photo.remaining,boxes:photo.boxes.count))
+        model.confirm(photo)
+        XCTAssertEqual(photo.phase,.queued)
+    }
+
+    @MainActor
     func testRecognizedLayersSurviveQuickSplitAndRestore() async throws {
         let book = try makeBook()
         let ingest = book.ingest

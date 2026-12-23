@@ -28,6 +28,7 @@ private actor ReviewFixture: VisionService {
         let first = !calls.contains(n)
         calls.append(n)
         if first && n == 2 { return nil }
+        if n == 2 && pause { try? await Task.sleep(for:.milliseconds(120)) }
         return [RecognizedPiece(layers:["outer"], styleType:"大衣", fit:"", colorName:"",
                                 colorHex:"", bbox:[], rawColorName:"浅粉色")]
     }
@@ -246,6 +247,30 @@ final class WardrobeReviewTests: XCTestCase {
         batch.toggleExtra(photo:1,itemID:"i18")
         batch.select(photo:0,row:0,itemID:nil)
         XCTAssertTrue(batch.selectedIDs.isEmpty)
+    }
+
+    func testRetryProgressBelongsOnlyToRetriedPhoto() async throws {
+        let service = ReviewFixture()
+        let item = WardrobeItem(id:"manual",styleType:"大衣",colorName:"黑色",colorHex:"#26262a",
+            mappedPresetColor:nil,fit:"",layers:["outer"],originalImagePath:"",previewImagePath:"",
+            thumbImagePath:"",cutoutStatus:"",createdAt:.distantPast,updatedAt:.distantPast)
+        let batch = try XCTUnwrap(PhotoDeleteBatch(images:[Data([1]),Data([2])],items:[item],service:service))
+        await batch.run()
+        batch.chooseFromCloset(photo:1,row:nil,itemID:item.id)
+        await service.configure(fail:false,slow:true)
+        let task = Task { await batch.retry(1) }
+        for _ in 0..<100 {
+            if batch.states[1] == .recognizing { break }
+            await Task.yield()
+        }
+        XCTAssertEqual(batch.states[1],.recognizing)
+        XCTAssertTrue(batch.showsManual(1))
+        XCTAssertEqual(batch.selectedIDs,[item.id])
+        XCTAssertEqual(batch.total,1)
+        await task.value
+        XCTAssertEqual(batch.total,1)
+        XCTAssertEqual(batch.completed,1)
+        XCTAssertEqual(batch.selectedIDs,[item.id])
     }
 
     func testRawColorSurvivesCleaning() throws {
