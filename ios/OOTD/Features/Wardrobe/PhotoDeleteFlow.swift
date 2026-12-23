@@ -52,7 +52,24 @@ struct PhotoDeleteFlow: View {
         #endif
     }
 
+    // 正式默认智谱与新清单夹具使用手选流程；自选服务、未启用和旧兼容夹具沿用原入口。
+    private var batchService: VisionService? {
+        #if DEBUG && targetEnvironment(simulator)
+        if AcceptanceFixture.scenario == "batch-delete" { return book.ingest.serviceOverride }
+        #endif
+        guard let cloud = visionService() as? CloudVisionClient, cloud.usesPresetRouting else { return nil }
+        return cloud
+    }
+
     var body: some View {
+        if let service = batchService {
+            BatchDeleteView(service:service, onDeleted:onDeleted)
+        } else {
+            legacy
+        }
+    }
+
+    private var legacy: some View {
         Group {
             switch phase {
             case .source:

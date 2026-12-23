@@ -41,7 +41,7 @@ enum AcceptanceFixture {
     static func photos(_ count: Int) -> [Data] {
         do {
             return try FixtureLibrary.photos(count,
-                                             scenario: scenario,
+                                             scenario: scenario == "batch-delete" ? "multi-delete" : scenario,
                                              directory: ProcessInfo.processInfo.environment[FixtureLibrary.environmentKey])
         } catch {
             preconditionFailure("验收夹具不可用：\(error)")
@@ -64,7 +64,7 @@ enum AcceptanceFixture {
     /// 验收模式的内存库按场景放入种子；没有种子的场景保持空库。
     private static func seed(_ scenario: String, store: LocalStore, media: MediaStore) throws {
         switch scenario {
-        case "multi-delete":
+        case "multi-delete", "batch-delete":
             try seedWardrobe(store, media: media)
         case "trash-seed":
             try seedWardrobe(store, media: media)
@@ -291,7 +291,7 @@ private actor FixtureVision: VisionService {
     func recognizeMulti(imageData: Data) async -> [RecognizedPiece]? {
         splits += 1
         guard !imageData.isEmpty else { return nil }
-        if scenario == "split-retry", splits == 1 { return nil }
+        if ["split-retry","batch-upload"].contains(scenario), splits == 1 { return nil }
         switch scenario {
         case "multi":
             // 对应 group/add_03（无 outer）：酒红上装 / 驼色下装 / 红色配饰。
@@ -303,7 +303,8 @@ private actor FixtureVision: VisionService {
                 RecognizedPiece(layers: ["accessory"], styleType: "围巾", fit: "常规", colorName: "酒红色",
                                 colorHex: "#762f39", bbox: [0.16, 0.58, 0.30, 0.30]),
             ]
-        case "multi-delete":
+        case "multi-delete", "batch-delete":
+            if scenario == "batch-delete" && splits == 1 { return nil }
             // 对应 group/delete_01：黑大衣（立领双排扣）/ 酒红上装 / 驼色下装，bbox 固定。
             return [
                 RecognizedPiece(layers: ["outer"], styleType: "立领双排扣", fit: "宽松", colorName: "黑色",

@@ -10,7 +10,7 @@ permissions:
 jobs:
   ipa:
     runs-on: macos-15
-    timeout-minutes: 75
+    timeout-minutes: 45
     defaults:
       run:
         working-directory: ios
@@ -38,8 +38,10 @@ jobs:
           SIM_SHOTS_DIR: ${{ github.workspace }}/ios/build/sim-shots
           SIM_DEVICE: ${{ steps.simulator.outputs.device }}
         run: |
+          mkdir -p build
           xcodebuild test -project OOTD.xcodeproj -scheme OOTD -only-testing:OOTDTests \
-            -destination "platform=iOS Simulator,id=$SIM_DEVICE"
+            -destination "platform=iOS Simulator,id=$SIM_DEVICE" \
+            -resultBundlePath build/unit.xcresult 2>&1 | tee build/unit.log
       - name: 校验 8 屏真图断言
         env:
           SIM_SHOTS_DIR: ${{ github.workspace }}/ios/build/sim-shots
@@ -74,7 +76,7 @@ jobs:
         run: |
           xcodebuild build -project OOTD.xcodeproj -scheme OOTD -configuration Release \
             -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
-            ARCHS=arm64 CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
+            ARCHS=arm64 CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" 2>&1 | tee build/unsigned-build.log
       - name: 打包并解包校验
         run: |
           mkdir Payload
@@ -98,31 +100,467 @@ jobs:
           name: OOTD-v2-unsigned
           path: ios/OOTD-v2-unsigned.ipa
           if-no-files-found: error
-      - name: 运行 V2.3 验收 XCUITest
-        id: acceptance
-        if: ${{ !cancelled() && steps.simulator.outcome == 'success' }}
-        env:
-          SIM_DEVICE: ${{ steps.simulator.outputs.device }}
-        run: |
-          mkdir -p build
-          xcodebuild test -project OOTD.xcodeproj -scheme OOTD -configuration Debug \
-            -only-testing:OOTDUITests -parallel-testing-enabled NO \
-            -destination "platform=iOS Simulator,id=$SIM_DEVICE" \
-            -resultBundlePath build/acceptance-ui.xcresult 2>&1 | tee build/acceptance-ui.log
-      - name: 导出验收步骤截图
-        if: ${{ !cancelled() && steps.acceptance.outcome != 'skipped' }}
-        run: |
-          xcrun xcresulttool export attachments --path build/acceptance-ui.xcresult \
-            --output-path build/acceptance-attachments
-          python3 scripts/export-acceptance-shots.py build/acceptance-attachments build/acceptance-shots
-      - name: 上传验收截图与测试报告
-        if: ${{ !cancelled() && steps.acceptance.outcome != 'skipped' }}
+
+      - name: 保存单测结果与构建日志
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
-          name: ootd-v23-acceptance
+          name: ootd-unit-and-build
+          path: |
+            ios/build/unit.xcresult/
+            ios/build/unit.log
+            ios/build/unsigned-build.log
+          if-no-files-found: warn
+          retention-days: 7
+
+  ui:
+    name: UI group ${{ matrix.shard }}
+    runs-on: macos-15
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: 1
+            cases: testS5CS2CMultiCropControlsAndSave testU2WardrobeAddDestinationTrimAndFailure testU13SecondPieceSaveFailureThenRetry testMixedImportEmptyBoxesRetryAndSave testU6PhotoDeleteMulti testS2ALookZoomKeepsForm testU15PhotoDeleteRetryNoCandidateAndFallbackToMultiSelect testD06CloseDisabledDuringRecognitionThenAbandonFailure testS1CSplitFailureAndRetry testU7TripSelectedLooks testD04DiscardBatchItemsWithSecondDisabled testS1BRetryRecognizesAndS5AConfirmsPrefill testU14LowConfidencePhotoDeleteAndMultiSelectRetention
+          - shard: 2
+            cases: testS3SaveRepresentativeStylesAndOpenItemDetails testU9ZoomSingleTapDismiss testS3StyleMenusForAllSevenLayers testBatchDeleteManualRetryAndDeduplicate testU12SplitReopenReRecognizesAndKeepsEdits testS4S5BSingleAndBatchWardrobeSaves testU4MultiDeleteConfirmList testU5TrashRestorePurgeAndEmpty testU10AISwitchesInSettings testU8TripTendenciesAndThemeColor testS1ARetryDialogCancelAndAbandon testS4BatchLookSaveClosesWithBothCovers
+          - shard: 3
+            cases: testU3MultiFlatAndSplitFromLook testD08CancelLookEditorAfterSeasonAndSlotChanges testS2BSingleAndBatchZoomUseTheirOwnOriginals testD10CancelThreeBatchEditorsAndDeletion testMixedImportSaveRestAndTurnOffSplit testU11ManualDraftReadback testD05DiscardSplitAfterAddingRemovingAndEditingCrop testS4S7LookSaveClosesAndListAndDetailShowClearImages testD09CancelWardrobeEditorRestoresLayersStyleAndColor testD01DiscardSingleLookAfterCancelPreservesEdits testD02DiscardBatchLooksAfterEditingSecond testU1InspirationAddDestinationAndLine testD03DiscardSingleItemAfterEditing
+    defaults:
+      run:
+        working-directory: ios
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: 生成工程
+        run: |
+          command -v xcodegen >/dev/null || brew install xcodegen
+          xcodegen generate
+      - name: 运行并核对本组 UI 用例
+        env:
+          TEST_CASES: ${{ matrix.cases }}
+        run: |
+          mkdir -p build
+          device=$(xcrun simctl list devices available -j | python3 -c '
+          import json,sys
+          rows = [(r,d) for r, ds in json.load(sys.stdin)["devices"].items() if ".iOS-" in r for d in ds if d["name"]=="iPhone 16"]
+          assert rows, "iPhone 16 simulator unavailable"
+          print(min(rows,key=lambda a:("iOS-18-5" not in a[0],a[0]))[1]["udid"])')
+          printf '%s\n' "$TEST_CASES" | tr ' ' '\n' > build/expected-ui-cases.txt
+          flags=()
+          while IFS= read -r test; do
+            [[ "$test" =~ ^test[A-Za-z0-9]+$ ]]
+            flags+=("-only-testing:OOTDUITests/AcceptanceTests/$test")
+          done < build/expected-ui-cases.txt
+          set +e
+          xcodebuild test -project OOTD.xcodeproj -scheme OOTD -configuration Debug \
+            "${flags[@]}" -parallel-testing-enabled NO \
+            -destination "platform=iOS Simulator,id=$device" \
+            -resultBundlePath build/acceptance-ui.xcresult 2>&1 | tee build/acceptance-ui.log
+          status=${PIPESTATUS[0]}
+          set -e
+          python3 - <<'PY'
+          import collections,json,pathlib,re
+          root=pathlib.Path("build")
+          expected=set((root/"expected-ui-cases.txt").read_text().splitlines())
+          log=(root/"acceptance-ui.log").read_text(errors="replace")
+          cases=dict(re.findall(r"Test Case '-\[OOTDUITests\.AcceptanceTests (test\w+)\]' (passed|failed|skipped) \(",log))
+          result={"expected":sorted(expected),"cases":cases,"counts":dict(collections.Counter(cases.values())),
+                  "missing":sorted(expected-cases.keys()),"unexpected":sorted(cases.keys()-expected)}
+          (root/"group-summary.json").write_text(json.dumps(result,indent=2))
+          print(json.dumps(result))
+          assert not result["missing"] and not result["unexpected"], "UI shard did not execute all assigned tests"
+          PY
+          exit "$status"
+      - name: 导出验收截图
+        if: ${{ !cancelled() }}
+        run: |
+          if [[ -d build/acceptance-ui.xcresult ]]; then
+            xcrun xcresulttool export attachments --path build/acceptance-ui.xcresult --output-path build/acceptance-attachments
+            python3 scripts/export-acceptance-shots.py build/acceptance-attachments build/acceptance-shots
+          fi
+      - name: 上传 UI 验收证据
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ootd-ui-group-${{ matrix.shard }}
           path: |
             ios/build/acceptance-shots/
             ios/build/acceptance-ui.xcresult/
             ios/build/acceptance-ui.log
-          if-no-files-found: error
-          retention-days: 14
+            ios/build/expected-ui-cases.txt
+            ios/build/group-summary.json
+          if-no-files-found: warn
+          retention-days: 7
+
+  walkthrough:
+    name: Walkthrough ${{ matrix.width }}pt
+    runs-on: macos-15
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - width: 390
+            model: iPhone 16e
+            pixels: 1170x2532
+          - width: 375
+            model: iPhone SE (3rd generation)
+            pixels: 750x1334
+    defaults:
+      run:
+        working-directory: ios
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: 选择真实模拟器并记录实际分辨率
+        env:
+          MODEL: ${{ matrix.model }}
+          WIDTH: ${{ matrix.width }}
+          PIXELS: ${{ matrix.pixels }}
+        run: |
+          mkdir -p build/walkthrough
+          xcrun simctl list devices available -j > build/walkthrough/devices.json
+          device=$(python3 - <<'PY'
+          import json,os,pathlib
+          root=pathlib.Path("build/walkthrough")
+          rows=[(r,d) for r,ds in json.loads((root/"devices.json").read_text())["devices"].items()
+                if ".iOS-" in r for d in ds if d["name"]==os.environ["MODEL"]]
+          assert rows, f"{os.environ['MODEL']} simulator unavailable"
+          runtime,device=min(rows,key=lambda a:("iOS-18-5" not in a[0],a[0]))
+          (root/"device.json").write_text(json.dumps({"model":device["name"],"udid":device["udid"],
+              "runtime":runtime,"logical_width_target":int(os.environ["WIDTH"]),"expected_pixels":os.environ["PIXELS"]},indent=2))
+          print(device["udid"])
+          PY
+          )
+          echo "WALK_DEVICE=$device" >> "$GITHUB_ENV"
+          xcrun simctl boot "$device" || true
+          xcrun simctl bootstatus "$device" -b
+          xcrun simctl io "$device" screenshot build/walkthrough/device-screen.png
+          python3 - <<'PY'
+          import json,os,pathlib,struct
+          root=pathlib.Path("build/walkthrough")
+          data=(root/"device-screen.png").read_bytes()
+          assert data.startswith(b"\x89PNG\r\n\x1a\n")
+          w,h=struct.unpack(">II",data[16:24])
+          meta=json.loads((root/"device.json").read_text())
+          meta["measured_pixels"]=[w,h]
+          (root/"device.json").write_text(json.dumps(meta,indent=2))
+          print(meta)
+          assert f"{w}x{h}"==os.environ["PIXELS"], "Unexpected simulator resolution"
+          PY
+      - name: 运行模拟数据走查
+        run: |
+          # Independent walkthrough source exists only on the disposable CI runner.
+          cat > OOTDUITests/SimulatorWalkthrough.swift <<'SWIFT'
+          import XCTest
+
+          @MainActor
+          final class SimulatorWalkthrough: XCTestCase {
+              private let app = XCUIApplication()
+              private let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+              private var width: CGFloat = 0
+              private var seen = Set<String>()
+              private var large = false
+              private var start = Date()
+
+              private func log(_ message: String) {
+                  print("WALK|\(Int(width))|\(String(format: "%.2f", Date().timeIntervalSince(start)))|\(message)")
+              }
+
+              private func item(_ id: String) -> XCUIElement {
+                  app.descendants(matching: .any).matching(identifier: id).firstMatch
+              }
+
+              private func label(_ value: String) -> XCUIElement {
+                  app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", value)).firstMatch
+              }
+
+              private func contains(_ value: String) -> XCUIElement {
+                  app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", value)).firstMatch
+              }
+
+              private func button(_ name: String) -> XCUIElement {
+                  let exact = app.buttons.matching(identifier: name).firstMatch
+                  return exact.exists ? exact : app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
+              }
+
+              private func wait(_ element: XCUIElement, seconds: TimeInterval = 8) -> Bool {
+                  element.waitForExistence(timeout: seconds)
+              }
+
+              @discardableResult
+              private func tap(_ element: XCUIElement, _ action: String, seconds: TimeInterval = 8) -> Bool {
+                  guard wait(element, seconds: seconds), element.isHittable, element.isEnabled else {
+                      log("action|\(action)|unavailable")
+                      return false
+                  }
+                  log("action|\(action)|tap|\(element.frame)")
+                  element.tap()
+                  return true
+              }
+
+              private func openMenu(_ id: String) {
+                  let target = item(id)
+                  let frame = target.frame
+                  let window = app.windows.firstMatch
+                  let bounds = window.frame
+                  if target.exists, !frame.isEmpty, bounds.width > 0, bounds.height > 0, bounds.contains(frame) {
+                      window.coordinate(withNormalizedOffset: .init(dx: (frame.midX - bounds.minX) / bounds.width,
+                                                                    dy: (frame.midY - bounds.minY) / bounds.height)).tap()
+                      log("action|\(id)|tap-coordinate|\(frame)")
+                  } else { tap(target, id) }
+              }
+
+              private func record(_ id: String, _ detail: String, _ present: Bool) {
+                  guard present else { log("uncovered|\(id)|\(detail)"); return }
+                  let key = large ? "large-" + id : id
+                  guard seen.insert(key).inserted else { return }
+                  let shot = XCUIScreen.main.screenshot()
+                  let attachment = XCTAttachment(screenshot: shot)
+                  attachment.name = "walk-\(key)"
+                  attachment.lifetime = .keepAlways
+                  add(attachment)
+                  log("capture|\(key)|\(detail)")
+              }
+
+              private func launch(_ scenario: String, largeText: Bool = false) {
+                  if app.state != .notRunning { app.terminate() }
+                  seen = []
+                  start = Date()
+                  large = largeText
+                  let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+                  let fixtures = source.appendingPathComponent("Fixtures").path
+                  XCTAssertTrue(FileManager.default.fileExists(atPath: fixtures), "Public synthetic fixtures unavailable")
+                  app.launchArguments = ["--ootd-ui-acceptance", scenario, "-AppleLanguages", "(zh-Hans)",
+                                         "-UIPreferredContentSizeCategoryName",
+                                         largeText ? "UICTContentSizeCategoryAccessibilityXXXL" : "UICTContentSizeCategoryL"]
+                  app.launchEnvironment["OOTD_ACCEPTANCE_FIXTURES"] = fixtures
+                  app.launch()
+                  let frame = app.windows.firstMatch.frame
+                  width = frame.width
+                  log("device|\(scenario)|window=\(frame)|large=\(largeText)")
+                  XCTAssertTrue(width == 375 || width == 390, "Actual logical width \(width)")
+                  tap(button("衣橱"), "wardrobe")
+              }
+
+              private func mixed() -> Bool {
+                  openMenu("add-photos-menu")
+                  return tap(button("测试图片 2"), "choose two simulated photos")
+              }
+
+              private func batchEntry() -> Bool {
+                  openMenu("closet-more-menu")
+                  let entry = app.menuItems.matching(NSPredicate(format: "label BEGINSWITH %@", "拍照批量删除")).firstMatch
+                  if entry.exists { return tap(entry, "batch-delete menu") }
+                  return tap(button("拍照批量删除"), "batch-delete menu")
+              }
+
+              private func scroll(_ direction: String, from: CGVector, to: CGVector) {
+                  let window = app.windows.firstMatch
+                  let start = window.coordinate(withNormalizedOffset: from)
+                  start.press(forDuration: 0.15, thenDragTo: window.coordinate(withNormalizedOffset: to))
+                  log("action|\(direction)|drag|\(from)|\(to)")
+              }
+
+              private func crop(_ id: String, _ offset: CGVector) {
+                  let target = item(id)
+                  guard wait(target, seconds: 2), target.isHittable else { log("action|drag \(id)|unavailable"); return }
+                  let before = target.frame
+                  let start = target.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.5))
+                  start.press(forDuration: 0.15, thenDragTo: start.withOffset(offset))
+                  log("action|drag \(id)|before=\(before)|after=\(target.frame)")
+              }
+
+              func testImportStates() {
+                  launch("batch-upload")
+                  record("a01", "衣橱入口", item("add-photos-menu").exists)
+                  openMenu("add-photos-menu")
+                  record("a02-source", "应用来源菜单，系统照片选择器另测", button("测试图片 2").exists)
+                  guard tap(button("测试图片 2"), "pick two fixture images") else { return }
+                  record("a04", "本机数件数", contains("正在数件数").exists)
+                  record("a05", "单件识别中", contains("识别中").exists)
+                  record("a06", "有框多件待拆分", contains("识别出").exists && item("import-split-0").exists)
+                  record("a11", "单件漏件提醒", wait(item("import-count-warning-1")))
+                  let save = item("ingest-save")
+                  guard tap(save, "show pending save reminder") else { return }
+                  record("a13", "部分保存提示", wait(button("先存其余")))
+                  guard tap(button("去拆分"), "open crop editor") else { return }
+                  let confirm = item("import-confirm-boxes")
+                  record("a12-zero", "零框，确认禁用", wait(confirm) && !confirm.isEnabled)
+                  guard tap(button("添加框"), "add crop") else { return }
+                  record("a07", "拆分框及编辑控件", item("crop-center").exists)
+                  crop("crop-corner-0", .init(dx: 20, dy: 30))
+                  crop("crop-corner-1", .init(dx: -14, dy: 24))
+                  crop("crop-corner-2", .init(dx: 23, dy: -18))
+                  crop("crop-corner-3", .init(dx: -18, dy: -20))
+                  crop("crop-center", .init(dx: 13, dy: 14))
+                  record("a07-after-drag", "四角及整框拖动之后", item("crop-center").exists)
+                  if tap(button("移除框"), "remove crop") { log("action|zero after remove|confirm_enabled=\(confirm.isEnabled)") }
+                  guard tap(button("添加框"), "add crop again"), tap(confirm, "confirm crop") else { return }
+                  record("a08", "多件识别中", contains("识别中").exists)
+                  let retry = item("import-retry-0")
+                  record("a12", "确认拆分后的识别失败", wait(retry))
+                  guard tap(retry, "retry split") else { return }
+                  let ready = app.buttons.matching(NSPredicate(format: "label == %@", "放进衣橱 2 件")).firstMatch
+                  record("a09", "拆分识别完，2 件可保存", wait(ready, seconds: 20))
+                  guard tap(ready, "save two"), wait(item("add-photos-menu"), seconds: 12) else { return }
+                  record("a15", "保存后返回衣橱", !item("ingest-save").exists)
+              }
+
+              func testImportExitAndAlbum() {
+                  launch("batch-upload")
+                  openMenu("add-photos-menu")
+                  if tap(button("从相册选"), "open system album", seconds: 3) {
+                      let cancel = button("取消")
+                      record("a02", "系统照片选择器", wait(cancel, seconds: 5))
+                      if !tap(cancel, "close album", seconds: 2) {
+                          tap(springboard.buttons["取消"], "close system album", seconds: 2)
+                      }
+                  }
+                  guard mixed(), wait(item("import-count-warning-1")) else { return }
+                  guard tap(item("ingest-close"), "request discard") else { return }
+                  record("a14", "放弃未保存内容确认", wait(button("放弃")))
+                  if tap(button("取消"), "retain draft") { log("action|retained draft|save_exists=\(item("ingest-save").exists)") }
+                  if tap(item("ingest-close"), "close again") { tap(button("放弃"), "discard draft") }
+              }
+
+              func testDeleteStates() {
+                  launch("batch-delete")
+                  guard batchEntry() else { return }
+                  record("b01", "批删入口", wait(button("测试图片 2")))
+                  if tap(button("拍照"), "check Simulator camera gate", seconds: 2) {
+                      record("b03-camera-limit", "模拟器相机能力提示", wait(contains("相机"), seconds: 4))
+                  }
+                  guard tap(button("测试图片 2"), "pick two simulated deletion photos") else { return }
+                  record("b04", "批删识别中", contains("识别中").exists)
+                  let retry = item("batch-retry-0")
+                  record("b07", "首图失败，待重试", wait(retry))
+                  let second = contains("照片 2 / 2")
+                  let before = second.frame
+                  guard tap(retry, "retry first photo") else { return }
+                  let a = item("batch-0-0-seed_black_coat_a")
+                  guard wait(a, seconds: 15) else { return }
+                  log("interaction|retry-layout|second_before=\(before)|second_after=\(second.frame)|first_candidate=\(a.frame)")
+                  let submit = item("batch-submit")
+                  record("b05", "候选默认未勾选", a.value as? String == "未勾选" && !submit.isEnabled)
+                  let more = item("batch-more-0-0")
+                  scroll("horizontal candidate scroll", from: .init(dx:0.83,dy:0.51), to: .init(dx:0.43,dy:0.51))
+                  record("b05-more", "候选横滑到更多", more.exists && more.isHittable)
+                  if tap(more, "open more", seconds: 2) {
+                      record("b10-more", "更多进入分类衣橱", wait(label("衣橱已有"), seconds: 4) && button("返回").exists)
+                      tap(button("返回"), "return from more", seconds: 4)
+                      scroll("reverse candidate scroll", from: .init(dx:0.43,dy:0.51), to: .init(dx:0.83,dy:0.51))
+                  }
+                  guard tap(a, "select first candidate", seconds: 3) else { return }
+                  scroll("vertical batch scroll", from: .init(dx:0.48,dy:0.73), to: .init(dx:0.48,dy:0.29))
+                  let firstHeader = contains("照片 1 / 2")
+                  log("interaction|sticky-headers|first=\(firstHeader.frame)|second=\(second.frame)")
+                  record("b15-two", "两张照片滚动后的序号位置", firstHeader.exists || second.exists)
+                  let manual = item("batch-manual-1")
+                  if !manual.isHittable { app.swipeUp() }
+                  if tap(manual, "manual pick for second photo", seconds: 3) {
+                      record("b10", "衣橱已有手动挑选", wait(item("batch-found-seed_black_coat_a")))
+                      if tap(item("batch-found-seed_black_coat_a"), "select same ID on second photo") {
+                          record("b06", "跨图选同件仍只移出 1 件", submit.label == "移出 1 件")
+                      }
+                  }
+                  if tap(button("关闭"), "request exit with selection", seconds: 2) {
+                      record("b12", "退出批量删除确认", wait(button("退出"), seconds: 4))
+                      tap(button("取消"), "retain deletion selection", seconds: 3)
+                  }
+                  guard tap(submit, "request final confirmation") else { return }
+                  let confirm = app.sheets.firstMatch.buttons["移出 1 件"]
+                  record("b11", "移出单件最终确认", wait(confirm, seconds: 5))
+                  let toast = contains("已移出衣橱")
+                  if tap(confirm, "commit removal") {
+                      record("b13", "已移出结果提示", wait(toast, seconds: 4))
+                      openMenu("closet-more-menu")
+                      let menu = app.menuItems.matching(NSPredicate(format: "label BEGINSWITH %@", "最近删除")).firstMatch
+                      let opened = menu.exists ? tap(menu, "open trash") : tap(button("最近删除"), "open trash")
+                      if opened {
+                          let restore = item("trash-restore-seed_black_coat_a")
+                          record("b14", "最近删除出现被移出单品", wait(restore))
+                          if tap(restore, "restore removed item") {
+                              if button("找回").exists { tap(button("找回"), "confirm restore", seconds: 3) }
+                              log("interaction|restore|old_restore_absent=\(!restore.exists)")
+                              record("b14-after-restore", "找回后原行消失", !restore.exists)
+                          }
+                      }
+                  }
+              }
+
+              func testLargeText() {
+                  launch("batch-upload", largeText: true)
+                  if mixed() {
+                      let warning = item("import-count-warning-1")
+                      if wait(warning) {
+                          log("interaction|large-type|warning=\(warning.frame)|save=\(item("ingest-save").frame)")
+                          record("a11", "大字体漏件提示和保存按钮", warning.exists)
+                      }
+                  }
+                  launch("batch-delete", largeText: true)
+                  if batchEntry() {
+                      record("b01", "大字体批删入口", wait(button("测试图片 2")))
+                      if tap(button("测试图片 2"), "large text batch selection"), wait(item("batch-retry-0")) {
+                          log("interaction|large-type|retry=\(item("batch-retry-0").frame)|submit=\(item("batch-submit").frame)")
+                          record("b07", "大字体失败及重试控件", item("batch-retry-0").exists)
+                      }
+                  }
+              }
+          }
+          SWIFT
+          command -v xcodegen >/dev/null || brew install xcodegen
+          xcodegen generate
+          xcodebuild test -project OOTD.xcodeproj -scheme OOTD -configuration Debug \
+            -only-testing:OOTDUITests/SimulatorWalkthrough -parallel-testing-enabled NO \
+            -destination "platform=iOS Simulator,id=$WALK_DEVICE" \
+            -resultBundlePath build/walkthrough/walkthrough.xcresult 2>&1 | tee build/walkthrough/walkthrough.log
+      - name: 导出真实状态与交互记录
+        if: ${{ !cancelled() }}
+        run: |
+          root=build/walkthrough
+          if [[ ! -d "$root/walkthrough.xcresult" ]]; then exit 0; fi
+          xcrun xcresulttool export attachments --path "$root/walkthrough.xcresult" --output-path "$root/export"
+          python3 - <<'PY'
+          import json,pathlib,re,shutil,struct
+          root=pathlib.Path("build/walkthrough")
+          exported=root/"export"
+          target=root/"states"
+          target.mkdir(exist_ok=True)
+          states={}
+          for test in json.loads((exported/"manifest.json").read_text()):
+              for a in test["attachments"]:
+                  name=a["suggestedHumanReadableName"]
+                  m=re.match(r"walk-((?:large-)?[ab]\d\d(?:-[a-z-]+)?)(?:[_-]0[_-]|\.)",name)
+                  source=exported/a["exportedFileName"]
+                  if not m or source.suffix.lower()!=".png": continue
+                  state=m[1]
+                  dest=target/(state+".png")
+                  assert not dest.exists(), f"Duplicate screenshot: {state}"
+                  shutil.copyfile(source,dest)
+                  states[state]=list(struct.unpack(">II",dest.read_bytes()[16:24]))
+          (root/"states.json").write_text(json.dumps(states,indent=2))
+          log=(root/"walkthrough.log").read_text(errors="replace")
+          (root/"interactions.txt").write_text("\n".join(l for l in log.splitlines() if "WALK|" in l))
+          print(json.dumps(states))
+          PY
+      - name: 上传双宽度走查证据
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ootd-walkthrough-${{ matrix.width }}
+          path: |
+            ios/build/walkthrough/device.json
+            ios/build/walkthrough/walkthrough.log
+            ios/build/walkthrough/walkthrough.xcresult/
+            ios/build/walkthrough/states/
+            ios/build/walkthrough/states.json
+            ios/build/walkthrough/interactions.txt
+          if-no-files-found: warn
+          retention-days: 7

@@ -5,6 +5,35 @@ import Foundation
 /// 拍合照删多件匹配（B3）：层兼容为必须；同色系优先加分（异色低置信不得默认勾选）；款式名相同/相近、版型相同依次加分；
 /// 得分并列即并列候选（全部列出、默认不勾、必须明确点选），唯一同色最高分才默认勾选。
 final class PhotoDeleteMatcherTests: XCTestCase {
+    func testManualCandidatesCrossUpperLayersAndRankWithoutColor() {
+        let items = [item("a", style: "牛仔裤", layers: ["bottom"]),
+                     item("b", style: "风衣"), item("c", style: "开衫", layers: ["mid"])]
+        for query in [piece("开衫"), piece("开衫", colorName: "", colorHex: "")] {
+            XCTAssertEqual(PhotoCandidateRanking.rank(query, items: items).map { $0.item.id }, ["c", "b"])
+        }
+        XCTAssertTrue(PhotoCandidateRanking.rank(piece("", colorName: "", colorHex: ""), items: items).isEmpty)
+        XCTAssertTrue(PhotoCandidateRanking.rank(piece("开衫", layers: []), items: items).isEmpty)
+        XCTAssertEqual(PhotoDeleteMatcher.match(piece: piece("开衫"), items: items).defaultItemId, "b")
+    }
+
+    func testManualCandidatesPreferCloserNamesThenRecentAdditions() {
+        var recent = item("z", style: "圆领毛衣")
+        recent.createdAt = Date(timeIntervalSince1970: 100)
+        let older = item("a", style: "圆领毛衣")
+        let distant = item("b", style: "宽松毛衣")
+        let order = PhotoCandidateRanking.rank(piece("圆领短款毛衣"), items: [older, distant, recent])
+        XCTAssertEqual(order.map { $0.item.id }, ["z", "a", "b"])
+    }
+
+    func testManualColorHintsAreLocalToRanking() {
+        XCTAssertEqual(PhotoCandidateRanking.colorGroups("浅米色"), ["米卡其系"])
+        XCTAssertEqual(PhotoCandidateRanking.colorGroups("浅粉色"), PhotoCandidateRanking.colorGroups("粉色", hex: "#ffb6c1"))
+        XCTAssertEqual(PhotoCandidateRanking.colorGroups("蓝白条纹"), ["蓝色系", "白色系"])
+        XCTAssertEqual(PhotoCandidateRanking.colorGroups("黑白格纹"), ["黑色", "白色系"])
+        XCTAssertTrue(PhotoCandidateRanking.colorGroups("未知").isEmpty)
+        XCTAssertNil(ColorEngine.presetName("浅粉色"))
+    }
+
     func testUnnamedIsManualEvenWhenSameColorUnique() throws {
         let items = [item("a", style: "大衣")]
         let blank = piece(" ")

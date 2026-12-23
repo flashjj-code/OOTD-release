@@ -1,5 +1,79 @@
 import Foundation
 
+/// 仅为手选清单排序。保留全部候选，不产生默认选中项。
+enum PhotoCandidateRanking {
+    struct Entry {
+        let item: WardrobeItem
+        let score: Int
+        let nameSimilarity: Double
+    }
+
+    private static let upper: Set<String> = ["outer", "mid", "inner"]
+
+    static func rank(_ piece: RecognizedPiece, items: [WardrobeItem], rawColor: String = "") -> [Entry] {
+        let original = Set(EngineLayers.normalize(piece.layers))
+        let layers = original.isDisjoint(with: upper) ? original : original.union(upper)
+        guard !layers.isEmpty else { return [] }
+        let style = piece.styleType.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = piece.colorName.isEmpty ? rawColor : piece.colorName
+        let colors = colorGroups(name, hex: piece.colorHex)
+        guard !style.isEmpty || !colors.isEmpty else { return [] }
+        var result = [Entry]()
+        for item in items where !layers.isDisjoint(with: item.layers) {
+            let sameLayer = !original.isDisjoint(with: item.layers)
+            let relation = PhotoDeleteMatcher.styleRelation(style, item.styleType)
+            let score: Int
+            if colors.isEmpty {
+                score = relation.rank * 2 + (sameLayer ? 1 : 0)
+            } else {
+                if layers.intersection(item.layers) == ["accessory"],
+                   MatcherEngine.accessoryGroup(style) != MatcherEngine.accessoryGroup(item.styleType) { continue }
+                let stylePoints = relation == .exact ? PhotoDeleteMatcher.exactStyleScore
+                    : relation == .close ? PhotoDeleteMatcher.closeStyleScore : 0
+                let matchesColor = !colors.isDisjoint(with: colorGroups(item.colorName, hex: item.colorHex))
+                score = stylePoints * 3 + (matchesColor ? 35 : 0) + (sameLayer ? 15 : 0)
+                    + (name == item.colorName ? 5 : 0)
+            }
+            result.append(Entry(item: item, score: score, nameSimilarity: similarity(style, item.styleType)))
+        }
+        return result.sorted { a, b in
+            if a.score != b.score { return a.score > b.score }
+            if a.nameSimilarity != b.nameSimilarity { return a.nameSimilarity > b.nameSimilarity }
+            return a.item.createdAt > b.item.createdAt
+        }
+    }
+
+    // 同分时用相邻字对的 Dice 系数，完全相同的款名优先。
+    private static func similarity(_ lhs: String, _ rhs: String) -> Double {
+        let a = lhs.lowercased().filter { !$0.isWhitespace }
+        let b = rhs.lowercased().filter { !$0.isWhitespace }
+        if a == b { return 1 }
+        let left = PhotoDeleteMatcher.bigrams(a)
+        let right = PhotoDeleteMatcher.bigrams(b)
+        guard !left.isEmpty, !right.isEmpty else { return 0 }
+        return 2 * Double(left.intersection(right).count) / Double(left.count + right.count)
+    }
+
+    /// 只给候选排序提供色系。多色花纹可匹配任一组成色，不生成虚构色值。
+    static func colorGroups(_ name: String, hex: String = "") -> Set<String> {
+        let stripped = name.replacingOccurrences(of: #"(条纹|格纹|格子|拼色|印花)$"#, with: "", options: .regularExpression)
+        let parts = stripped == name || ColorEngine.presetName(stripped) != nil ? [stripped] : stripped.map(String.init)
+        var groups = Set<String>()
+        for part in parts {
+            let base = String(part.drop(while: { "浅淡深亮暗".contains($0) }))
+            if let preset = ColorEngine.presetName(part) ?? ColorEngine.presetName(base) {
+                groups.insert(ColorEngine.groups[preset] ?? preset)
+            } else if ["粉", "粉色", "粉红", "粉红色"].contains(base) {
+                groups.insert("粉色系")
+            }
+        }
+        if groups.isEmpty, !name.isEmpty, let color = try? ColorEngine.color(name: name, hex: hex) {
+            groups.insert(ColorEngine.group(color))
+        }
+        return groups
+    }
+}
+
 /// 款式名与识别件的相近关系（拍合照删多件匹配用；只影响加分，不决定能否入围）。
 enum PhotoDeleteStyleRelation: String, Equatable, Sendable {
     case exact
@@ -170,7 +244,7 @@ enum PhotoDeleteMatcher {
         return !left.isDisjoint(with: bigrams(b))
     }
 
-    private static func bigrams(_ text: String) -> Set<String> {
+    fileprivate static func bigrams(_ text: String) -> Set<String> {
         let characters = Array(text)
         guard characters.count >= 2 else { return [] }
         var result = Set<String>()

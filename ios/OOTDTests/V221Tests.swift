@@ -103,6 +103,32 @@ final class V221Tests: XCTestCase {
     }
 
     @MainActor
+    func testMixedImportRemindsAboutZeroBoxesAndKeepsIncompleteRows() async throws {
+        let book = try makeBook()
+        let ingest = book.ingest
+        ingest.serviceOverride = mock
+        await ingest.prepare([], camera:fakeCameraImage())
+        let photo = try XCTUnwrap(ingest.prepared.first)
+        let model = WardrobeImport([photo,photo],service:mock)
+        let first = model.photos[0]
+        let second = model.photos[1]
+        first.split = true
+        first.phase = .pending
+        second.phase = .ready
+        second.one = ingest.drafts[0].item
+        XCTAssertEqual(model.reminder, "还有 1 张没拆分")
+        XCTAssertEqual(model.validCount, 1)
+        model.confirm(first)
+        XCTAssertEqual(first.phase, .pending)
+        first.boxes = [ImportPhoto.piece(box:CGRect(x:0,y:0,width:0.5,height:1))]
+        first.phase = .ready
+        XCTAssertEqual(model.reminder, "还有 1 件没填完")
+        first.phase = .failed
+        XCTAssertEqual(model.reminder, "还有 1 张识别失败")
+        XCTAssertEqual(model.validCount, 1)
+    }
+
+    @MainActor
     func testRecognizedLayersSurviveQuickSplitAndRestore() async throws {
         let book = try makeBook()
         let ingest = book.ingest
@@ -720,6 +746,14 @@ final class V221Tests: XCTestCase {
         XCTAssertNil(expired)
         Capture.timeout = false
         Capture.choice = nil
+        Capture.replies = [pair, "{}", "[]"]
+        let total = await client.wardrobePieceCount(image)
+        XCTAssertEqual(total, 2)
+        try checkRequest("glm-4v-flash", prompt: VisionPrompt.multi)
+        let badCount = await client.wardrobePieceCount(image)
+        let emptyCount = await client.wardrobePieceCount(image)
+        XCTAssertNil(badCount)
+        XCTAssertNil(emptyCount)
         for preset in VisionProviderPreset.all {
             let custom = CloudVisionClient(config: VisionConfig(enabled: true, provider: preset.id,
                 baseURL: preset.baseURL, model: "custom", apiKey: "sk-test"), session: session)
@@ -740,6 +774,9 @@ final class V221Tests: XCTestCase {
             try checkRequest("custom", prompt: VisionPrompt.legacySingle)
             XCTAssertEqual(Capture.lastURL?.host, URL(string: preset.baseURL)?.host)
             Capture.lastBody = nil
+            let skippedCount = await custom.wardrobePieceCount(image)
+            XCTAssertNil(skippedCount)
+            XCTAssertNil(Capture.lastBody)
             let skipped = await custom.confirmPhoto(jpeg: image, ids: ["a"])
             XCTAssertNil(skipped)
             XCTAssertNil(Capture.lastBody)

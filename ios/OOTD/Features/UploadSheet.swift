@@ -54,6 +54,7 @@ final class Ingest: ObservableObject {
     /// 本机「无人物的多件平铺」检测器：nil = 未启用（不做提示，只保留手动拆多件出口）。
     var multiFlatDetector: LocalMultiFlatDetector?
 
+    @Published private(set) var wardrobeImport: WardrobeImport?
     @Published var preparing = false
     @Published var saving = false
     @Published var mode = ""
@@ -104,6 +105,13 @@ final class Ingest: ObservableObject {
             guard !Task.isCancelled else { return }
             await operation()
         }
+    }
+
+    private func useBatch(_ service: VisionService) -> Bool {
+        #if DEBUG && targetEnvironment(simulator)
+        if AcceptanceFixture.scenario == "batch-upload" { return true }
+        #endif
+        return serviceOverride == nil && (service as? CloudVisionClient)?.usesPresetRouting == true
     }
 
     private func makeService() -> VisionService? {
@@ -227,6 +235,13 @@ final class Ingest: ObservableObject {
             return
         }
         prepared = result
+        if destination == .wardrobe, let service = makeService(), useBatch(service) {
+            let batch = WardrobeImport(result, service:service)
+            wardrobeImport = batch
+            preparing = false
+            batch.start()
+            return
+        }
         await recognizeDestination()
         guard current == session else { return }
         if destination == .wardrobe { await waitForSplitHint() }
@@ -715,6 +730,8 @@ final class Ingest: ObservableObject {
     private var capture: CaptureService { CaptureService(store: store, media: media) }
 
     func reset() {
+        wardrobeImport?.cancel()
+        wardrobeImport = nil
         recognitionTask?.cancel()
         recognitionTask = nil
         session = UUID()
@@ -751,7 +768,7 @@ final class Ingest: ObservableObject {
         prepared = []
     }
 
-    private static func garment(_ value: RecognizedGarment) -> Garment {
+    static func garment(_ value: RecognizedGarment) -> Garment {
         Garment(localKey: UUID().uuidString.lowercased(),
                 id: nil,
                 layer: nil,
@@ -1014,6 +1031,14 @@ struct UploadSheet: View {
     }
 
     var body: some View {
+        if let model = ingest.wardrobeImport {
+            WardrobeImportView(model:model)
+        } else {
+            existingForm
+        }
+    }
+
+    private var existingForm: some View {
         NavigationStack {
             VStack(spacing: 8) {
                 header

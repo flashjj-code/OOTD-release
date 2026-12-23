@@ -872,6 +872,83 @@ final class AcceptanceTests: XCTestCase {
     /// 清单 3 行（1 个识别件 = 1 行）；黑大衣行 2 个并列 chips（A/B）默认不勾；酒红/驼默认勾选；
     /// P4 第 2 轮 ①：点并列行整行/点「全选」必须跳过未决行（仍不勾），必须点具体 chip；改选 B 不增件；
     /// 勾选 A 后相似高亮 → 移出 3 件 → 最近删除多 3 件；成功后临时文件清零。
+    private func openMixedImport() {
+        launch("BatchImport","batch-upload")
+        tap(button("衣橱"),"wardrobe")
+        guard openAddMenuForDestination() != nil else { return }
+        tap(choice("测试图片 2"),"mix-two")
+        visible(element("import-count-warning-1"),"count-failure-notice")
+        XCTAssertEqual(element("import-count-warning-1").label,"可能有漏件，可打开一图多件")
+        XCTAssertEqual(element("pending-count").label,"1 张待拆分")
+        XCTAssertTrue(text("识别失败").exists)
+        XCTAssertEqual(element("ingest-save").label,"放进衣橱 1 件")
+    }
+
+    func testMixedImportEmptyBoxesRetryAndSave() {
+        openMixedImport()
+        tap(element("ingest-save"),"pending-warning")
+        tap(button("去拆分"),"go-to-split")
+        let confirm = element("import-confirm-boxes")
+        visible(confirm,"empty-confirm")
+        XCTAssertFalse(confirm.isEnabled)
+        tap(button("添加框"),"add")
+        XCTAssertTrue(confirm.isEnabled)
+        tap(button("移除框"),"remove")
+        XCTAssertFalse(confirm.isEnabled)
+        tap(button("添加框"),"re-add")
+        tap(confirm,"confirm-crop")
+        tap(element("import-retry-0"),"retry-split")
+        XCTAssertTrue(waitUntil(Wait.cards) { self.element("ingest-save").label == "放进衣橱 2 件" })
+        tap(element("ingest-save"),"save-two",toast:"已放进衣橱 · 2 件")
+        XCTAssertTrue(waitUntil(Wait.cards) { self.cards.count == 2 })
+    }
+
+    func testMixedImportSaveRestAndTurnOffSplit() {
+        openMixedImport()
+        tap(element("ingest-save"),"save-reminder")
+        tap(button("先存其余 1 件"),"save-rest")
+        visible(element("import-split-0"),"pending-kept")
+        XCTAssertFalse(element("ingest-save").isEnabled)
+        tap(toggleSwitch("import-toggle-0"),"force-single")
+        XCTAssertTrue(waitUntil(Wait.cards) { self.element("ingest-save").isEnabled })
+        XCTAssertFalse(element("import-count-warning-0").exists)
+        tap(element("ingest-close"),"discard")
+        tap(button("取消"),"keep-draft")
+        tap(element("ingest-close"),"close-again")
+        tap(button("放弃"),"discard-draft")
+        XCTAssertTrue(waitUntil(Wait.cards) { self.cards.count == 1 })
+    }
+
+    func testBatchDeleteManualRetryAndDeduplicate() {
+        launch("BatchDelete", "batch-delete")
+        tap(button("衣橱"), "wardrobe")
+        openClosetMenu("open-more")
+        tapClosetMenuItem("拍照批量删除", "open-batch")
+        tap(button("测试图片 2"), "choose-two")
+        let submit = element("batch-submit")
+        visible(element("batch-retry-0"), "only-first-failed")
+        XCTAssertFalse(submit.isEnabled)
+        XCTAssertFalse(element("delete-confirm-select-all").exists)
+        tap(element("batch-retry-0"), "retry-first")
+        let a = element("batch-0-0-seed_black_coat_a")
+        visible(a, "first-candidate")
+        XCTAssertEqual(a.value as? String, "未勾选")
+        tap(a, "select-one")
+        XCTAssertEqual(submit.label, "移出 1 件")
+        tap(element("batch-0-0-seed_black_coat_b"), "change-choice")
+        XCTAssertEqual(a.value as? String, "未勾选")
+        tap(element("batch-manual-1"), "manual-selection")
+        tap(element("batch-found-seed_black_coat_b"), "same-item-again")
+        XCTAssertEqual(submit.label, "移出 1 件")
+        tap(submit, "confirm-once")
+        tap(button("取消"), "keep-selection")
+        tap(submit, "confirm-again")
+        tap(app.sheets.firstMatch.buttons["移出 1 件"], "remove-deduplicated", toast:"已移出衣橱 · 1 件")
+        openClosetMenu("more-after-delete")
+        tapClosetMenuItem("最近删除", "open-trash")
+        visible(element("trash-restore-seed_black_coat_b"), "one-restorable")
+    }
+
     func testU6PhotoDeleteMulti() {
         launch("U6", "multi-delete")
         tap(button("衣橱"), "wardrobe")

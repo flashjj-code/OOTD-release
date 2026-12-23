@@ -53,6 +53,7 @@ struct CropOverlayView: View {
                 .frame(width:w,height:h).contentShape(Rectangle())
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("裁切框").accessibilityIdentifier("crop-center")
+                .accessibilityActions { movement(4) }
                 .highPriorityGesture(drag(4)).position(x:x+w/2,y:y+h/2)
             ForEach(0..<4,id:\.self) { corner in
                 Circle().fill(.white).frame(width:12,height:12)
@@ -60,11 +61,23 @@ struct CropOverlayView: View {
                     .frame(width:44,height:44).contentShape(Rectangle())
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel("裁切角 \(corner + 1)").accessibilityIdentifier("crop-corner-\(corner)")
+                    .accessibilityActions { movement(corner) }
                     .highPriorityGesture(drag(corner))
                     .position(x:x+(corner % 2 == 1 ? w : 0),y:y+(corner >= 2 ? h : 0))
             }
         }
     }
+    @ViewBuilder private func movement(_ corner:Int) -> some View {
+        Button("向左移动") { adjust(corner,-0.02,0) }
+        Button("向右移动") { adjust(corner,0.02,0) }
+        Button("向上移动") { adjust(corner,0,-0.02) }
+        Button("向下移动") { adjust(corner,0,0.02) }
+    }
+
+    private func adjust(_ corner:Int,_ dx:Double,_ dy:Double) {
+        piece.bbox = CropBox.move(piece.bbox ?? [],corner:corner,dx:dx,dy:dy)
+    }
+
     func drag(_ corner: Int) -> some Gesture {
         DragGesture(minimumDistance:0,coordinateSpace:.named("cropCanvas"))
             .onChanged { value in

@@ -194,6 +194,32 @@ struct CloudVisionClient: VisionService, Sendable {
         return result
     }
 
+    /// 只供默认智谱入库复核件数。使用已有整图提示，不替换或复用单件草稿。
+    func wardrobePieceCount(_ data: Data) async -> Int? {
+        guard usesPresetRouting, !Task.isCancelled,
+              let object = await completion(imageData: data, prompt: VisionPrompt.multi, timeout: 25),
+              !Task.isCancelled else { return nil }
+        switch WardrobeCount.parse(object) {
+        case .single: return 1
+        case .multiple(let count): return count
+        case nil: return nil
+        }
+    }
+
+    /// 只接收已确认且已裁切的编号拼图，不允许模型改变原框数量或次序。
+    func recognizeConfirmedGroup(_ image: Data, count: Int) async -> [RecognizedGarment?]? {
+        guard usesPresetRouting, (1...4).contains(count), !Task.isCancelled else { return nil }
+        let prompt = """
+        图片是已确认的\(count)个独立裁图，黑条白字为编号1至\(count)，从左到右、从上到下排列。
+        每格仅识别主体服饰，同款也分别输出，不能拆合或新增。只返回 JSON：
+        {"pieces":[{"index":1,"style_type":"具体中文款式","layers":["层键"],"color_name":"中文色名","color_hex":"#rrggbb"}]}
+        层键只选 outer、mid、inner、bottom、shoes、bag、accessory。不确定的编号留空。
+        """
+        guard let object = await completion(imageData: image, prompt: prompt, timeout: 25),
+              !Task.isCancelled else { return nil }
+        return confirmedGarments(object, count: count)
+    }
+
     func recognizeMulti(imageData: Data) async -> [RecognizedPiece]? {
         guard let primary = await initialMulti(imageData) else { return nil }
         return await completeMulti(primary, imageData: imageData)

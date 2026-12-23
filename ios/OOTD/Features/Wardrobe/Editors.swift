@@ -89,11 +89,13 @@ struct Editor<Content: View>: View {
 struct Fields: View {
     @Binding var item: Garment
     var section = ""
+    var showLayerHint = true
+    @ScaledMetric private var layerLabelSize: CGFloat = 11
     @EnvironmentObject var book: Catalog
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             if section.isEmpty || section == "功能层" {
-                if item.layer == nil && item.needsLayerConfirmation == true {
+                if showLayerHint && item.layer == nil && item.needsLayerConfirmation == true {
                     Text("请确认分层").note()
                 }
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 4), spacing: 6) {
@@ -109,9 +111,9 @@ struct Fields: View {
                                 item.layers = list
                             }
                         } label: {
-                            Text(labelFor(key)).font(Magazine.sans(11)).tracking(0.6)
+                            Text(labelFor(key)).font(Magazine.sans(layerLabelSize)).tracking(0.6)
                                 .foregroundStyle(selected ? Color.ink : Color.captionInk)
-                                .frame(maxWidth: .infinity, minHeight: 34)
+                                .frame(maxWidth: .infinity, minHeight: 44)
                                 .background(selected ? Color.card : Color.clear)
                                 .overlay(Rectangle().strokeBorder(selected ? Color.ink : Color.hairline, lineWidth: 1))
                                 .contentShape(Rectangle())

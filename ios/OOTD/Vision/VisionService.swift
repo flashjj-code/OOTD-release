@@ -130,6 +130,8 @@ struct RecognizedPiece: Equatable, Sendable {
     var priorMatch: PhotoMatchInput?
     /// 批删只本地化清单文案，候选匹配仍使用原款式。
     var photoDisplayStyle: String?
+    /// 与清洗后的行绑定，过滤和补问后仍对应原图这件。
+    var rawColorName: String = ""
 
     // 同名同色且高度重叠仅提示核对，原始行数和可编辑的行都保留。
     static func hasLikelyDuplicate(_ pieces: [RecognizedPiece]) -> Bool {
@@ -206,7 +208,36 @@ enum VisionFactory {
 
 // MARK: - 模型输出清洗
 
-/// 空款式但有层或颜色时仅保留待填稿，优先选用后续完整记录。
+func confirmedGarments(_ object: [String: Any], count: Int) -> [RecognizedGarment?] {
+    guard (1...4).contains(count) else { return [] }
+    let rows = visionGarmentRows([object], unfiltered: true)
+    var output = [RecognizedGarment?](repeating: nil, count: count)
+    var seen = Set<Int>()
+    for row in rows {
+        guard let raw = row["index"], let index = Int(String(describing: raw)), (1...count).contains(index) else { continue }
+        if let number = raw as? NSNumber, String(cString: number.objCType) == "c" { continue }
+        output[index - 1] = seen.insert(index).inserted ? editableGarment(row) : nil
+    }
+    return output
+}
+
+enum WardrobeCount: Equatable, Sendable {
+    case single(RecognizedGarment)
+    case multiple(Int)
+
+    static func parse(_ raw: [String: Any]) -> Self? {
+        let root = normalizedVisionObject(raw)
+        guard let rows = root["pieces"] as? [Any], !rows.isEmpty else { return nil }
+        let garments = visionGarmentRows(rows, unfiltered: true)
+        let valid = garments.compactMap { editableGarment($0) }
+        guard !valid.isEmpty else { return nil }
+        if valid.count > 1 { return .multiple(valid.count) }
+        guard garments.count == 1, (raw[visionSourceHint] as? Int ?? 1) == 1,
+              let garment = sanitizeGarment(raw) else { return nil }
+        return .single(garment)
+    }
+}
+
 func sanitizeGarment(_ raw: [String: Any]) -> RecognizedGarment? {
     sanitizeGarment(raw, keepPartial: true)
 }
@@ -487,7 +518,8 @@ func sanitizePieces(_ raw: [String: Any], keepPartial: Bool, photoDelete: Bool =
                                       colorHex: item.colorHex,
                                       bbox: box ?? [], sourceCount: sourceCount,
                                       needsLayerConfirmation: item.needsLayerConfirmation,
-                                      priorMatch: priorMatch))
+                                      priorMatch: priorMatch,
+                                      rawColorName: keepPartial ? plainText(row["color_name"]) ?? "" : ""))
         if pieces.count >= 12 { break }
     }
     return pieces.isEmpty ? nil : pieces

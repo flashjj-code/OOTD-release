@@ -437,6 +437,29 @@ final class DestinationTests: XCTestCase {
 
     // MARK: - 本机多件平铺判定（复审 ②）
 
+    func testForegroundBoxesRespectMaskStrideAndSparseLabels() {
+        let bytes: [UInt8] = [0, 7, 7, 0, 99, 99,
+                              1, 0, 7, 0, 99, 99]
+        bytes.withUnsafeBufferPointer { labels in
+            let boxes = ForegroundGeometry.boxes(labels: labels, width: 4, height: 2, bytesPerRow: 6)
+            XCTAssertEqual(boxes, [CGRect(x: 0, y: 0.5, width: 0.25, height: 0.5),
+                                   CGRect(x: 0.25, y: 0, width: 0.5, height: 1)])
+            XCTAssertTrue(ForegroundGeometry.boxes(labels: labels, width: 4, height: 3, bytesPerRow: 6).isEmpty)
+            XCTAssertTrue(ForegroundGeometry.boxes(labels: labels, width: 4, height: 2, bytesPerRow: 3).isEmpty)
+        }
+    }
+
+    func testOnlyNearbySimilarFootwearIsPairedOnce() {
+        let left = CGRect(x: 0, y: 0.2, width: 0.1, height: 0.3)
+        let right = left.offsetBy(dx: 0.12, dy: 0)
+        let far = left.offsetBy(dx: 0.7, dy: 0)
+        let small = CGRect(x: 0.1, y: 0.2, width: 0.04, height: 0.08)
+        let boxes = [left, right, far, small]
+        XCTAssertEqual(ForegroundGeometry.pairingShoes(boxes, footwear: [0, 2, 3]), boxes)
+        XCTAssertEqual(ForegroundGeometry.pairingShoes(boxes, footwear: [0, 1, 2, 3]),
+                       [left.union(right), far, small])
+    }
+
     func testMultiFlatGeometryCountsIndependentClusters() {
         let left = CGRect(x: 0.02, y: 0.1, width: 0.2, height: 0.2)
         let right = CGRect(x: 0.6, y: 0.1, width: 0.2, height: 0.2)
