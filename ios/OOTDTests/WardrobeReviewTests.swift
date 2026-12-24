@@ -300,13 +300,14 @@ final class WardrobeReviewTests: XCTestCase {
     func testSinglePromptAndPairCount() {
         XCTAssertFalse(VisionPrompt.single.contains("先观察肩部"))
         XCTAssertFalse(VisionPrompt.legacySingle.contains("袖子"))
-        for style in ["休闲鞋","短靴","皮手套"] {
+        for style in ["休闲鞋","短靴","皮手套","耳环","袜子","耳钉"] {
             let a = ["style":style,"color":"淡紫色","layer":style == "皮手套" ? "accessory":"shoes"]
             let b = a.merging(["color":"白色"]) { _,second in second }
             let two:[String:Any] = ["pieces":[a,a]]
             guard case .single = WardrobeCount.parse(two) else { XCTFail(); return }
             XCTAssertEqual(WardrobeCount.parse(["pieces":[a,b]]),.multiple(2))
             XCTAssertEqual(WardrobeCount.parse(["pieces":[a,a,a]]),.multiple(3))
+            XCTAssertEqual(WardrobeCount.parse(["pieces":[a,a,["style":"衬衫","color":"白色"]]]),.multiple(2))
             XCTAssertEqual(WardrobeCount.parse(["pieces":[a,a],visionSourceHint:3]),.multiple(2))
         }
     }
@@ -388,6 +389,67 @@ final class WardrobeReviewTests: XCTestCase {
             XCTAssertEqual(sanitizePieces(root)?.count,n)
             XCTAssertEqual(OutfitDraft(root)?.look.sourceCount,n)
         }
+    }
+
+    func testCoverallsAreNamedButDescriptionsAreNot() {
+        for name in ["连体工作服","连体工装服","连身防护服","军绿色拼接","整套"] {
+            let draft = OutfitDraft(["slots":[["style":name,"layer":"bottom","color":"黑色"]]])
+            XCTAssertEqual(draft?.look.slots.first?.styleType, name.hasSuffix("服") ? name : "")
+        }
+    }
+
+    func testVisionCustomColorsCanBeSaved() throws {
+        for name in ["黄色","浅绿色","淡紫色","Light-Purple","DARK green","未知、黄色","蓝白格纹","maroon"] {
+            let g = try XCTUnwrap(sanitizeGarment(["style":"衬衫","color":name,"layer":"inner"]))
+            XCTAssertFalse(g.colorName.isEmpty)
+            XCTAssertFalse(g.colorName.first?.isASCII == true)
+            _ = try ColorEngine.color(name:g.colorName,hex:g.colorHex)
+        }
+        XCTAssertEqual(sanitizeGarment(["style":"衬衫","layer":"inner"])?.colorName,"")
+    }
+
+    func testOuterwearRanksAfterExactAndBeforeHoodies() {
+        func item(_ style:String) -> WardrobeItem {
+            WardrobeItem(id:style,styleType:style,colorName:style == "连帽外套" ? "白色":"黑色",
+                colorHex:style == "连帽外套" ? "#ffffff":"#000000",mappedPresetColor:nil,fit:"",layers:["outer"],
+                originalImagePath:"",previewImagePath:"",thumbImagePath:"",cutoutStatus:"",
+                createdAt:.distantPast,updatedAt:.distantPast)
+        }
+        let piece = RecognizedPiece(layers:["outer"],styleType:"连帽外套",fit:"",colorName:"黑色",colorHex:"#000000",bbox:[])
+        let order = PhotoCandidateRanking.rank(piece,items:["连帽卫衣","雨衣","连帽外套"].map(item))
+        XCTAssertEqual(order.map { $0.item.id },["连帽外套","雨衣","连帽卫衣"])
+    }
+
+    func testOnlyAdjacentMatchingPairsMerge() {
+        for name in ["耳环","短袜","运动鞋","短靴","手套"] {
+            let a = RecognizedPiece(layers:["accessory"],styleType:name,fit:"",colorName:"黑色",
+                                    colorHex:"#000000",bbox:[0.1,0.2,0.1,0.25],sourceCount:2)
+            var b = a
+            b.bbox[0] = 0.21
+            XCTAssertEqual(PhotoDeleteBatch.photoList([a,b]).pieces.count,1)
+            XCTAssertEqual(PhotoDeleteBatch.photoList([a,b],organize:false).pieces.count,2)
+            XCTAssertEqual(PhotoDeleteBatch.photoList([a,b,b]).pieces.count,3)
+            XCTAssertEqual(PhotoDeleteBatch.photoList([a,b,a,b]).pieces.count,4)
+            b.layers = ["bag"]
+            XCTAssertEqual(PhotoDeleteBatch.photoList([a,b]).pieces.count,2)
+            b.layers = a.layers
+            b.colorName = "白色"
+            XCTAssertEqual(PhotoDeleteBatch.photoList([a,b]).pieces.count,2)
+            b.colorName = a.colorName
+            b.bbox[0] = 0.7
+            XCTAssertEqual(PhotoDeleteBatch.photoList([a,b]).pieces.count,2)
+        }
+    }
+
+    func testCountCategoriesIgnoreColorAndCompareAccessoryKinds() throws {
+        func category(_ name:String) throws -> String? {
+            WardrobeCount.category(try XCTUnwrap(sanitizeGarment(["style":name,"color":"白色"])))
+        }
+        XCTAssertEqual(try category("皮带"),try category("腰带"))
+        XCTAssertNotEqual(try category("皮带"),try category("耳环"))
+        XCTAssertEqual(try category("衬衫"),try category("夹克"))
+        XCTAssertEqual(try category("长裤"),try category("短裙"))
+        XCTAssertNotEqual(try category("连体工作服"),try category("长裤"))
     }
 
     func testCountValidation() {

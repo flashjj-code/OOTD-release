@@ -16,6 +16,7 @@ final class WardrobeReview {
     private let image: Data
     private let service: VisionService
     private let detect: @Sendable (Data) async throws -> [CGRect]
+    private let counter: CloudVisionClient?
     private let recount: (@Sendable (Data) async -> Int?)?
     private var singleOnly = false
     private var countedOne = false
@@ -28,12 +29,13 @@ final class WardrobeReview {
 
     init(image: Data, service: VisionService,
          detect: @escaping @Sendable (Data) async throws -> [CGRect],
-         delay: Duration = .seconds(5),
+         delay: Duration = .seconds(5), counter: CloudVisionClient? = nil,
          recount: (@Sendable (Data) async -> Int?)?) {
         self.image = image
         self.service = service
         self.detect = detect
         self.delay = delay
+        self.counter = counter
         self.recount = recount
     }
 
@@ -41,15 +43,14 @@ final class WardrobeReview {
 
     #if canImport(Vision)
     convenience init(image: Data, service: VisionService) {
-        let count: (@Sendable (Data) async -> Int?)?
+        let counter: CloudVisionClient?
         if Self.recountEnabled, let cloud = service as? CloudVisionClient, cloud.usesPresetRouting {
             // 独立诊断状态，计数失败不能覆盖单件失败阶段。
-            let isolated = CloudVisionClient(config: cloud.config, session: cloud.session)
-            count = { await isolated.wardrobePieceCount($0) }
-        } else { count = nil }
+            counter = CloudVisionClient(config: cloud.config, session: cloud.session)
+        } else { counter = nil }
         self.init(image: image, service: service, detect: { data in
             return try await Task.detached(priority: .userInitiated) { try ForegroundBoxes.detect(data) }.value
-        }, recount: count)
+        }, counter: counter, recount: nil)
         if (service as? CloudVisionClient)?.usesPresetRouting != true { singleOnly = true }
     }
     #endif
@@ -98,13 +99,25 @@ final class WardrobeReview {
         let single = Task { await service.recognizeSingle(imageData: data) }
         singleJob = single
         let count: Task<Int?, Never>?
-        if !singleOnly, !countedOne, let recount {
-            count = Task {
-                guard !Task.isCancelled else { return nil }
-                if let n = await recount(data), n > 0 { return n }
-                do { try await Task.sleep(for: delay) } catch { return nil }
-                guard !Task.isCancelled else { return nil }
-                return await recount(data)
+        if !singleOnly, !countedOne, counter != nil || recount != nil {
+            count = Task { [counter, recount] in
+                for attempt in 0...1 {
+                    if attempt == 1 {
+                        do { try await Task.sleep(for: delay) } catch { return nil }
+                    }
+                    guard !Task.isCancelled else { return nil }
+                    guard let counter else {
+                        if let n = await recount?(data), n > 0 { return n }
+                        continue
+                    }
+                    guard let answer = await counter.wardrobeCount(data) else { continue }
+                    // 两路已并发启动。计数先返回也要保留单件，才能比较品类。
+                    guard let item = await single.value, let category = WardrobeCount.category(item),
+                          !answer.categories.isEmpty, !answer.categories.contains(category) else { return answer.number }
+                    guard !Task.isCancelled else { return nil }
+                    return await counter.wardrobeCount(data, thinking:true)?.number
+                }
+                return nil
             }
         } else { count = nil }
         countJob = count

@@ -52,6 +52,17 @@ final class AcceptanceTests: XCTestCase {
         continueAfterFailure = false
     }
 
+    override func tearDownWithError() throws {
+        let tracked = ["testBatchRetryKeepsVisiblePhotoTwoRow", "testBatchMoreReturnsToSameRowAfterRetry",
+                       "testRetryDuringCandidatePanAndStationaryHold"].contains { name.contains($0) }
+        if tracked {
+            let submit = app.descendants(matching: .any).matching(identifier: "batch-submit").firstMatch
+            let value = app.state == .runningForeground && submit.exists ? (submit.value as? String ?? "<non-string>") : "<unavailable>"
+            print("[BATCH-SUBMIT-RAW] \(name) | \(value)")
+        }
+        try super.tearDownWithError()
+    }
+
     func testS1ARetryDialogCancelAndAbandon() {
         launch("S1A", "failure")
         add()
@@ -991,6 +1002,21 @@ final class AcceptanceTests: XCTestCase {
         XCTAssertTrue(waitUntil(Wait.cards) { self.cards.count == 1 })
     }
 
+    private func assertRetryFrames(file: StaticString = #filePath, line: UInt = #line) {
+        let report = element("batch-submit").value as? String ?? ""
+        print("[BATCH-SUBMIT-RAW] \(name) | \(report)")
+        let fields = report.split(separator:"|")
+        guard fields.count == 5, fields[0] == "row-1-1",
+              let before = Int(fields[1]), let after = Int(fields[2]),
+              let maximum = Double(fields[3]), let movingUpdates = Int(fields[4]) else {
+            return XCTFail("缺少逐帧记录 \(report)", file:file, line:line)
+        }
+        XCTAssertGreaterThanOrEqual(before, 2, report, file:file, line:line)
+        XCTAssertGreaterThanOrEqual(after, 2, report, file:file, line:line)
+        XCTAssertLessThanOrEqual(maximum, 2, report, file:file, line:line)
+        XCTAssertEqual(movingUpdates, 0, report, file:file, line:line)
+    }
+
     func testBatchRetryKeepsVisiblePhotoTwoRow() {
         launch("RetryAnchor","batch-anchor")
         tap(button("衣橱"),"wardrobe")
@@ -1021,6 +1047,7 @@ final class AcceptanceTests: XCTestCase {
         XCTAssertTrue(waitUntil(0.5) { self.isPlacedAndHittable(row, in:viewport) && abs(row.frame.minY-y) <= 2 })
         XCTAssertEqual(row.frame.minY,y,accuracy:2)
         XCTAssertEqual(element("batch-submit").label,"移出 1 件")
+        assertRetryFrames()
     }
 
     func testBatchMoreReturnsToSameRowAfterRetry() {
@@ -1085,6 +1112,7 @@ final class AcceptanceTests: XCTestCase {
         XCTAssertTrue(text("点选要移出衣橱的").exists)
         XCTAssertTrue(isPlacedAndHittable(selected, in:viewport))
         XCTAssertEqual(selected.value as? String,"已勾选")
+        assertRetryFrames()
     }
 
     func testRetryWhileReturningToTopKeepsFirstPhotoInPlace() {
@@ -1149,6 +1177,7 @@ final class AcceptanceTests: XCTestCase {
             }
             XCTAssertTrue(waitUntil(3) { self.text("点选要移出衣橱的").exists && self.isPlacedAndHittable(row, in:viewport) && abs(row.frame.minY-y) <= 2 })
             XCTAssertEqual(row.frame.minY,y,accuracy:2)
+            assertRetryFrames()
             app.terminate()
         }
     }

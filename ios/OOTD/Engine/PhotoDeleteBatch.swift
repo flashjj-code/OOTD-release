@@ -85,14 +85,15 @@ final class PhotoDeleteBatch {
             states[index] = .failed(service.lastFailureStage)
             return
         }
-        let list = Self.photoList(pieces, organize:(service as? CloudVisionClient)?.usesPresetRouting == true)
+        let preset = (service as? CloudVisionClient)?.usesPresetRouting == true
+        let list = Self.photoList(pieces, organize:preset)
         guard !list.pieces.isEmpty else {
             states[index] = .failed(service.lastFailureStage)
             return
         }
         if list.possibleOmissions { possibleOmissions.insert(index) }
         states[index] = .ready(list.pieces.map { piece in
-            let ranked = PhotoCandidateRanking.rank(piece, items: items, rawColor: piece.rawColorName)
+            let ranked = PhotoCandidateRanking.rank(piece, items: items, rawColor: piece.rawColorName, preset: preset)
             return Row(piece: piece, candidates: ranked.prefix(15).map { $0.item.id })
         })
     }
@@ -103,33 +104,37 @@ final class PhotoDeleteBatch {
         let filtered = organize ? pieces.filter {
             !["毯子","毛毯","地毯","床单","沙发","椅子","桌子"].contains($0.styleType)
         } : pieces
-        let rows = organize ? mergingGloves(filtered) : filtered
+        let rows = organize ? mergingPairs(filtered) : filtered
         // 合并前的两行都已识别。背景过滤和重复框仍沿用原提示规则。
         let missing = filtered.count < (rows.first?.sourceCount ?? 0)
         return (rows, missing || RecognizedPiece.hasLikelyDuplicate(rows))
     }
 
-    private static func mergingGloves(_ pieces:[RecognizedPiece]) -> [RecognizedPiece] {
+    private static func mergingPairs(_ pieces:[RecognizedPiece]) -> [RecognizedPiece] {
         var rows = pieces
-        let gloves = rows.indices.filter { rows[$0].styleType.hasSuffix("手套") }
-        guard gloves.count == 2 else { return rows }
-        let i = gloves[0], j = gloves[1]
-        let a = rows[i], b = rows[j]
-        let color = a.colorName.isEmpty ? a.rawColorName : a.colorName
-        let other = b.colorName.isEmpty ? b.rawColorName : b.colorName
-        guard a.styleType == b.styleType, !color.isEmpty, color == other,
-              a.bbox.count == 4, b.bbox.count == 4 else { return rows }
-        let x = a.bbox, y = b.bbox
-        // 只合并并排、大小相近、边缘相接的两只窄框，隔开或已有成双宽框时保留。
-        let width = min(x[2],y[2]), height = min(x[3],y[3])
-        let gap = max(x[0],y[0]) - min(x[0]+x[2],y[0]+y[2])
-        guard width > 0, height > 0, max(x[2],y[2]) <= width * 1.4,
-              max(x[3],y[3]) <= height * 1.25, max(x[2],y[2]) < height * 0.6,
-              abs(x[1]-y[1]) <= height * 0.2, abs(gap) <= width * 0.25 else { return rows }
-        let left = min(x[0],y[0]), top = min(x[1],y[1])
-        rows[i].bbox = [left,top,max(x[0]+x[2],y[0]+y[2])-left,max(x[1]+x[3],y[1]+y[3])-top]
-        rows.remove(at:j)
-        return rows
+        let groups = Dictionary(grouping:pieces.indices) { WardrobeCount.pairKind(pieces[$0].styleType) }
+        var removed = Set<Int>()
+        for (kind, indices) in groups where kind != nil && indices.count == 2 {
+            let i = indices[0], j = indices[1]
+            let a = rows[i], b = rows[j]
+            let style = WardrobeCount.pairStyle(a.styleType)
+            guard style == WardrobeCount.pairStyle(b.styleType),
+                  !a.layers.isEmpty, a.layers == b.layers,
+                  !a.colorName.isEmpty, a.colorName == b.colorName,
+                  a.bbox.count == 4, b.bbox.count == 4 else { continue }
+            let x = a.bbox, y = b.bbox
+            // 只合并并排、大小相近、边缘相接的两只窄框，隔开或已有成双宽框时保留。
+            let width = min(x[2],y[2]), height = min(x[3],y[3])
+            let gap = max(x[0],y[0]) - min(x[0]+x[2],y[0]+y[2])
+            guard width > 0, height > 0, max(x[2],y[2]) <= width * 1.4,
+                  max(x[3],y[3]) <= height * 1.25, max(x[2],y[2]) < height * (kind == "earring" ? 1.1 : 0.8),
+                  abs(x[1]-y[1]) <= height * 0.2, abs(gap) <= width * 0.25 else { continue }
+            let left = min(x[0],y[0]), top = min(x[1],y[1])
+            rows[i].bbox = [left,top,max(x[0]+x[2],y[0]+y[2])-left,max(x[1]+x[3],y[1]+y[3])-top]
+            rows[i].styleType = style
+            removed.insert(j)
+        }
+        return rows.indices.compactMap { removed.contains($0) ? nil : rows[$0] }
     }
 
     func select(photo: Int, row: Int, itemID: String?) {

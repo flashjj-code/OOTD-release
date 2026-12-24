@@ -50,7 +50,7 @@ enum VisionPrompt {
     static let single = "只识别最主要的一件服饰，pieces 只放这一件。style_type 必填，用中文写真实款式。" + pieceFormat
     private static let scan = "从左到右、从上到下扫描全图，逐件输出，最多12件。左右鞋为一双，合并成一件并用一个框包住两只鞋。款式用中文。复查下装（裤、裙）、鞋、包和配饰，尤其别漏掉深色衣物。"
     static let multi = scan + pieceFormat
-    static let count = "只数实际展示或穿戴的服饰。一双鞋或一双手套各算一件，左右合并。忽略家具、毯子、背景和道具。" + multi
+    static let count = "只数实际展示或穿戴的服饰。一双鞋、一双手套、一双袜子、一对耳环等成对物品各算一件，左右合并。同一件的不同颜色、图案和部件不拆开计数。忽略家具、毯子、背景和道具。" + multi
     static let localizedMulti = """
     找出前景展示的每件服饰、鞋包和配饰，忽略背景和边缘仅露局部的杂物。相同款式分开列，成双的鞋算一件。最多12件。
     只返回 JSON 数组，每项必填 style_type（具体中文款式）、color_name（中文颜色）、layer（\(layerList) 选一）、bbox_2d（整图左上为原点，千分坐标 [xmin,ymin,xmax,ymax]，框紧贴整件）。不要解释。
@@ -200,13 +200,18 @@ struct CloudVisionClient: VisionService, Sendable {
 
     /// 只供默认智谱入库复核件数。使用已有整图提示，不替换或复用单件草稿。
     func wardrobePieceCount(_ data: Data) async -> Int? {
+        await wardrobeCount(data)?.number
+    }
+
+    func wardrobeCount(_ data: Data, thinking: Bool = false) async -> (number: Int, categories: Set<String>)? {
         guard usesPresetRouting, !Task.isCancelled,
-              let object = await completion(imageData: data, prompt: VisionPrompt.count, timeout: 25),
-              !Task.isCancelled else { return nil }
-        switch WardrobeCount.parse(object) {
-        case .single: return 1
-        case .multiple(let count): return count
-        case nil: return nil
+              let object = await completion(imageData: data, prompt: thinking ? VisionPrompt.localizedMulti : VisionPrompt.count,
+                                            timeout: 25, thinking: thinking),
+              !Task.isCancelled, let answer = WardrobeCount.inspect(object),
+              !thinking || !answer.categories.isEmpty else { return nil }
+        switch answer.result {
+        case .single: return (1, answer.categories)
+        case .multiple(let count): return (count, answer.categories)
         }
     }
 

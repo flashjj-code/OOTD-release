@@ -6,13 +6,15 @@ enum PhotoCandidateRanking {
         let item: WardrobeItem
         let score: Int
         let nameSimilarity: Double
+        let exactOuterwear: Bool
     }
 
     private static let upper: Set<String> = ["outer", "mid", "inner"]
 
     // 先识别整件和复合词。只用于手选排序，不改变原衣橱数据或旧自动匹配。
-    private static func family(_ style: String) -> String? {
-        let name = localizedStyle(style)
+    private static func family(_ style: String, preset: Bool) -> String? {
+        let name = localizedStyle(style, preset: preset)
+        if preset && RecognizedLook.coverall(name) { return "jumpsuit" }
         for (key, terms) in [
             ("dress","连衣裙 衬衫裙 长袍 连身裙 背带裙 吊带裙 礼服裙"),
             ("jumpsuit","连身裤 连体裤 背带裤"),
@@ -25,6 +27,9 @@ enum PhotoCandidateRanking {
         ] {
             if terms.split(separator:" ").contains(where:{ name.hasSuffix(String($0)) }) { return key }
         }
+        if preset && ["外套","外衣","风衣","雨衣","冲锋衣","大衣","皮衣","防晒衣","茄克"].contains(where:name.hasSuffix) {
+            return "coat"
+        }
         return nil
     }
 
@@ -34,7 +39,7 @@ enum PhotoCandidateRanking {
         case "backpack","carry","bag": return "bag"
         case "skirt","pants": return "bottom"
         case "dress","jumpsuit": return family
-        case "shirt","sweater","tee","jacket": return "top"
+        case "shirt","sweater","tee","jacket","coat": return "top"
         default: return nil
         }
     }
@@ -52,21 +57,25 @@ enum PhotoCandidateRanking {
         return domains.count == 1 ? domains.first : nil
     }
 
-    static func rank(_ piece: RecognizedPiece, items: [WardrobeItem], rawColor: String = "") -> [Entry] {
+    static func rank(_ piece: RecognizedPiece, items: [WardrobeItem], rawColor: String = "", preset: Bool = true) -> [Entry] {
         let original = Set(EngineLayers.normalize(piece.layers))
         let layers = original.isDisjoint(with: upper) ? original : original.union(upper)
         let style = piece.styleType.trimmingCharacters(in: .whitespacesAndNewlines)
-        let kind = family(style)
+        let kind = family(style, preset: preset)
         let group = category(kind)
         let onePiece = group == "dress" || group == "jumpsuit"
         guard !layers.isEmpty || onePiece, let domain = domain(kind, piece.layers) else { return [] }
         let name = piece.colorName.isEmpty ? rawColor : piece.colorName
-        let colors = colorGroups(name, hex: piece.colorHex)
+        // 清单的自定义色可能只有色名，补出的色值不能作为实测色差证据。
+        let hex = preset && !rawColor.isEmpty && ColorEngine.palette[name] == nil ? "" : piece.colorHex
+        let colors = colorGroups(name, hex: hex)
+        let outerwear = kind == "jacket" || kind == "coat"
         guard !style.isEmpty || !colors.isEmpty else { return [] }
         var result = [Entry]()
         for item in items {
-            let other = family(item.styleType)
+            let other = family(item.styleType, preset: preset)
             let sameKind = kind != nil && kind == other
+            let relatedCoat = outerwear && (other == "jacket" || other == "coat")
             guard Self.domain(other,item.layers) == domain else { continue }
             let sameLayer = !original.isDisjoint(with: item.layers)
             let relation = PhotoDeleteMatcher.styleRelation(style, item.styleType)
@@ -88,19 +97,23 @@ enum PhotoCandidateRanking {
             if domain == "accessory" && MatcherEngine.accessoryGroup(style) != MatcherEngine.accessoryGroup(item.styleType) {
                 adjusted -= 60
             }
+            // 跨外衣子类时，「外套」两字和同类证据只取一次。
+            if relatedCoat && !sameKind && relation == .none { adjusted += familyBonus }
             if sameKind {
                 // 近称应排在只有同色、同层的候选之前。保留原同名和相似度优势。
                 adjusted += familyBonus
                 if relation == .none && !["pants","shoes","bag"].contains(kind ?? "") { adjusted += synonymBonus }
             }
-            if !colors.isEmpty, !piece.colorHex.isEmpty, ColorEngine.rgb(piece.colorHex) != nil,
+            if !colors.isEmpty, !hex.isEmpty, ColorEngine.rgb(hex) != nil,
                ColorEngine.rgb(item.colorHex) != nil {
-                let distance = ColorEngine.ciede2000(piece.colorHex,item.colorHex)
+                let distance = ColorEngine.ciede2000(hex,item.colorHex)
                 adjusted += Int(max(-8, min(colorBonus, colorBonus - distance / 2)))
             }
-            result.append(Entry(item: item, score: adjusted, nameSimilarity: similarity(style, item.styleType)))
+            result.append(Entry(item: item, score: adjusted, nameSimilarity: similarity(style, item.styleType),
+                                exactOuterwear: preset && outerwear && relation == .exact))
         }
         return result.sorted { a, b in
+            if a.exactOuterwear != b.exactOuterwear { return a.exactOuterwear }
             if a.score != b.score { return a.score > b.score }
             if a.nameSimilarity != b.nameSimilarity { return a.nameSimilarity > b.nameSimilarity }
             return a.item.createdAt > b.item.createdAt

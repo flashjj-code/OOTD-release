@@ -43,7 +43,7 @@ struct BatchPosition {
     mutating func cancel() { origins.removeAll() }
 
     mutating func consume(height: CGFloat, offsetY: CGFloat, adjustedTop: CGFloat,
-                          interacting: Bool = false) -> CGFloat? {
+                          interacting: Bool = false, pinned: CGFloat = 48) -> CGFloat? {
         let distance = offsetY + adjustedTop
         // 回弹越过顶端时继续等。停在真实顶端才丢弃整批补偿，下一次滚动不再补。
         guard canCorrect, !interacting, distance >= -0.5 else { return nil }
@@ -53,7 +53,7 @@ struct BatchPosition {
         for (before, after) in zip(origins, origins.dropFirst() + [last]) {
             // 下一张完成时用户可能已滑进其他分区。先扣除尚未应用的补偿，再选可见行。
             let visible = before.mapValues { $0.offsetBy(dx:0,dy:-shift) }
-            shift += BatchAnchor.restore(old:visible, new:after, pinned:48, height:height)?.delta ?? 0
+            shift += BatchAnchor.restore(old:visible, new:after, pinned:pinned, height:height)?.delta ?? 0
         }
         return abs(shift) > 0.5 ? shift : nil
     }

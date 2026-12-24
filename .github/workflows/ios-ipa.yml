@@ -308,6 +308,7 @@ jobs:
           # Independent walkthrough source exists only on the disposable CI runner.
           cat > OOTDUITests/SimulatorWalkthrough.swift <<'SWIFT'
           import XCTest
+          import UIKit
 
           @MainActor
           final class SimulatorWalkthrough: XCTestCase {
@@ -364,6 +365,63 @@ jobs:
                                                                     dy: (frame.midY - bounds.minY) / bounds.height)).tap()
                       log("action|\(id)|tap-coordinate|\(frame)")
                   } else { tap(target, id) }
+              }
+
+              // The reference is the known public fixture; no screen is accepted merely for waiting.
+              private func previewCorrelation(_ target: XCUIElement) -> Double? {
+                  guard target.exists, target.isHittable, app.windows.firstMatch.frame.contains(target.frame) else { return nil }
+                  let path = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+                      .appendingPathComponent("Fixtures/item_01.jpg").path
+                  guard let expected = UIImage(contentsOfFile:path)?.cgImage,
+                        let actual = target.screenshot().image.cgImage else { return nil }
+                  let w = actual.width, h = actual.height
+                  guard w > 8, h > 8 else { return nil }
+                  let scale = min(Double(w)/Double(expected.width), Double(h)/Double(expected.height))
+                  let tw = Int((Double(expected.width)*scale).rounded()), th = Int((Double(expected.height)*scale).rounded())
+                  guard tw > 8, th > 8, tw <= w, th <= h else { return nil }
+                  func gray(_ image: CGImage, _ width:Int, _ height:Int) -> [UInt8]? {
+                      var data = [UInt8](repeating:0, count:width*height)
+                      let ok = data.withUnsafeMutableBytes { ptr -> Bool in
+                          guard let context = CGContext(data:ptr.baseAddress,width:width,height:height,bitsPerComponent:8,
+                              bytesPerRow:width,space:CGColorSpaceCreateDeviceGray(),bitmapInfo:CGImageAlphaInfo.none.rawValue) else { return false }
+                          context.interpolationQuality = .high
+                          context.draw(image,in:CGRect(x:0,y:0,width:width,height:height))
+                          return true
+                      }
+                      return ok ? data : nil
+                  }
+                  guard let reference = gray(expected,tw,th), let screen = gray(actual,w,h) else { return nil }
+                  // Cropping/letterboxing may shift the fitted image within the button.
+                  var best = -1.0
+                  for dy in 0...(h-th) {
+                      for dx in 0...(w-tw) {
+                          var n=0.0, a=0.0, b=0.0, aa=0.0, bb=0.0, ab=0.0
+                          for yy in stride(from:0,to:th,by:3) {
+                              for xx in stride(from:0,to:tw,by:3) {
+                                  let x=Double(reference[yy*tw+xx]), y=Double(screen[(yy+dy)*w+xx+dx])
+                                  n += 1; a += x; b += y; aa += x*x; bb += y*y; ab += x*y
+                              }
+                          }
+                          let denominator = sqrt(max(0,(aa-a*a/n)*(bb-b*b/n)))
+                          if denominator > 0 { best = max(best,(ab-a*b/n)/denominator) }
+                      }
+                  }
+                  return best >= -0.5 ? best : nil
+              }
+
+              private func recordLoadedCountingPreview() {
+                  let preview = item("import-photo-0")
+                  let deadline = Date().addingTimeInterval(4)
+                  var matched = false
+                  repeat {
+                      if contains("正在数件数").exists, let score = previewCorrelation(preview) {
+                          log("interaction|a04-preview|score=\(score)|frame=\(preview.frame)")
+                          if score >= 0.90 { matched = true; break }
+                      }
+                      RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+                  } while Date() < deadline
+                  XCTAssertTrue(matched, "a04: 4秒内未同时观察到数件数和与已知素材匹配的缩略图")
+                  record("a04", "数件数中且缩略图与素材匹配", matched)
               }
 
               private func record(_ id: String, _ detail: String, _ present: Bool) {
@@ -434,7 +492,7 @@ jobs:
                   openMenu("add-photos-menu")
                   record("a02-source", "应用来源菜单，系统照片选择器另测", button("测试图片 2").exists)
                   guard tap(button("测试图片 2"), "pick two fixture images") else { return }
-                  record("a04", "本机数件数", wait(contains("正在数件数"), seconds: 4))
+                  recordLoadedCountingPreview()
                   record("a05", "单件识别中", wait(contains("识别中"), seconds: 20))
                   record("a11", "单件漏件提醒", wait(item("import-count-warning-1")))
                   let save = item("ingest-save")
@@ -465,15 +523,11 @@ jobs:
 
               func testImportExitAndAlbum() {
                   launch("batch-upload")
-                  openMenu("add-photos-menu")
-                  if tap(button("从相册选"), "open system album", seconds: 3) {
-                      let cancel = button("取消")
-                      record("a02", "系统照片选择器", wait(cancel, seconds: 5))
-                      if !tap(cancel, "close album", seconds: 2) {
-                          tap(springboard.buttons["取消"], "close system album", seconds: 2)
-                      }
+                  // a02/a03 are captured only by testNativePhotoPickerEvidence.
+                  guard mixed(), wait(item("import-count-warning-1")) else {
+                      XCTFail("a14: 超时未进入可关闭的真实草稿")
+                      return
                   }
-                  guard mixed(), wait(item("import-count-warning-1")) else { return }
                   guard tap(item("ingest-close"), "request discard") else { return }
                   record("a14", "放弃未保存内容确认", wait(button("放弃")))
                   if tap(button("取消"), "retain draft") { log("action|retained draft|save_exists=\(item("ingest-save").exists)") }
@@ -533,7 +587,22 @@ jobs:
                   if tap(manual, "manual pick for second photo", seconds: 3) {
                       record("b10", "衣橱已有手动挑选", wait(item("batch-found-seed_black_coat_a")))
                       if tap(item("batch-found-seed_black_coat_a"), "select same ID on second photo") {
-                          record("b06", "跨图选同件仍只移出 1 件", submit.label == "移出 1 件")
+                          let list = item("batch-list")
+                          let first = item("batch-0-0-seed_black_coat_a")
+                          let secondCopy = item("batch-1--1-seed_black_coat_a")
+                          let returned = list.waitForExistence(timeout: 8) && !button("返回").exists
+                          XCTAssertTrue(returned, "b06: 选择器未返回批删页")
+                          let identitiesMatch = first.exists && secondCopy.exists &&
+                              first.value as? String == "已勾选" && secondCopy.value as? String == "已勾选" &&
+                              submit.label == "移出 1 件"
+                          XCTAssertTrue(identitiesMatch, "b06: 两张照片未同时选中同一件")
+                          if identitiesMatch {
+                              record("b06-second", "照片2同件已勾选", list.frame.intersects(secondCopy.frame))
+                              moveList(list, upwards: false)
+                              record("b06-first", "照片1同件已勾选", list.frame.intersects(first.frame))
+                              let bothVisible = list.frame.contains(first.frame) && list.frame.contains(secondCopy.frame)
+                              record("b06", "同一衣物在两张照片均勾选且唯一计数", bothVisible)
+                          }
                       }
                   }
                   if tap(button("关闭"), "request exit with selection", seconds: 2) {
@@ -609,10 +678,19 @@ jobs:
                   log("interaction|retry-anchor-before|epoch=\(Date().timeIntervalSince1970)|id=batch-1-1-seed_wine_top|windowY=\(before)")
                   record("b07-anchor-before", "照片2可见，重试仍在进行", row.isHittable)
                   guard wait(label("点选要移出衣橱的"), seconds: 12) else { return }
-                  let after = row.frame.minY
-                  let delta = abs(after - before)
-                  log("interaction|retry-anchor-after|epoch=\(Date().timeIntervalSince1970)|id=batch-1-1-seed_wine_top|windowY=\(after)|deltaPt=\(delta)|hittable=\(row.isHittable)|meets2pt=\(row.isHittable && delta <= 2)")
-                  record("b07-anchor-after", "照片1重试完成后仍停在照片2", row.isHittable)
+                  let deadline = Date().addingTimeInterval(0.5)
+                  var settled = false
+                  repeat {
+                      let frame = row.frame
+                      let delta = abs(frame.minY - before)
+                      let visible = list.frame.intersects(frame) && row.isHittable
+                      log("interaction|retry-anchor-sample|epoch=\(Date().timeIntervalSince1970)|windowY=\(frame.minY)|deltaPt=\(delta)|visible=\(visible)")
+                      if visible && delta <= 2 { settled = true; break }
+                      RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+                  } while Date() < deadline
+                  XCTAssertTrue(settled, "照片2候选行未在0.5秒内回到2点以内且可见")
+                  record("b07-anchor-after", "照片1重试完成后仍停在照片2", settled)
+                  log("uncovered|retry-frame-analysis|需对完整录像逐帧测量，不能仅由采样坐标认定无跳动")
               }
 
               func testFivePhotoEvidence() {
@@ -620,7 +698,10 @@ jobs:
                   guard batchEntry(), tap(button("测试图片 5"), "five fixture photos") else { return }
                   let ready = label("点选要移出衣橱的")
                   record("b04-five", "批删五图识别中", contains("识别中").exists)
-                  guard wait(ready, seconds: 12) else { return }
+                  guard wait(ready, seconds: 12) else {
+                      XCTFail("b15: 五张照片未在限时内完成识别")
+                      return
+                  }
                   let list = item("batch-list")
                   guard wait(list) else { return }
                   let first = button("放大照片 1")
@@ -648,7 +729,7 @@ jobs:
                           let missing = label("可能有漏件")
                           let noCandidates = label("衣橱里没找到这件")
                           record("b08", "批量删除漏件提示", missing.exists && missing.isHittable)
-                          record("b09", "批量删除某识别件无候选", noCandidates.exists && noCandidates.isHittable)
+                          record("b09-scroll", "五图滚动中无候选的附加观察", noCandidates.exists && noCandidates.isHittable)
                       }
                       log("interaction|five-scroll-end|up=\(upwards)|end=\(end.isHittable)")
                       record(upwards ? "b15-bottom" : "b15-return", upwards ? "滚到第五张底部" : "从第五张回到第一张", end.isHittable)

@@ -155,7 +155,7 @@ struct WardrobeImportView: View {
                             summary(piece)
                             if !large { Spacer() }
                             arrow(key)
-                        }
+                        }.contentShape(Rectangle())
                     }.accessibilityIdentifier("import-piece-\(key)")
                     if photo.failedKeys.contains(key) {
                         HStack {

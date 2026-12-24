@@ -39,7 +39,12 @@ struct RecognizedLook: Equatable, Sendable {
 
     private static let upperLayers = ["outer", "mid", "inner"]
     private static let nonUpperLayers = ["bottom", "shoes", "bag", "accessory"]
+    static func coverall(_ style: String) -> Bool {
+        style.hasSuffix("服") && (style.contains("连体") || style.contains("连身"))
+    }
+
     fileprivate static func onePiece(_ style: String) -> Bool {
+        coverall(style) ||
         ["连衣裙", "连身裙", "礼服裙", "吊带裙", "背心裙", "背带裙", "衬衫裙", "t恤裙", "连体衣", "连身衣",
          "连体裤", "连身裤", "连体裙", "连衣裤", "连体短裤", "连身短裤", "连体长裤", "连身长裤",
          "jumpsuit", "romper", "dress"].contains(where: style.lowercased().hasSuffix)
@@ -292,28 +297,62 @@ enum WardrobeCount: Equatable, Sendable {
     case single(RecognizedGarment)
     case multiple(Int)
 
+    static func pairKind(_ style: String) -> String? {
+        for (kind, endings) in [
+            ("shoes", ["鞋","鞋子","靴","靴子","凉拖","人字拖"]),
+            ("hand", ["手套"]), ("socks", ["袜","袜子"]),
+            ("earring", ["耳环","耳钉","耳饰","耳坠","耳夹","耳线"]),
+            ("cuff", ["袖扣"]), ("sleeve", ["袖套","冰袖"]), ("knee", ["护膝"])
+        ] where endings.contains(where:style.hasSuffix) { return kind }
+        return nil
+    }
+
+    static func pairStyle(_ name: String) -> String {
+        let style = name.replacingOccurrences(of:"^[左右](侧|边|只|脚)?",with:"",options:.regularExpression)
+        return pairKind(style) == nil ? name : style
+    }
+
+    static func category(_ item: RecognizedGarment) -> String? {
+        let name = item.styleType
+        if RecognizedLook.onePiece(name) { return "onePiece" }
+        if let pair = pairKind(name) { return pair }
+        let accessory = MatcherEngine.accessoryGroup(name)
+        if !accessory.hasPrefix("custom:") { return accessory }
+        let layers = compatibleLayers(for:name)
+        let layer = (layers.isEmpty ? item.layers : layers).first
+        switch layer {
+        case "outer","mid","inner": return "top"
+        case "shoes","bag","bottom": return layer
+        default: return nil
+        }
+    }
+
     static func parse(_ raw: [String: Any]) -> Self? {
+        inspect(raw)?.result
+    }
+
+    static func inspect(_ raw: [String: Any]) -> (result: Self, categories: Set<String>)? {
         let root = normalizedVisionObject(raw)
         guard let rows = root["pieces"] as? [Any], !rows.isEmpty else { return nil }
         let garments = visionGarmentRows(rows, unfiltered: true)
         let valid = garments.compactMap { editableGarment($0) }
         guard !valid.isEmpty else { return nil }
-        if garments.count == 2, valid.count == 2, (raw[visionSourceHint] as? Int ?? 2) == 2 {
-            let a = valid[0], b = valid[1]
-            let style = a.styleType
-            let colors = garments.map { row in
-                if let name = plainText(row["color_name"]), !["未知","unknown","无","null"].contains(name.lowercased()) {
-                    return ColorEngine.presetName(name) ?? name
+        let categories = Set(valid.compactMap(category))
+        if valid.count > 1 {
+            var number = valid.count
+            if garments.count == valid.count, (raw[visionSourceHint] as? Int ?? valid.count) == valid.count {
+                let groups = Dictionary(grouping:valid.indices) { pairKind(valid[$0].styleType) }
+                for (kind, indices) in groups where kind != nil && indices.count == 2 {
+                    let a = valid[indices[0]], b = valid[indices[1]]
+                    if pairStyle(a.styleType) == pairStyle(b.styleType),
+                       !a.colorName.isEmpty, a.colorName == b.colorName { number -= 1 }
                 }
-                return cleanHex(row["color_hex"]) ?? ""
             }
-            if style == b.styleType, ["鞋","鞋子","靴","靴子","凉拖","手套"].contains(where:style.hasSuffix),
-               !colors[0].isEmpty, colors[0] == colors[1] { return .single(a) }
+            return (number == 1 ? .single(valid[0]) : .multiple(number), categories)
         }
-        if valid.count > 1 { return .multiple(valid.count) }
         guard garments.count == 1, (raw[visionSourceHint] as? Int ?? 1) == 1,
               let garment = sanitizeGarment(raw) else { return nil }
-        return .single(garment)
+        return (.single(garment), categories)
     }
 }
 
@@ -380,6 +419,12 @@ private func cleanStyle(_ value: Any?, includeAdditional: Bool = true) -> String
     return styleTranslations[key] ?? text
 }
 
+private let presetStyles = [
+    "quiltedjacket":"绗缝夹克", "casualshirt":"休闲衬衫", "stripedshirt":"条纹衬衫",
+    "denimjeans":"牛仔裤", "denimpants":"牛仔裤", "flatshoes":"平底鞋", "backlessjacket":"露背夹克",
+    "coveralls":"连体工作服", "boilersuit":"连体工作服",
+]
+
 private let localizedStyles = [
     "blouse": "女式衬衫", "top": "上衣", "croptop": "短款上衣", "polo": "POLO衫",
     "buttondownshirt": "翻领衬衫", "overshirt": "衬衫式外套", "denimshirt": "牛仔衬衫",
@@ -408,8 +453,9 @@ private let localizedStyles = [
     "earrings": "耳环", "ring": "戒指", "tie": "领带", "bowtie": "领结"
 ]
 
-func localizedStyle(_ text: String, cleanMixed: Bool = false) -> String {
+func localizedStyle(_ text: String, cleanMixed: Bool = false, preset: Bool = true) -> String {
     let key = text.lowercased().filter { !$0.isWhitespace && $0 != "-" && $0 != "_" }
+    if preset, let style = presetStyles[key] { return style }
     if let style = localizedStyles[key] { return style }
     if let style = localizedStyles[key + "s"] ?? styleTranslations[key + "s"] { return style }
     // 批删展示沿用原规则。入库和整身仅保留中文款式中的惯用字母。
@@ -739,6 +785,7 @@ func visionBoxesMatch(_ a: [Double], _ b: [Double], minimumIoU: Double = 0.5) ->
 private func compatibleLayers(for name: String) -> [String] {
     let style = name.replacingOccurrences(of: #"\s*[（(][^()（）]*[）)]$"#, with: "", options: .regularExpression)
     let tops = ["outer", "mid", "inner"]
+    if RecognizedLook.coverall(style) { return tops + ["bottom"] }
     if style.hasSuffix("礼服裙") { return tops + ["bottom"] }
     let inferred = garmentLayers(nil, style: style)
     if let layer = inferred.first { return tops.contains(layer) ? tops : inferred }
@@ -963,6 +1010,32 @@ private func cleanLayers(_ value: Any?) -> [String] {
     return []
 }
 
+// 仅用于默认智谱。自定义色随名称保存六位色值，不扩大编辑器的预设调色板。
+private let visionHues = [
+    "maroon":"栗", "yellow":"黄", "mustard":"芥末黄", "orange":"橙", "purple":"紫", "violet":"紫",
+    "lavender":"淡紫", "pink":"粉", "green":"绿", "blue":"蓝", "cyan":"青", "teal":"青绿",
+    "red":"红", "brown":"棕", "gray":"灰", "grey":"灰", "beige":"米", "gold":"金",
+    "denimblue":"牛仔蓝", "navyblue":"藏青", "winered":"酒红", "olivegreen":"橄榄绿",
+    "militarygreen":"军绿", "armygreen":"军绿", "offwhite":"米白", "coral":"珊瑚红"
+]
+private let visionSwatches = [
+    "栗":"#800000","肉":"#ffdfc4","紫罗兰":"#8a2be2","玫瑰":"#e85a85","酒紫":"#722f57",
+    "黄":"#ffd700","浅黄":"#fff4aa","芥末黄":"#d4a017","芥黄":"#d4a017","米黄":"#f5e6bd",
+    "紫":"#800080","浅紫":"#c8a2da","深紫":"#4b206d","橙":"#ffa500","粉":"#ffc0cb",
+    "浅粉":"#ffdae2","粉红":"#ffc0cb","浅绿":"#90ee90","浅米":"#f5eddb","青":"#00bcbc",
+    "青绿":"#00a689","深青":"#006565","金":"#d4af37","棕红":"#8b3e2f","红棕":"#8b3e2f",
+    "棕褐":"#805640","灰褐":"#88796b","卡其绿":"#898b58","珊瑚红":"#ff7f50",
+    "浅红":"#ff9999","浅灰绿":"#b5c6b5","橙红":"#ff4500","砖红":"#b55239","紫红":"#a42465"
+]
+
+private func visionColorName(_ text: String) -> String {
+    let key = text.lowercased().filter { !$0.isWhitespace && $0 != "-" && $0 != "_" }
+    let prefix = ["light","dark","deep"].first(where:key.hasPrefix) ?? ""
+    guard let hue = visionHues[String(key.dropFirst(prefix.count))] else { return text }
+    let tone = prefix.isEmpty ? "" : (prefix == "light" ? "浅" : "深")
+    return tone + hue + "色"
+}
+
 // 保持原下标；缺色时不能借用下一种颜色的色值。旧服务仍直接调用 cleanColor。
 private func firstVisionColor(_ names: Any?, _ hexes: Any?) -> (name:String,hex:String)? {
     func parts(_ value:Any?) -> [String] {
@@ -974,7 +1047,7 @@ private func firstVisionColor(_ names: Any?, _ hexes: Any?) -> (name:String,hex:
     }
     let labels = parts(names), values = parts(hexes)
     for i in 0..<max(labels.count,values.count) {
-        let name = labels.indices.contains(i) ? labels[i] : ""
+        let name = labels.indices.contains(i) ? visionColorName(labels[i]) : ""
         let hex = values.indices.contains(i) ? cleanHex(values[i]) : nil
         let invalid = ["未知","无","null","unknown","无法辨认","不可识别","不确定","无效","none","-"].contains(name.lowercased())
         if labels.count > 1 || values.count > 1 {
@@ -986,6 +1059,21 @@ private func firstVisionColor(_ names: Any?, _ hexes: Any?) -> (name:String,hex:
             }
         }
         if let color = cleanColor(invalid ? nil : name,hex) { return color }
+        guard !invalid, !name.isEmpty else { continue }
+        // 仅从明确的配色描述取首色，避免从衣物名或未知值猜色。
+        let pattern = #"^(?:多色|多彩|彩色)?[（(]?([深浅淡亮暗]?[黑白灰红黄蓝绿紫橙棕青粉米])(?=[黑白灰红黄蓝绿紫橙棕青粉米与]|色?[（(配与]|格)"#
+        if visionSwatches[name] == nil, visionSwatches[String(name.dropLast())] == nil, let match = name.range(of:pattern,options:.regularExpression) {
+            let first = String(name[match]).replacingOccurrences(of:#"^(多色|多彩|彩色)?[（(]?"#,with:"",options:.regularExpression)
+            if let color = cleanColor(first,nil) { return color }
+            if let value = visionSwatches[first] { return (first+"色",value) }
+        }
+        let hue = name.hasSuffix("色") ? String(name.dropLast()) : name
+        let normalized = hue.replacingOccurrences(of:"^[淡明]",with:hue.hasPrefix("淡") ? "浅" : "",options:.regularExpression)
+        if let value = visionSwatches[normalized] { return (name,value) }
+        let base = String(normalized.drop(while: { "浅深亮暗".contains($0) }))
+        if let value = visionSwatches[base] ?? ColorEngine.presetName(base).flatMap({ColorEngine.palette[$0]}) {
+            return (name,value)
+        }
     }
     return nil
 }

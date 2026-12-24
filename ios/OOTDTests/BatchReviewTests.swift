@@ -16,6 +16,20 @@ final class BatchReviewTests: XCTestCase {
         XCTAssertNil(BatchAnchor.restore(old:old, new:[:], pinned:48, height:640))
     }
 
+    func testUnpinnedLargeTypeKeepsPartiallyVisibleFirstRow() {
+        var position = BatchPosition()
+        let frames = ["stack":CGRect(x:0,y:-300,width:320,height:900),
+                      "row":CGRect(x:0,y:-100,width:320,height:132),
+                      "next":CGRect(x:0,y:32,width:320,height:160)]
+        var updated = frames
+        updated["row"] = frames["row"]?.offsetBy(dx:0,dy:88)
+        updated["next"] = frames["next"]?.offsetBy(dx:0,dy:160)
+        position.update(frames, sections:[BatchSection(rows:1,manual:true,extras:[])])
+        position.update(updated, sections:[BatchSection(rows:2,manual:true,extras:[])])
+        XCTAssertEqual(position.consume(height:500,offsetY:300,adjustedTop:0,pinned:0),88)
+        XCTAssertFalse(position.pending)
+    }
+
     func testStackOrderAndTapCycle() {
         let boxes = [CGRect(x:20,y:20,width:40,height:40), CGRect(x:0,y:0,width:100,height:100),
                      CGRect(x:10,y:10,width:70,height:70)]

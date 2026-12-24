@@ -157,7 +157,7 @@ final class JumpsuitWalkthroughTests: XCTestCase {
         let style = app.textFields.matching(NSPredicate(format: "placeholderValue == %@", "款式")).firstMatch
         XCTAssertTrue(style.waitForExistence(timeout: 10))
         XCTAssertEqual(style.value as? String, "连体裤")
-        let detailPhoto = element("item-detail-photo")
+        let detailPhoto = element("item-detail-photo-loaded")
         XCTAssertTrue(detailPhoto.waitForExistence(timeout: 10), "重开后图片应可见")
         XCTAssertEqual(originalColors.intersection(fixtureColors(detailPhoto)), Set([0, 1]),
                        "重开图片须保留输入合成素材的两种颜色")

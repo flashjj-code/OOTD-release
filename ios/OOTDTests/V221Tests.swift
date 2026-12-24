@@ -782,6 +782,10 @@ final class V221Tests: XCTestCase {
         }
         _ = await client.recognizePhotoDelete(imageData: image)
         try checkRequest("glm-4v-flash")
+        // 件数定夺用思考模型的拆件提示，不用计数提示。
+        _ = await client.wardrobeCount(image, thinking: true)
+        try checkRequest("glm-4.1v-thinking-flash", first: "image_url")
+        XCTAssertTrue(String(decoding: Capture.lastBody ?? Data(), as: UTF8.self).contains("bbox_2d"))
         let unnamed = #"{"pieces":[{"layer":"bottom","color":"蓝色","bbox":[0,0,1,1]}]}"#
         let lower = #"{"slots":[{"style":"短裤","layer":"bottom","color":"黑色"}]}"#
         Capture.requestCount = 0
