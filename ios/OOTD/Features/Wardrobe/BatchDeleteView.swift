@@ -419,7 +419,9 @@ struct BatchDeleteView: View {
                         .padding(.horizontal,-16)
                         .accessibilityLabel("手动选择，照片里还有别的？")
                         .accessibilityIdentifier("batch-manual-\(i)")
-                }.frame(maxWidth:.infinity,alignment:.leading).padding(.top,16).batchPart("manual-\(i)", motion)
+                        // 只认按钮本身。上方的漏件提示是新插入的高度，也要一起补偿。
+                        .batchPart("manual-\(i)", motion)
+                }.frame(maxWidth:.infinity,alignment:.leading).padding(.top,16)
             }
         }
     }
