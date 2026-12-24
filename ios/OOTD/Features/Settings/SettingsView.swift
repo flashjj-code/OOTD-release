@@ -300,6 +300,7 @@ struct SettingsView: View {
                 .frame(minWidth: 104, minHeight: 44)
                 .padding(.horizontal, 12)
                 .lineBox()
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(busy)
@@ -312,6 +313,7 @@ struct SettingsView: View {
                 .foregroundStyle(Style.ink)
                 .frame(maxWidth: .infinity, minHeight: 44)
                 .lineBox()
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }
@@ -463,18 +465,13 @@ private enum Style {
     static let caption = Color(red: 110 / 255, green: 106 / 255, blue: 99 / 255)
 }
 
-/// 仅在说明展开时给 ScrollView 挂外部点击收起手势；收起状态完全不挂手势，
-/// 避免抢 Toggle / 问号按钮的点击。
-private struct HelpDismissTap: ViewModifier {
+/// 仅在说明展开时响应外部点击并收起；收起状态停用手势，避免抢 Toggle / 问号按钮的点击。
+/// 用手势开关而不是换视图，内容不会因此重建。
+struct HelpDismissTap: ViewModifier {
     let active: Bool
     let dismiss: () -> Void
 
-    @ViewBuilder
     func body(content: Content) -> some View {
-        if active {
-            content.onTapGesture(perform: dismiss)
-        } else {
-            content
-        }
+        content.gesture(TapGesture().onEnded(dismiss), including: active ? .all : .subviews)
     }
 }

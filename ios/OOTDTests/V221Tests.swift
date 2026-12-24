@@ -44,6 +44,214 @@ final class V221Tests: XCTestCase {
                    ])
     }
 
+    /// 记录请求次数，用来确认没有多余上传。
+    private final class CountingVision: VisionService, @unchecked Sendable {
+        var pieces: [RecognizedPiece]?
+        private(set) var singles = 0
+        private(set) var multis = 0
+        func classify(imageData: Data) async -> ClassifyKind { .item }
+        func recognizeSingle(imageData: Data) async -> RecognizedGarment? {
+            singles += 1
+            return RecognizedGarment(styleType:"衬衫",fit:"",colorName:"白色",colorHex:"#fbfaf7",layers:["inner"])
+        }
+        func recognizeMulti(imageData: Data) async -> [RecognizedPiece]? {
+            multis += 1
+            return pieces
+        }
+        func recognizeLook(imageData: Data) async -> RecognizedLook? { nil }
+        func testConnection() async -> VisionTestResult { .ok }
+    }
+
+    /// 一张已数完件数、可以直接摆状态的照片。
+    @MainActor
+    private func countedImport(_ service: CountingVision,
+                               recount: @escaping @MainActor (Data) async -> Int? = { _ in nil })
+        async -> (model: WardrobeImport, photo: ImportPhoto) {
+        let url = URL(fileURLWithPath:"/offline")
+        let model = WardrobeImport([PreparedPhoto(id:"test",originalURL:url,previewURL:url,thumbURL:url)],
+                                   service:service,readPreview:{ _ in nil },recount:recount)
+        model.start()
+        while model.counting { await Task.yield() }
+        let photo = model.photos[0]
+        photo.review = WardrobeReview(image:Data([1]),service:service,
+            detect:{ _ in [CGRect(x:0,y:0,width:1,height:1)] },recount:nil)
+        return (model,photo)
+    }
+
+    private func splitPiece(_ style: String, _ color: String, _ layer: String) -> RecognizedPiece {
+        RecognizedPiece(layers:[layer],styleType:style,fit:"",colorName:color,colorHex:"#123456",bbox:[0,0,1,1])
+    }
+
+    /// 已拆成两件：外套和长裤。
+    @MainActor
+    private func showSplit(_ photo: ImportPhoto) {
+        let rects = [CGRect(x:0.1,y:0.1,width:0.4,height:0.4),CGRect(x:0.5,y:0.1,width:0.4,height:0.8)]
+        photo.boxes = rects.map { ImportPhoto.piece(box:$0) }
+        photo.fillBox(RecognizedGarment(styleType:"外套",fit:"",colorName:"黑色",colorHex:"#000000",layers:["outer"]),at:0)
+        photo.fillBox(RecognizedGarment(styleType:"长裤",fit:"",colorName:"蓝色",colorHex:"#0000ff",layers:["bottom"]),at:1)
+        photo.expected = 2
+        photo.initialBoxCount = 2
+        photo.split = true
+        photo.splitReady = true
+        photo.phase = .ready
+    }
+
+    @MainActor
+    func testRecheckKeepsHandEditsAndSendsOnce() async {
+        let service = CountingVision()
+        var counts = 0
+        let (model,photo) = await countedImport(service) { _ in
+            counts += 1
+            return 2
+        }
+        showSplit(photo)
+        let keys = photo.boxes.map(\.selfKey), boxes = photo.boxes.map(\.bbox)
+        var edited = photo.boxes[0]
+        edited.layers = ["mid"]
+        photo.updateBox(edited,key:keys[0])
+        service.pieces = [splitPiece("大衣","灰色","outer"),splitPiece("牛仔裤","蓝色","bottom")]
+        model.recheck(photo)
+        model.recheck(photo)
+        XCTAssertTrue(photo.rechecking)
+        while model.busy { await Task.yield() }
+        XCTAssertEqual(counts,1)
+        XCTAssertEqual(service.multis,1)
+        XCTAssertEqual(service.singles,0)
+        XCTAssertEqual(photo.phase,.ready)
+        XCTAssertTrue(photo.split)
+        XCTAssertFalse(photo.rechecking)
+        XCTAssertFalse(photo.recheckFailed)
+        XCTAssertEqual(photo.boxes.map(\.selfKey),keys)
+        XCTAssertEqual(photo.boxes.map(\.bbox),boxes)
+        XCTAssertEqual(photo.boxes.map(\.style_type),["大衣","牛仔裤"])
+        XCTAssertEqual(photo.boxes.map(\.layers),[["mid"],["bottom"]])
+
+        // 整次没有结果时，原来的内容照常可存，之后还能再试。
+        let before = photo.boxes
+        service.pieces = nil
+        model.recheck(photo)
+        while model.busy { await Task.yield() }
+        XCTAssertEqual(photo.phase,.ready)
+        XCTAssertEqual(photo.boxes,before)
+        XCTAssertTrue(photo.recheckFailed)
+        XCTAssertFalse(photo.missing)
+        XCTAssertEqual(model.validCount,2)
+
+        // 只有一件没有结果时，另一件照常更新。
+        service.pieces = [splitPiece("风衣","灰色","outer")]
+        model.recheck(photo)
+        while model.busy { await Task.yield() }
+        XCTAssertEqual(photo.boxes.map(\.style_type),["风衣","牛仔裤"])
+        XCTAssertTrue(photo.recheckFailed)
+        XCTAssertTrue(photo.failedKeys.isEmpty)
+        XCTAssertTrue(photo.dirty.isEmpty)
+        XCTAssertEqual(counts,3)
+    }
+
+    @MainActor
+    func testRecheckCountingOneTurnsBackIntoSingle() async {
+        let service = CountingVision()
+        let (model,photo) = await countedImport(service) { _ in 1 }
+        // 原单件还在：直接用，不再上传。
+        let original = Garment(layers:["mid"],style_type:"开衫",color_name:"米色")
+        photo.one = original
+        showSplit(photo)
+        model.recheck(photo)
+        while model.busy { await Task.yield() }
+        XCTAssertFalse(photo.split)
+        XCTAssertFalse(photo.rechecking)
+        XCTAssertEqual(photo.phase,.ready)
+        XCTAssertEqual(photo.one,original)
+        XCTAssertEqual(service.singles + service.multis,0)
+        // 拆分件的内容不留到下次拆分，框的位置还在。
+        XCTAssertTrue(photo.boxes.allSatisfy { !Garment.filled($0.style_type) && $0.bbox?.count == 4 })
+
+        // 没有原单件：只做一次单件识别。
+        photo.one = nil
+        showSplit(photo)
+        model.recheck(photo)
+        while model.busy { await Task.yield() }
+        XCTAssertFalse(photo.split)
+        XCTAssertEqual(photo.phase,.ready)
+        XCTAssertEqual(photo.one?.style_type,"衬衫")
+        XCTAssertFalse(photo.checkCount)
+        XCTAssertEqual(service.singles,1)
+        XCTAssertEqual(service.multis,0)
+
+        // 已经存过其中一件：剩下的框仍指原来那件，不变回单件。
+        service.pieces = [splitPiece("大衣","灰色","outer"),splitPiece("牛仔裤","蓝色","bottom")]
+        showSplit(photo)
+        photo.savedCount = 1
+        model.recheck(photo)
+        while model.busy { await Task.yield() }
+        XCTAssertTrue(photo.split)
+        XCTAssertEqual(service.multis,1)
+    }
+
+    @MainActor
+    func testConfirmingOneBoxTurnsBackIntoSingle() async {
+        let service = CountingVision()
+        let (model,photo) = await countedImport(service)
+        let original = Garment(layers:["mid"],style_type:"开衫",color_name:"米色")
+        photo.one = original
+        photo.split = false
+        photo.phase = .ready
+        photo.boxes = [ImportPhoto.piece(box:CGRect(x:0,y:0,width:1,height:1))]
+        model.editSplit(photo)
+        XCTAssertEqual(photo.phase,.pending)
+        model.confirm(photo)
+        XCTAssertFalse(photo.split)
+        XCTAssertEqual(photo.phase,.ready)
+        XCTAssertEqual(photo.one,original)
+        XCTAssertEqual(service.singles + service.multis,0)
+
+        photo.one = nil
+        photo.split = true
+        photo.phase = .pending
+        model.confirm(photo)
+        while model.busy { await Task.yield() }
+        XCTAssertFalse(photo.split)
+        XCTAssertEqual(photo.one?.style_type,"衬衫")
+        XCTAssertEqual(service.singles,1)
+        XCTAssertEqual(service.multis,0)
+    }
+
+    @MainActor
+    func testLeavingManualSplitRestoresWithoutUpload() async {
+        let service = CountingVision()
+        let (model,photo) = await countedImport(service)
+        let original = Garment(layers:["mid"],style_type:"开衫",color_name:"米色")
+        let box = ImportPhoto.piece(box:CGRect(x:0,y:0,width:1,height:1))
+        for (phase,one) in [(ImportPhoto.Phase.ready,Optional(original)),(.failed,nil)] {
+            photo.one = one
+            photo.split = false
+            photo.phase = phase
+            photo.boxes = [box]
+            photo.expected = 1
+            photo.initialBoxCount = 1
+            model.editSplit(photo)
+            XCTAssertTrue(photo.split)
+            photo.boxes.append(ImportPhoto.piece(box:CGRect(x:0,y:0,width:0.5,height:0.5)))
+            photo.dirty.insert(box.selfKey)
+            model.cancelSplit(photo)
+            XCTAssertFalse(photo.split)
+            XCTAssertEqual(photo.phase,phase)
+            XCTAssertEqual(photo.one,one)
+            XCTAssertEqual(photo.boxes,[box])
+            XCTAssertTrue(photo.dirty.isEmpty)
+            XCTAssertTrue(model.pending.isEmpty)
+        }
+        XCTAssertFalse(model.busy)
+        XCTAssertEqual(service.singles + service.multis,0)
+
+        // 「一图多件」「重新拆分」进来时返回不变。
+        showSplit(photo)
+        photo.phase = .pending
+        model.cancelSplit(photo)
+        XCTAssertTrue(photo.split)
+        XCTAssertEqual(photo.phase,.pending)
+    }
+
     /// 识别失败（重复失败到可放弃）：真实 prepare 入口 → 重试仍失败 → 放弃识别进手动表单。
     @MainActor
     func testRecognitionFailureRetryAndAbandon() async throws {
@@ -136,11 +344,11 @@ final class V221Tests: XCTestCase {
         let source = try XCTUnwrap(book.ingest.prepared.first)
         var reads = 0
         var resume: CheckedContinuation<Data?,Never>?
-        let model = WardrobeImport([source],service:mock) { _ in
+        let model = WardrobeImport([source],service:mock,readPreview:{ _ in
             reads += 1
             if reads == 1 { return nil }
             return await withCheckedContinuation { resume = $0 }
-        }
+        })
         defer { model.cancel() }
         let photo = model.photos[0]
         model.start()

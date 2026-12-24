@@ -4,6 +4,10 @@ extension View {
     func target() -> some View {
         frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
     }
+    /// 带细线框的小按钮标签，框内任意位置可点。
+    func boxTarget(_ inset: CGFloat = 8) -> some View {
+        target().padding(.horizontal, inset).lineBox().contentShape(Rectangle())
+    }
     func paperPage() -> some View {
         padding(.horizontal, 16).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .background(Color.paper.ignoresSafeArea())
@@ -165,6 +169,7 @@ struct LibraryView: View {
                                             .lineLimit(1).minimumScaleFactor(0.7)
                                             .frame(maxWidth: .infinity, alignment: .leading)
                                     }
+                                    .contentShape(Rectangle())
                                     .overlay(alignment: .topTrailing) {
                                         if book.lookSelecting {
                                             Image(systemName: book.lookSelection.contains(row.id) ? "checkmark.circle.fill" : "circle")
@@ -189,7 +194,7 @@ struct LibraryView: View {
                         deleteFailure = ""
                         deleteConfirmation = true
                     } label: {
-                        Text("删除").frame(maxWidth: .infinity, minHeight: 48)
+                        Text("删除").frame(maxWidth: .infinity, minHeight: 48).contentShape(Rectangle())
                     }
                     .disabled(book.lookSelection.isEmpty)
                     .accessibilityIdentifier("look-batch-delete")

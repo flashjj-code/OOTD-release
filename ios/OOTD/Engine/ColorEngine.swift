@@ -387,4 +387,84 @@ enum ColorEngine {
         let alternative = alternatives.contains { $0.contains(x) && $0.contains(y) }
         return alternative ? MatchStatus.alt : MatchStatus.miss
     }
+
+    // MARK: - 单一颜色
+
+    /// 可单独成色、又不能按单字拆开的词。
+    private static let hueWords: [String] = {
+        let names = orderedPalette.map(\.name) + aliases.keys + [
+            "紫罗兰", "玫瑰", "薄荷", "橄榄", "咖啡", "焦糖", "巧克力", "驼", "杏", "栗",
+        ]
+        let words = names.map { $0.count > 1 && $0.hasSuffix("色") ? String($0.dropLast()) : $0 }
+        return Set(words.filter { word in
+            (word.count > 1 && word.unicodeScalars.allSatisfy { $0.value > 127 }) || ["驼", "杏", "栗"].contains(word)
+        }).sorted { ($0.count, $0) > ($1.count, $1) }
+    }()
+    private static let hues = Set("黑白灰红黄蓝绿紫橙橘棕褐青粉米金银")
+    private static let fixedPairs: Set<String> = ["粉红", "紫红", "橙红", "橘红", "棕红", "红棕", "棕褐", "灰褐", "青绿", "米黄", "蓝绿"]
+    private static let clashes: Set<String> = ["红蓝", "红绿", "红黄", "红青", "黄蓝", "黄紫", "绿紫", "橙蓝", "橙绿", "橙紫", "金银"]
+    /// 带黑白字的深浅说法，本身就是一种颜色。
+    private static let shades = ["灰白": "浅灰色", "银白": "银色", "灰黑": "深灰色", "黑灰": "深灰色",
+                                 "蓝黑": "藏青色", "棕黑": "深棕色", "黑棕": "深棕色"]
+
+    private static func blends(_ a: Character, _ b: Character, patterned: Bool) -> Bool {
+        let pair = String([a, b])
+        if patterned { return fixedPairs.contains(pair) }
+        guard !"黑白".contains(a), !"黑白".contains(b), a != b else { return false }
+        let key = pair.replacingOccurrences(of: "橘", with: "橙")
+        return !clashes.contains(key) && !clashes.contains(String(key.reversed()))
+    }
+
+    /// 多色名（黑白、红黑白三色、蓝白条纹、彩色……）收敛成排在最前的一种颜色，灰蓝、红棕这类单一颜色原样返回。
+    /// 色值与选中颜色差得远时换成该色参考值。
+    static func single(name: String, hex: String? = nil) -> (name: String, hex: String?) {
+        let text = squashWhitespace(name)
+        guard !text.isEmpty, palette[text] == nil, aliasIndex[text.lowercased()] == nil else { return (name, hex) }
+        func settle(_ found: String) -> (name: String, hex: String?) {
+            let base = found.hasSuffix("色") ? String(found.dropLast()) : found
+            let chosen = shades[base] ?? presetName(base) ?? base + "色"
+            guard let standard = visionReferenceHex(chosen) else { return (chosen, hex) }
+            guard let hex, rgb(hex) != nil, ciede2000(standard, hex) <= 30 else { return (chosen, standard) }
+            return (chosen, hex)
+        }
+        if text.unicodeScalars.allSatisfy({ $0.value < 128 }) {
+            guard !text.hasPrefix("#") else { return (name, hex) }
+            let found = name.components(separatedBy: CharacterSet.letters.inverted).filter { !$0.isEmpty }.compactMap(presetName)
+            return found.count > 1 ? settle(found[0]) : (name, hex)
+        }
+        let pattern = "[三双两二四五多]色|[彩花杂混撞拼]色|拼接|相间|条纹|格纹|格子|格$|波点|圆点|印花|碎花|花纹|迷彩|豹纹|渐变|图案"
+        let patterned = text.range(of: pattern, options: .regularExpression) != nil
+        let plain = text.replacingOccurrences(of: pattern, with: "+", options: .regularExpression)
+
+        var found = [String]()
+        var joined = true      // 与前一个颜色紧挨着
+        var separated = false  // 与前一个颜色之间有明确的分隔
+        var rest = plain[...]
+        while let first = rest.first {
+            let word = hueWords.first(where: rest.hasPrefix) ?? (hues.contains(first) ? String(first) : nil)
+            guard let word else {
+                joined = false
+                if first == "色" || "、,，/／;；|+&和与及配拼撞搭加上下内外里底身边字花（）()-".contains(first) { separated = true }
+                rest = rest.dropFirst()
+                continue
+            }
+            if let last = found.last, joined {
+                let noun = !hues.contains(last.last!) && !(["驼", "杏", "卡其", "咖啡", "焦糖"].contains(last) && "黑白".contains(word))
+                let whole = String((last + word).suffix(2))
+                if noun || shades[last + word] != nil || (word.count <= 2 && !shades.keys.contains(whole) &&
+                    last.count + word.count <= 4 && blends(last.last!, word.first(where: hues.contains) ?? word.first!, patterned: patterned)) {
+                    found[found.count - 1] = last + word
+                } else { found.append(word) }
+            } else if found.isEmpty || separated {
+                found.append(word)
+            }
+            joined = true
+            separated = false
+            rest = rest.dropFirst(word.count)
+        }
+        if let first = found.first { return found.count > 1 || patterned || shades[first] != nil ? settle(first) : (name, hex) }
+        guard patterned, let hex, rgb(hex) != nil else { return (name, hex) }
+        let near = nearest(hex: hex).name
+        return (near, palette[near])
+    }
 }

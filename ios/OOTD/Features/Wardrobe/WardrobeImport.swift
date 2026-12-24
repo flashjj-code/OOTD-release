@@ -26,6 +26,64 @@ final class ImportPhoto: Identifiable {
     var manualSingle = false
     var forceSingle = false
     var userSplit: Bool?
+    /// 已拆分的照片正在重新识别。
+    var rechecking = false
+    /// 重新识别没拿到结果，仍显示原来的内容。
+    var recheckFailed = false
+
+    /// 点「手动拆分」前的样子，没确认就返回时用它恢复。
+    private struct Draft {
+        let phase: Phase, userSplit: Bool?, splitReady: Bool, expected: Int, initialBoxCount: Int
+        let boxes: [Garment], failedKeys: Set<String>, dirty: Set<String>, manualFields: [String:Set<Field>]
+    }
+    private var beforeSplit: Draft?
+
+    func rememberBeforeSplit() {
+        beforeSplit = Draft(phase:phase, userSplit:userSplit, splitReady:splitReady, expected:expected,
+                            initialBoxCount:initialBoxCount, boxes:boxes, failedKeys:failedKeys, dirty:dirty,
+                            manualFields:manualFields)
+    }
+
+    func forgetBeforeSplit() { beforeSplit = nil }
+
+    func restoreBeforeSplit() -> Bool {
+        guard let old = beforeSplit else { return false }
+        beforeSplit = nil
+        split = false
+        phase = old.phase
+        userSplit = old.userSplit
+        splitReady = old.splitReady
+        // 打开拆分页时才数出来的框留着，下次不用重画。
+        if !old.boxes.isEmpty || old.expected > 0 {
+            expected = old.expected
+            initialBoxCount = old.initialBoxCount
+            boxes = old.boxes
+        }
+        failedKeys = old.failedKeys
+        dirty = old.dirty
+        manualFields = old.manualFields
+        return true
+    }
+
+    /// 变回单件。拆分件的内容不再使用，只留下框的位置。
+    func becomeSingle() {
+        split = false
+        userSplit = false
+        forceSingle = true
+        splitReady = false
+        checkCount = false
+        boxes = boxes.map { old in
+            var fresh = Garment.blank
+            fresh.localKey = UUID().uuidString
+            fresh.bbox = old.bbox
+            return fresh
+        }
+        expected = boxes.count
+        initialBoxCount = boxes.count
+        failedKeys = []
+        dirty = []
+        manualFields = [:]
+    }
 
     init(_ source:PreparedPhoto) { self.source = source }
 
@@ -33,8 +91,10 @@ final class ImportPhoto: Identifiable {
         SplitLayout.remaining(expected:expected, initial:initialBoxCount, boxes:boxes.count, saved:savedCount)
     }
 
-    var hasManualContent: Bool {
-        guard manualSingle, let one else { return false }
+    var hasManualContent: Bool { manualSingle && hasContent }
+
+    var hasContent: Bool {
+        guard let one else { return false }
         return ([one.style_type, one.color_name, one.color_hex, one.layer] + (one.layers ?? []).map(Optional.some))
             .contains { !($0 ?? "").trimmingCharacters(in:.whitespacesAndNewlines).isEmpty }
     }
@@ -60,6 +120,11 @@ final class ImportPhoto: Identifiable {
         let manual = manualFields[key] ?? []
         let keepsStyle = manual.contains(.style) && Garment.filled(old.style_type)
         guard let value else {
+            if rechecking && old.valid && !failedKeys.contains(key) {
+                dirty.remove(key)
+                recheckFailed = true
+                return
+            }
             if !(keepsStyle && old.valid) { failedKeys.insert(key) }
             return
         }
@@ -142,9 +207,13 @@ final class WardrobeImport {
 
     private let readPreview: @MainActor (URL) async -> Data?
 
+    /// 云端数件数，只用于已拆分照片的重新识别。
+    private let recount: @MainActor (Data) async -> Int?
+
     init(_ sources:[PreparedPhoto], service:VisionService, readPreview: @escaping @MainActor (URL) async -> Data? = {
         try? await ImagePipeline.downsampledJPEGAsync(url:$0, edge:1024, quality:0.8)
-    }) {
+    }, recount: (@MainActor (Data) async -> Int?)? = nil) {
+        self.recount = recount ?? { data in await (service as? CloudVisionClient)?.wardrobeCount(data)?.number }
         self.readPreview = readPreview
         photos = sources.map { ImportPhoto($0) }
         self.service = service
@@ -245,13 +314,38 @@ final class WardrobeImport {
 
     func editSplit(_ photo:ImportPhoto) {
         guard !saving, photo.phase != .recognizing else { return }
-        if !photo.split { toggle(photo) }
+        if !photo.split {
+            photo.rememberBeforeSplit()
+            toggle(photo)
+        }
         else if photo.review == nil { retry(photo) }
+    }
+
+    /// 从「手动拆分」进来却没确认就返回：恢复原状，不上传。其他入口进来时什么都不做。
+    func cancelSplit(_ photo:ImportPhoto) {
+        guard !saving else { return }
+        if photo.restoreBeforeSplit() { interrupt(photo); pump() }
+    }
+
+    /// 已拆分的照片重新识别：先数一次件数，确认只有一件就变回单件，否则沿用现有的框重认每一件。
+    func recheck(_ photo:ImportPhoto) {
+        guard photo.phase == .ready, photo.split, photo.review != nil, !saving else { return }
+        photo.rechecking = true
+        photo.recheckFailed = false
+        photo.phase = .queued
+        pump()
     }
 
     func confirm(_ photo:ImportPhoto) {
         guard photo.split, SplitLayout.canConfirm(photo.boxes.count), !saving,
               photo.phase == .pending || photo.phase == .ready || photo.phase == .failed else { return }
+        photo.forgetBeforeSplit()
+        photo.recheckFailed = false
+        // 只留一个框就是单件。已存过其中几件的照片除外，剩下的框仍指原来那件。
+        if photo.boxes.count == 1, photo.savedCount == 0 {
+            photo.becomeSingle()
+            if photo.hasContent { photo.phase = .ready; return }
+        }
         photo.phase = .queued
         pump()
     }
@@ -283,7 +377,16 @@ final class WardrobeImport {
             guard token == revision, !Task.isCancelled else { return }
             if next.review == nil { await prepare(next) }
             guard token == revision, !Task.isCancelled else { return }
-            if let review = next.review, next.phase != .pending, next.phase != .waiting {
+            if next.rechecking, let review = next.review {
+                let number = await recount(review.image)
+                guard token == revision, !Task.isCancelled else { return }
+                if number == 1, next.savedCount == 0 {
+                    next.rechecking = false
+                    next.becomeSingle()
+                    if next.hasContent { next.phase = .ready }
+                } else { next.boxes.forEach { next.dirty.insert($0.selfKey) } }
+            }
+            if let review = next.review, next.phase != .pending, next.phase != .waiting, next.phase != .ready {
                 if next.split { await recognizeCrops(next, review:review, token:token) }
                 else {
                     if next.forceSingle { await review.turnOffSplit() }
@@ -312,6 +415,7 @@ final class WardrobeImport {
     }
 
     private func recognizeCrops(_ photo:ImportPhoto, review:WardrobeReview, token:Int) async {
+        defer { photo.rechecking = false }
         let indices = photo.cropIndices
         photo.retryKey = nil
         if indices.isEmpty { photo.phase = .ready; photo.splitReady = true; return }
@@ -345,6 +449,10 @@ final class WardrobeImport {
         if case .submitted = review.state {
             photo.phase = .ready
             photo.splitReady = true
+        } else if photo.rechecking {
+            photo.boxes.forEach { photo.dirty.remove($0.selfKey) }
+            photo.recheckFailed = true
+            photo.phase = .ready
         } else { photo.phase = .failed }
     }
 

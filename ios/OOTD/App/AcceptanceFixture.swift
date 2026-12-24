@@ -159,7 +159,7 @@ enum AcceptanceFixture {
         let data = seedJPEG()
         try insertItem(store, media: media, data: data, id: "seed_black_coat_a",
                        styleType: "大衣", layers: ["outer"], colorName: "黑色")
-        try insertItem(store, media: media, data: data, id: "seed_black_coat_b",
+        try insertItem(store, media: media, data: seedJPEG(mark: true), id: "seed_black_coat_b",
                        styleType: "大衣", layers: ["outer"], colorName: "黑色")
         try insertItem(store, media: media, data: data, id: "seed_navy_top",
                        styleType: "针织衫", layers: ["inner"], colorName: "藏青色")
@@ -203,7 +203,7 @@ enum AcceptanceFixture {
             seedSlot("seed_look_zero_mid", "mid", "卫衣", "浅蓝色"),
             seedSlot("seed_look_zero_bottom", "bottom", "半身裙", "米白色"),
         ])
-        // 手动指定：外黑大衣手动指到 A（与 B 是相似款），用来看「调整灵感」与找回不恢复手动指定。
+        // 手动指定：外黑大衣手动指到 A（与 B 是相似款），用来看「自选搭配」与找回不恢复手动指定。
         try insertLook(store, media: media, data: data, id: "seed_look_manual", season: "spring_autumn", slots: [
             seedSlot("seed_look_manual_outer", "outer", "大衣", "黑色",
                      override: .manual("seed_black_coat_a")),
@@ -270,7 +270,7 @@ enum AcceptanceFixture {
     }
 
     /// 种子图：可解码的小 JPEG，保证验收里卡片能真的出图（不是占位图标）。
-    private static func seedJPEG() -> Data {
+    private static func seedJPEG(mark: Bool = false) -> Data {
         let size = CGSize(width: 240, height: 320)
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
@@ -279,6 +279,10 @@ enum AcceptanceFixture {
             ctx.fill(CGRect(origin: .zero, size: size))
             UIColor.white.setFill()
             ctx.fill(CGRect(x: 16, y: 16, width: size.width - 32, height: size.height - 32))
+            if mark {
+                UIColor.darkGray.setFill()
+                ctx.fill(CGRect(x: 70, y: 60, width: 100, height: 200))
+            }
         }
         return image.jpegData(compressionQuality: 0.7) ?? Data()
     }

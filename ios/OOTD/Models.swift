@@ -98,7 +98,7 @@ struct Match: Identifiable, Equatable {
     let candidates: [Candidate]
     var id: String { slot.selfKey }
     var tags: String {
-        status == "hit" ? "已有" : status == "alt" ? "平替" : "缺失"
+        status == "hit" ? "已有" : status == "alt" ? "相近" : "缺失"
     }
 }
 
@@ -128,12 +128,12 @@ struct Look: Codable, Identifiable, Equatable {
 
 extension Look.Counts {
     var libraryCaption: String {
-        [(hit, "已有"), (alt, "平替")].compactMap { count, name in
+        [(hit, "已有"), (alt, "相近")].compactMap { count, name in
             count > 0 ? "\(count) \(name)" : nil
         }.joined(separator: " · ")
     }
     var caption: String {
-        [(hit, "已有"), (alt, "平替"), (miss, "缺失")].compactMap { count, name in
+        [(hit, "已有"), (alt, "相近"), (miss, "缺失")].compactMap { count, name in
             count > 0 ? "\(count) \(name)" : nil
         }.joined(separator: " · ")
     }
@@ -180,7 +180,7 @@ struct RelatedLook: Identifiable, Equatable {
     let thumb_image_path: String
     let preview_image_path: String
     let status: String
-    var badge: String { status == "alt" ? "平替" : "已有" }
+    var badge: String { status == "alt" ? "相近" : "已有" }
 }
 
 struct PackingPlan: Equatable {

@@ -326,7 +326,27 @@ final class BackupZipTests: XCTestCase {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone.current
         let date = try XCTUnwrap(calendar.date(from: parts))
-        XCTAssertEqual(BackupService.suggestedName(date), "OOTD-Backup-20261215-2230.zip")
+        XCTAssertEqual(BackupService.suggestedName(date), "OOTD-备份-20261215-2230.zip")
+    }
+
+    @MainActor
+    func testImportAcceptsOldAndNewFileNames() throws {
+        let mediaA = try makeMedia()
+        let storeA = try LocalStore.inMemory(media: mediaA)
+        let id = UUID().uuidString.lowercased()
+        try addItem(storeA, media: mediaA, id: id, style: "衬衫",
+                    colorName: "米白色", colorHex: "#ebe3d3", layers: ["inner"])
+        let exported = try BackupService(store: storeA, media: mediaA).export()
+        XCTAssertTrue(exported.lastPathComponent.hasPrefix("OOTD-备份-"))
+
+        let old = try makeRoot().appendingPathComponent("OOTD-Backup-20261215-2230.zip", isDirectory: false)
+        try FileManager.default.copyItem(at: exported, to: old)
+        for url in [exported, old] {
+            let media = try makeMedia()
+            let store = try LocalStore.inMemory(media: media)
+            try BackupService(store: store, media: media).`import`(from: url)
+            XCTAssertEqual(store.wardrobeItems().map(\.id), [id], url.lastPathComponent)
+        }
     }
 
     // MARK: - 导出内容

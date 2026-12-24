@@ -21,13 +21,13 @@ struct BackupService {
     /// Info.plist 读不到版本号时的兜底值。
     static let fallbackVersion = "2.2.0"
 
-    /// `OOTD-Backup-YYYYMMDD-HHmm.zip`，按手机本地时区取名。
+    /// `OOTD-备份-yyyyMMdd-HHmm.zip`，按手机本地时区取名。
     static func suggestedName(_ date: Date = Date()) -> String {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = TimeZone.current
         formatter.dateFormat = "yyyyMMdd-HHmm"
-        return "OOTD-Backup-\(formatter.string(from: date)).zip"
+        return "OOTD-备份-\(formatter.string(from: date)).zip"
     }
 
     static func currentAppVersion() -> String {
@@ -53,7 +53,7 @@ struct BackupService {
 
     // MARK: - 导出
 
-    /// 生成备份包，落在 `Media/tmp/export-<uuid>.zip`；调用方导出完成后自行删除。
+    /// 生成备份包，落在 `Media/tmp/`，文件名见 `suggestedName`；调用方导出完成后自行删除。
     func export() throws -> URL {
         let snapshot = store.exportSnapshot()
         var data = snapshot.data
@@ -63,7 +63,7 @@ struct BackupService {
         let token = UUID().uuidString.lowercased()
         try manager.createDirectory(at: media.tmpRoot, withIntermediateDirectories: true)
         let workspace = media.tmpRoot.appendingPathComponent("export-" + token, isDirectory: true)
-        let zipURL = media.tmpRoot.appendingPathComponent("export-" + token + ".zip", isDirectory: false)
+        let zipURL = media.tmpRoot.appendingPathComponent(Self.suggestedName(), isDirectory: false)
         try manager.createDirectory(at: workspace, withIntermediateDirectories: true)
         defer { try? manager.removeItem(at: workspace) }
 

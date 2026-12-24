@@ -44,7 +44,7 @@ struct Closet: View {
             header
             VStack(spacing: 0) {
                 HStack(spacing: 0) {
-                    ForEach(["全部", "出游", "添置", "断舍离"], id: \.self) { name in
+                    ForEach(["全部", "出游", "暂缺", "断舍离"], id: \.self) { name in
                         Button {
                             book.closetSegment = name
                             book.closetSelection.removeAll()
@@ -68,7 +68,7 @@ struct Closet: View {
             }
             switch book.closetSegment {
             case "出游": TripView()
-            case "添置": Shopping()
+            case "暂缺": Shopping()
             case "断舍离": DeclutterView { editor = EditTarget(item: $0) }
             default: allItems
             }
@@ -202,6 +202,7 @@ struct Closet: View {
                                 }
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
                         }.buttonStyle(.plain)
                             .accessibilityIdentifier("closet-card")
                     }

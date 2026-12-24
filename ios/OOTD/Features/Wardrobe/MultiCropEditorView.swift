@@ -123,7 +123,7 @@ struct MultiCropEditorView: View {
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("crop-canvas")
                 .padding(22)
-            Button("放大图片", action: zoom)
+            Button(action: zoom) { Text("放大图片").target() }
             HStack {
                 if pieces.indices.contains(index) {
                     Menu {

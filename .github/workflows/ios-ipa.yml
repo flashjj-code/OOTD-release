@@ -256,7 +256,7 @@ jobs:
     timeout-minutes: 40
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(inputs.scope == 'walk390' && '{"include":[{"width":390,"model":"iPhone 16e","pixels":"1170x2532","part":"a","cases":"testDeleteStates testFivePhotoEvidence testRetryAnchorEvidence testSplitBoundsEvidence testNoCandidatesEvidence"},{"width":390,"model":"iPhone 16e","pixels":"1170x2532","part":"b","cases":"testImportStates testImportExitAndAlbum testLargeText testNativePhotoPickerEvidence testSingleFailureEvidence"}]}' || inputs.scope == 'walk390a' && '{"include":[{"width":390,"model":"iPhone 16e","pixels":"1170x2532","part":"a","cases":"testDeleteStates testFivePhotoEvidence testRetryAnchorEvidence testSplitBoundsEvidence testNoCandidatesEvidence"}]}' || inputs.scope == 'walk390b' && '{"include":[{"width":390,"model":"iPhone 16e","pixels":"1170x2532","part":"b","cases":"testImportStates testImportExitAndAlbum testLargeText testNativePhotoPickerEvidence testSingleFailureEvidence"}]}' || inputs.scope == 'walk375' && '{"include":[{"width":375,"model":"iPhone SE (3rd generation)","pixels":"750x1334","part":"all","cases":"testDeleteStates testFivePhotoEvidence testRetryAnchorEvidence testSplitBoundsEvidence testNoCandidatesEvidence testImportStates testImportExitAndAlbum testLargeText testNativePhotoPickerEvidence testSingleFailureEvidence"}]}' || '{"include":[{"width":390,"model":"iPhone 16e","pixels":"1170x2532","part":"a","cases":"testDeleteStates testFivePhotoEvidence testRetryAnchorEvidence testSplitBoundsEvidence testNoCandidatesEvidence"},{"width":390,"model":"iPhone 16e","pixels":"1170x2532","part":"b","cases":"testImportStates testImportExitAndAlbum testLargeText testNativePhotoPickerEvidence testSingleFailureEvidence"},{"width":375,"model":"iPhone SE (3rd generation)","pixels":"750x1334","part":"all","cases":"testDeleteStates testFivePhotoEvidence testRetryAnchorEvidence testSplitBoundsEvidence testNoCandidatesEvidence testImportStates testImportExitAndAlbum testLargeText testNativePhotoPickerEvidence testSingleFailureEvidence"}]}') }}
+      matrix: ${{ fromJSON(inputs.scope == 'walk390' && '{"include":[{"width":390,"model":"iPhone 16e","pixels":"1170x2532","part":"a","cases":"testDeleteStates testFivePhotoEvidence testRetryAnchorEvidence testSplitBoundsEvidence testNoCandidatesEvidence"},{"width":390,"model":"iPhone 16e","pixels":"1170x2532","part":"b","cases":"testImportStates testImportExitAndAlbum testLargeText testNativePhotoPickerEvidence testSingleFailureEvidence"}]}' || inputs.scope == 'walk390a' && '{"include":[{"width":390,"model":"iPhone 16e","pixels":"1170x2532","part":"a","cases":"testDeleteStates testFivePhotoEvidence testRetryAnchorEvidence testSplitBoundsEvidence testNoCandidatesEvidence"}]}' || inputs.scope == 'walk390b' && '{"include":[{"width":390,"model":"iPhone 16e","pixels":"1170x2532","part":"b","cases":"testImportStates testImportExitAndAlbum testLargeText testNativePhotoPickerEvidence testSingleFailureEvidence"}]}' || inputs.scope == 'walk375' && '{"include":[{"width":375,"model":"iPhone SE (3rd generation)","pixels":"750x1334","part":"all","cases":"testDeleteStates testFivePhotoEvidence testRetryAnchorEvidence testSplitBoundsEvidence testNoCandidatesEvidence testImportStates testImportExitAndAlbum testLargeText testNativePhotoPickerEvidence testSingleFailureEvidence testTripFeedbackEvidence"}]}' || '{"include":[{"width":390,"model":"iPhone 16e","pixels":"1170x2532","part":"a","cases":"testDeleteStates testFivePhotoEvidence testRetryAnchorEvidence testSplitBoundsEvidence testNoCandidatesEvidence"},{"width":390,"model":"iPhone 16e","pixels":"1170x2532","part":"b","cases":"testImportStates testImportExitAndAlbum testLargeText testNativePhotoPickerEvidence testSingleFailureEvidence"},{"width":375,"model":"iPhone SE (3rd generation)","pixels":"750x1334","part":"all","cases":"testDeleteStates testFivePhotoEvidence testRetryAnchorEvidence testSplitBoundsEvidence testNoCandidatesEvidence testImportStates testImportExitAndAlbum testLargeText testNativePhotoPickerEvidence testSingleFailureEvidence testTripFeedbackEvidence"}]}') }}
     defaults:
       run:
         working-directory: ios
@@ -340,9 +340,18 @@ jobs:
                   return exact.exists ? exact : app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
               }
 
-              private func wait(_ element: XCUIElement, seconds: TimeInterval = 8) -> Bool {
-                  element.waitForExistence(timeout: seconds)
-              }
+                        private func wait(_ element: XCUIElement, seconds: TimeInterval = 8) -> Bool {
+                            element.waitForExistence(timeout: seconds)
+                        }
+
+                        private func waitUntil(_ seconds: TimeInterval, _ condition: () -> Bool) -> Bool {
+                            let deadline = Date().addingTimeInterval(seconds)
+                            repeat {
+                                if condition() { return true }
+                                RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+                            } while Date() < deadline
+                            return condition()
+                        }
 
               @discardableResult
               private func tap(_ element: XCUIElement, _ action: String, seconds: TimeInterval = 8) -> Bool {
@@ -367,11 +376,14 @@ jobs:
                   } else { tap(target, id) }
               }
 
-              // The reference is the known public fixture; no screen is accepted merely for waiting.
-              private func previewCorrelation(_ target: XCUIElement) -> Double? {
-                  guard target.exists, target.isHittable, app.windows.firstMatch.frame.contains(target.frame) else { return nil }
-                  let path = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-                      .appendingPathComponent("Fixtures/item_01.jpg").path
+                        // The reference is the known public fixture; no screen is accepted merely for waiting.
+                        private func previewCorrelation(_ target: XCUIElement) -> Double? {
+                            guard target.exists else { return nil }
+                            let frame = target.frame
+                            let window = app.windows.firstMatch.frame
+                            guard frame.width > 1, frame.height > 1, window.contains(frame), target.isHittable else { return nil }
+                            let path = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+                                .appendingPathComponent("Fixtures/item_01.jpg").path
                   guard let expected = UIImage(contentsOfFile:path)?.cgImage,
                         let actual = target.screenshot().image.cgImage else { return nil }
                   let w = actual.width, h = actual.height
@@ -409,20 +421,20 @@ jobs:
                   return best >= -0.5 ? best : nil
               }
 
-              private func recordLoadedCountingPreview() {
-                  let preview = item("import-photo-0")
-                  let deadline = Date().addingTimeInterval(4)
-                  var matched = false
-                  repeat {
-                      if contains("正在数件数").exists, let score = previewCorrelation(preview) {
-                          log("interaction|a04-preview|score=\(score)|frame=\(preview.frame)")
-                          if score >= 0.90 { matched = true; break }
-                      }
-                      RunLoop.current.run(until: Date().addingTimeInterval(0.2))
-                  } while Date() < deadline
-                  XCTAssertTrue(matched, "a04: 4秒内未同时观察到数件数和与已知素材匹配的缩略图")
-                  record("a04", "数件数中且缩略图与素材匹配", matched)
-              }
+                        private func recordLoadedCountingPreview() {
+                            let preview = item("import-photo-0")
+                            let deadline = Date().addingTimeInterval(12)
+                            var matched = false
+                            repeat {
+                                if contains("正在数件数").exists, let score = previewCorrelation(preview) {
+                                    log("interaction|a04-preview|score=\(score)|frame=\(preview.frame)")
+                                    if score >= 0.90 { matched = true; break }
+                                }
+                                RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+                            } while Date() < deadline
+                            XCTAssertTrue(matched, "a04: 12秒内未同时观察到数件数和与已知素材匹配的缩略图")
+                            record("a04", "数件数中且缩略图与素材匹配", matched)
+                        }
 
               private func record(_ id: String, _ detail: String, _ present: Bool) {
                   guard present else { log("uncovered|\(id)|\(detail)"); return }
@@ -486,40 +498,69 @@ jobs:
                   log("action|drag \(id)|before=\(before)|after=\(target.frame)")
               }
 
-              func testImportStates() {
-                  launch("batch-upload")
-                  record("a01", "衣橱入口", item("add-photos-menu").exists)
-                  openMenu("add-photos-menu")
-                  record("a02-source", "应用来源菜单，系统照片选择器另测", button("测试图片 2").exists)
-                  guard tap(button("测试图片 2"), "pick two fixture images") else { return }
-                  recordLoadedCountingPreview()
-                  record("a05", "单件识别中", wait(contains("识别中"), seconds: 20))
-                  record("a11", "单件漏件提醒", wait(item("import-count-warning-1")))
-                  let save = item("ingest-save")
-                  guard tap(save, "show pending save reminder") else { return }
-                  record("a13", "部分保存提示", wait(button("先存其余")))
-                  guard tap(button("去拆分"), "open crop editor") else { return }
-                  let confirm = item("import-confirm-boxes")
-                  record("a12-zero", "零框，确认禁用", wait(confirm) && !confirm.isEnabled)
-                  guard tap(button("添加框"), "add crop") else { return }
-                  record("a07", "拆分框及编辑控件", item("crop-center").exists)
-                  crop("crop-corner-0", .init(dx: 20, dy: 30))
-                  crop("crop-corner-1", .init(dx: -14, dy: 24))
-                  crop("crop-corner-2", .init(dx: 23, dy: -18))
-                  crop("crop-corner-3", .init(dx: -18, dy: -20))
-                  crop("crop-center", .init(dx: 13, dy: 14))
-                  record("a07-after-drag", "四角及整框拖动之后", item("crop-center").exists)
-                  if tap(button("移除框"), "remove crop") { log("action|zero after remove|confirm_enabled=\(confirm.isEnabled)") }
-                  guard tap(button("添加框"), "add crop again"), tap(confirm, "confirm crop") else { return }
-                  record("a08", "多件识别中", wait(contains("识别中"), seconds: 4))
-                  let retry = item("import-retry-0")
-                  record("a12", "确认拆分后的识别失败", wait(retry))
-                  guard tap(retry, "retry split") else { return }
-                  let ready = app.buttons.matching(NSPredicate(format: "label == %@", "放进衣橱 2 件")).firstMatch
-                  record("a09", "拆分识别完，2 件可保存", wait(ready, seconds: 20))
-                  guard tap(ready, "save two"), wait(item("add-photos-menu"), seconds: 12) else { return }
-                  record("a15", "保存后返回衣橱", !item("ingest-save").exists)
-              }
+                        func testImportStates() {
+                            launch("batch-upload")
+                            record("a01", "衣橱入口", item("add-photos-menu").exists)
+                            openMenu("add-photos-menu")
+                            record("a02-source", "应用来源菜单，系统照片选择器另测", button("测试图片 2").exists)
+                            guard tap(button("测试图片 2"), "pick two fixture images") else { return }
+                            recordLoadedCountingPreview()
+                            record("a05", "单件识别中", wait(contains("识别中"), seconds: 20))
+                            let warning = item("import-count-warning-1")
+                            let warned = wait(warning, seconds: 25)
+                            if warned {
+                                log("interaction|count-warning|label=\(warning.label)|frame=\(warning.frame)")
+                            }
+                            XCTAssertEqual(warning.label, "可能有漏件，可手动拆分")
+                            let pendingSplit = item("import-split-0")
+                            let singleSplit = item("import-split-1")
+                            log("interaction|split-buttons|pending0=\(pendingSplit.exists ? pendingSplit.label : "<missing>")|single1=\(singleSplit.exists ? singleSplit.label : "<missing>")")
+                            XCTAssertEqual(pendingSplit.label, "手动拆分")
+                            XCTAssertEqual(singleSplit.label, "手动拆分")
+                            record("a11", "单件漏件提醒", warned)
+                            let save = item("ingest-save")
+                            guard tap(save, "show pending save reminder") else { return }
+                            record("a13", "部分保存提示", wait(button("先存其余")))
+                            guard tap(button("去拆分"), "open crop editor") else { return }
+                            let confirm = item("import-confirm-boxes")
+                            record("a12-zero", "零框，确认禁用", wait(confirm) && !confirm.isEnabled)
+                            guard tap(button("添加框"), "add crop") else { return }
+                            record("a07", "拆分框及编辑控件", item("crop-center").exists)
+                            crop("crop-corner-0", .init(dx: 20, dy: 30))
+                            crop("crop-corner-1", .init(dx: -14, dy: 24))
+                            crop("crop-corner-2", .init(dx: 23, dy: -18))
+                            crop("crop-corner-3", .init(dx: -18, dy: -20))
+                            crop("crop-center", .init(dx: 13, dy: 14))
+                            record("a07-after-drag", "四角及整框拖动之后", item("crop-center").exists)
+                            if tap(button("移除框"), "remove crop") { log("action|zero after remove|confirm_enabled=\(confirm.isEnabled)") }
+                            guard tap(button("添加框"), "add crop again"), tap(button("添加框"), "add second crop") else { return }
+                            log("action|two boxes|confirm=\(confirm.label)")
+                            guard tap(confirm, "confirm crop") else { return }
+                            record("a08", "多件识别中", wait(contains("识别中"), seconds: 4))
+                            let retry = item("import-retry-0")
+                            let failed = wait(retry, seconds: 20)
+                            if failed {
+                                log("interaction|split-failed|retry=\(retry.label)|split0=\(item("import-split-0").label)|selfFill=\(button("自己填").exists)")
+                            }
+                            XCTAssertTrue(failed, "确认拆分后应进入可重新识别状态")
+                            XCTAssertEqual(retry.label, "重新识别")
+                            XCTAssertEqual(item("import-split-0").label, "手动拆分")
+                            XCTAssertFalse(button("自己填").exists)
+                            record("a12", "确认拆分后的识别失败", failed)
+                            guard tap(retry, "retry split") else { return }
+                            let ready = app.buttons.matching(NSPredicate(format: "label == %@", "放进衣橱 3 件")).firstMatch
+                            let readyShown = wait(ready, seconds: 25)
+                            let splitReady = item("import-split-0")
+                            if readyShown {
+                                log("interaction|split-ready|split0=\(splitReady.label)|twoPieces=\(label("已拆成 2 件").exists)|save=\(ready.label)")
+                            }
+                            XCTAssertTrue(readyShown, "拆分识别完应可保存 3 件")
+                            XCTAssertEqual(splitReady.label, "重新拆分")
+                            XCTAssertTrue(label("已拆成 2 件").exists)
+                            record("a09", "拆分识别完，3 件可保存", readyShown)
+                            guard tap(ready, "save three"), wait(item("add-photos-menu"), seconds: 15) else { return }
+                            record("a15", "保存后返回衣橱", !item("ingest-save").exists)
+                        }
 
               func testImportExitAndAlbum() {
                   launch("batch-upload")
@@ -579,10 +620,11 @@ jobs:
                   }
                   guard tap(a, "select first candidate", seconds: 3) else { return }
                   scroll("vertical batch scroll", from: .init(dx:0.48,dy:0.73), to: .init(dx:0.48,dy:0.29))
-                  let firstHeader = contains("照片 1 / 2")
-                  log("interaction|sticky-headers|first=\(firstHeader.frame)|second=\(second.frame)")
-                  record("b15-two", "两张照片滚动后的序号位置", firstHeader.exists || second.exists)
-                  let manual = item("batch-manual-1")
+                            let firstHeader = contains("照片 1 / 2")
+                            log("interaction|sticky-headers|first=\(firstHeader.frame)|second=\(second.frame)")
+                            record("b15-two", "两张照片滚动后的序号位置", firstHeader.exists || second.exists)
+                            record("b16-separator", "照片间分隔色块与吸顶标题", second.exists)
+                            let manual = item("batch-manual-1")
                   if !manual.isHittable { app.swipeUp() }
                   if tap(manual, "manual pick for second photo", seconds: 3) {
                       record("b10", "衣橱已有手动挑选", wait(item("batch-found-seed_black_coat_a")))
@@ -820,9 +862,9 @@ jobs:
                   log("uncovered|\(state)|未观察到额外一张试选")
               }
 
-              func testNativePhotoPickerEvidence() {
-                  // 仅打开系统选择器与取消。导入流程不提交相册选项。
-                  if app.state != .notRunning { app.terminate() }
+                        func testNativePhotoPickerEvidence() {
+                            // 仅打开系统选择器与取消。导入流程不提交相册选项。
+                            if app.state != .notRunning { app.terminate() }
                   seen = []
                   large = false
                   start = Date()
@@ -839,11 +881,100 @@ jobs:
                   let shown = wait(cancel, seconds: 3) || wait(systemCancel, seconds: 3)
                   record("a02", "系统相册选图页面", shown)
                   if shown { inspectAlbumLimit(20, state: "a03") }
-                  if !tap(cancel, "cancel album without importing", seconds: 1) {
-                      tap(systemCancel, "cancel system album without importing", seconds: 1)
-                  }
-              }
-          }
+                            if !tap(cancel, "cancel album without importing", seconds: 1) {
+                                tap(systemCancel, "cancel system album without importing", seconds: 1)
+                            }
+                        }
+
+                        func testTripFeedbackEvidence() {
+                            launch("trip-seed")
+                            guard tap(button("出游"), "trip-segment") else { return }
+                            let seasonTitle = label("季节")
+                            let strategyTitle = label("策略")
+                            let nightsTitle = label("几晚")
+                            let minimal = item("trip-tendency-minimal")
+                            let versatile = item("trip-tendency-versatile")
+                            let theme = item("trip-tendency-theme")
+                            let helpMinimal = item("trip-help-minimal")
+                            let helpVersatile = item("trip-help-versatile")
+                            let seasonAutumn = button("春秋")
+                            let nightsValue = label("3 晚")
+                            let packButton = button("打包")
+                            let rowsShown = wait(seasonTitle) && wait(strategyTitle) && wait(nightsTitle)
+                                && wait(minimal) && wait(versatile) && wait(theme)
+                                && wait(helpMinimal) && wait(helpVersatile) && wait(seasonAutumn)
+                                && wait(nightsValue) && wait(packButton)
+                            XCTAssertTrue(rowsShown, "出游页三行选项与策略行应完整出现")
+                            let window = app.windows.firstMatch.frame
+                            let titles = [("季节", seasonTitle), ("策略", strategyTitle), ("几晚", nightsTitle)]
+                            for (name, element) in titles {
+                                let frame = element.frame
+                                log("interaction|trip-row|\(name)=\(frame)")
+                                XCTAssertTrue(frame.width > 1 && frame.height > 1 && window.contains(frame), "\(name) 行标题应在窗口内")
+                            }
+                            XCTAssertLessThan(seasonTitle.frame.midY, strategyTitle.frame.midY, "季节行应在策略行上方")
+                            XCTAssertLessThan(strategyTitle.frame.midY, nightsTitle.frame.midY, "策略行应在几晚行上方")
+                            let strategyItems: [(String, XCUIElement)] = [
+                                ("极简", minimal), ("多面", versatile), ("主题色", theme),
+                                ("极简说明", helpMinimal), ("多面说明", helpVersatile),
+                            ]
+                            for (name, element) in strategyItems {
+                                let frame = element.frame
+                                log("interaction|trip-strategy|\(name)=\(frame)")
+                                XCTAssertTrue(frame.width > 1 && frame.height > 1 && frame.height <= 48, "\(name) 不应折行")
+                                XCTAssertTrue(window.contains(frame), "\(name) 应在 375 宽窗口内")
+                                XCTAssertLessThanOrEqual(abs(frame.midY - strategyTitle.frame.midY), 4, "\(name) 应与策略行同一水平线")
+                            }
+                            for (name, element) in [("春秋", seasonAutumn), ("3 晚", nightsValue), ("打包", packButton)] {
+                                let frame = element.frame
+                                log("interaction|trip-control|\(name)=\(frame)")
+                                XCTAssertTrue(frame.width > 1 && frame.height > 1 && window.contains(frame), "\(name) 应在 375 宽窗口内")
+                            }
+                            XCTAssertLessThanOrEqual(abs(seasonAutumn.frame.midY - seasonTitle.frame.midY), 4, "季节按钮应与季节行同一水平线")
+                            XCTAssertLessThanOrEqual(abs(nightsValue.frame.midY - nightsTitle.frame.midY), 4, "晚数应与几晚行同一水平线")
+                            XCTAssertLessThanOrEqual(abs(packButton.frame.midY - nightsTitle.frame.midY), 4, "打包按钮应与几晚行同一水平线")
+                            guard tap(packButton, "pack minimal") else { return }
+                            let stats = item("trip-stats")
+                            let pick = item("trip-pick-looks")
+                            let statsShown = waitUntil(10) {
+                                stats.exists && stats.label == "7 件 / 4 套" && pick.exists
+                            }
+                            XCTAssertTrue(statsShown, "打包后应显示 7 件 / 4 套与自选搭配")
+                            log("interaction|trip-ideas|stats=\(stats.frame)|label=\(stats.label)|pick=\(pick.frame)|pickLabel=\(pick.label)")
+                            XCTAssertEqual(pick.label, "自选搭配")
+                            XCTAssertTrue(window.contains(pick.frame), "自选搭配按钮应在 375 宽窗口内")
+                            record("a20-trip-rows", "出游三行选项与自选搭配", statsShown)
+                            guard tap(helpVersatile, "open versatile help") else { return }
+                            let help = item("trip-help-text")
+                            let helpText = "优先搭配更多风格、不同单品，尽量少重样，让出游的每一天都有新变化。"
+                            let helpShown = waitUntil(5) { help.exists && help.label == helpText }
+                            log("interaction|trip-help|frame=\(help.frame)|label=\(help.exists ? help.label : "<missing>")|minimalSelected=\(minimal.isSelected)")
+                            XCTAssertTrue(helpShown, "点问号应展开对应策略说明")
+                            XCTAssertTrue(minimal.isSelected, "问号只展开说明，不切换策略")
+                            record("a21-trip-help", "策略问号展开说明", helpShown)
+                            guard tap(helpVersatile, "close versatile help") else { return }
+                            XCTAssertTrue(waitUntil(5) { !help.exists }, "再次点问号应收起说明")
+                            let save = button("存入相册")
+                            let boardLoaded = waitUntil(10) {
+                                save.exists && save.isEnabled && save.label == "存入相册"
+                            }
+                            XCTAssertTrue(boardLoaded, "TripBoard 平铺图应加载完成且保存按钮可用")
+                            log("interaction|trip-board|save=\(save.frame)|label=\(save.label)|items=\(label("7 件").exists)")
+                            let scrollWindow = app.windows.firstMatch
+                            func dragUp() {
+                                scrollWindow.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.82))
+                                    .press(forDuration: 0.05, thenDragTo: scrollWindow.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55)))
+                                RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+                            }
+                            dragUp()
+                            log("interaction|trip-flatlay|save=\(save.frame)|hittable=\(save.isHittable)|itemsLabel=\(label("7 件").frame)")
+                            record("a22-trip-flatlay", "TripBoard 平铺图排版", save.exists)
+                            for _ in 0..<4 where !save.isHittable { dragUp() }
+                            log("interaction|trip-save-button|save=\(save.frame)|hittable=\(save.isHittable)|enabled=\(save.isEnabled)")
+                            XCTAssertTrue(save.isHittable, "375 宽下应能滚到平铺图保存按钮")
+                            record("a23-trip-board-save", "TripBoard 件数与存入相册按钮（未点击）", save.isHittable && save.label == "存入相册")
+                        }
+                    }
           SWIFT
           command -v xcodegen >/dev/null || brew install xcodegen
           xcodegen generate

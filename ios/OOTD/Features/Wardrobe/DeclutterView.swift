@@ -20,7 +20,7 @@ struct DeclutterView: View {
                                     .font(Magazine.serif(13)).tracking(0.4).lineLimit(1)
                                     .foregroundStyle(Color.ink)
                                     .frame(maxWidth: .infinity, alignment: .leading)
-                            }
+                            }.contentShape(Rectangle())
                         }.buttonStyle(.plain)
                     }
                 }

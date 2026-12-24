@@ -1,5 +1,6 @@
 import XCTest
 import Foundation
+import SwiftData
 @testable import OOTD
 
 @MainActor
@@ -78,6 +79,51 @@ final class LocalStoreTests: XCTestCase {
         XCTAssertEqual(item.cutoutStatus, "pending")
         XCTAssertEqual(store.wardrobeItems().count, 1)
         XCTAssertEqual(store.item(id: "item-a")?.mappedPresetColor, "米白色")
+    }
+
+    @MainActor
+    func testMultiColorNamesAreStoredAsOneColor() throws {
+        let (store, _, _) = try makeStore()
+        let item = try store.insertItem(itemDraft(id: "item-a", colorName: "黑白条纹", colorHex: "#fbfaf7"))
+        XCTAssertEqual(item.colorName, "黑色")
+        XCTAssertEqual(item.colorHex, "#26262a")
+        XCTAssertEqual(item.mappedPresetColor, "黑色")
+        try store.updateItem(id: "item-a", patch: ItemPatch(colorName: "白、黑"))
+        XCTAssertEqual(store.item(id: "item-a")?.colorName, "白色")
+        try store.insertLook(lookDraft(id: "look-1", slots: [slotDraft(id: "slot-1", colorName: "黑白双色", colorHex: "#26262a")]))
+        XCTAssertEqual(store.slot(id: "slot-1")?.colorName, "黑色")
+    }
+
+    @MainActor
+    func testOldMultiColorRecordsBecomeOneColor() throws {
+        let (store, _, _) = try makeStore()
+        try store.insertItem(itemDraft(id: "item-a"))
+        try store.insertItem(itemDraft(id: "item-b", colorName: "雾霾蓝", colorHex: "#7f95a8"))
+        try store.insertLook(lookDraft(id: "look-1", slots: [slotDraft(id: "slot-1")]))
+        let rows = try store.context.fetch(FetchDescriptor<WardrobeItemEntity>())
+        let row = try XCTUnwrap(rows.first { $0.id == "item-a" })
+        (row.colorName, row.colorHex, row.mappedPresetColor) = ("红黑白三色", "#fbfaf7", nil)
+        let slot = try XCTUnwrap(try store.context.fetch(FetchDescriptor<LookSlotEntity>()).first)
+        (slot.colorName, slot.colorHex, slot.mappedPresetColor) = ("黑白", "#26262a", nil)
+        try store.context.save()
+        let old = store.exportSnapshot().data
+
+        func check(_ store: LocalStore) {
+            XCTAssertEqual(store.item(id: "item-a")?.colorName, "酒红色")
+            XCTAssertEqual(store.item(id: "item-a")?.mappedPresetColor, "酒红色")
+            XCTAssertEqual(store.item(id: "item-b")?.colorName, "雾霾蓝")
+            XCTAssertEqual(store.item(id: "item-b")?.colorHex, "#7f95a8")
+            XCTAssertEqual(store.slot(id: "slot-1")?.colorName, "黑色")
+            let options = TripTendencyScoring.themeColorOptions(items: store.wardrobeItems().map(\.engine))
+            XCTAssertFalse(options.contains { $0.group.contains("三色") })
+        }
+        try store.simplifyColors()
+        check(store)
+
+        // 旧备份导入后同样收敛。
+        let (other, _, _) = try makeStore()
+        try other.replaceAll(with: old)
+        check(other)
     }
 
     @MainActor

@@ -533,7 +533,7 @@ final class Catalog: ObservableObject {
                                skippedLookIds: result.skippedLookIds)
     }
 
-    /// 出游页当前季度（`tripSeason`，可能与灵感库主季度不同）的全部灵感，供「调整灵感」sheet 使用。
+    /// 出游页当前季度（`tripSeason`，可能与灵感库主季度不同）的全部灵感，供「自选搭配」sheet 使用。
     func tripLooks() -> [Look] {
         let season = settings.tripSeason
         let records = store.looks(season: season)

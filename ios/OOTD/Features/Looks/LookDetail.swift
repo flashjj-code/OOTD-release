@@ -146,7 +146,7 @@ struct LookDetail: View {
             if occupied {
                 Text("占用").font(Magazine.sans(8.5)).tracking(0.4).foregroundStyle(Color.ink.opacity(0.28))
             }
-        }.frame(width: 56)
+        }.frame(width: 56).contentShape(Rectangle())
     }
 
     func choose(_ text: String) -> some View {

@@ -109,11 +109,8 @@ enum PackingEngine {
                                                lookIds: lookIds))
             }
             .sorted { lhs, rhs in
-                let left = groups.firstIndex(of: lhs.row.group) ?? groups.count
-                let right = groups.firstIndex(of: rhs.row.group) ?? groups.count
-                if left != right { return left < right }
-                if lhs.row.lookCount != rhs.row.lookCount { return lhs.row.lookCount > rhs.row.lookCount }
-                if lhs.row.item.id != rhs.row.item.id { return lhs.row.item.id < rhs.row.item.id }
+                if precedes(lhs.row, rhs.row) { return true }
+                if precedes(rhs.row, lhs.row) { return false }
                 return lhs.offset < rhs.offset
             }
             .map(\.row)
@@ -133,6 +130,39 @@ enum PackingEngine {
                              themeColor: tendency == .theme ? themeColor : nil,
                              themeEmpty: themeEmpty,
                              skippedLookIds: skippedLookIds)
+    }
+
+    private static func precedes(_ lhs: PackingItemRow, _ rhs: PackingItemRow) -> Bool {
+        let left = groups.firstIndex(of: lhs.group) ?? groups.count
+        let right = groups.firstIndex(of: rhs.group) ?? groups.count
+        if left != right { return left < right }
+        if lhs.lookCount != rhs.lookCount { return lhs.lookCount > rhs.lookCount }
+        return lhs.item.id < rhs.item.id
+    }
+
+    /// 把同一件衣物的多条记录并成一件，用到它的灵感一并归过来。
+    /// 共有一层、颜色能互相匹配且 `samePhoto` 成立才算同一件。
+    static func merging(_ plan: PackingResult, samePhoto: (EngineItem, EngineItem) -> Bool) -> PackingResult {
+        var kept = [EngineItem](), alias = [String: String]()
+        for item in plan.items.map(\.item) {
+            let twin = kept.first {
+                !Set($0.layers).isDisjoint(with: item.layers) &&
+                    ColorEngine.status($0.color, item.color) != MatchStatus.miss && samePhoto($0, item)
+            }
+            if let twin { alias[item.id] = twin.id } else { kept.append(item) }
+        }
+        guard !alias.isEmpty else { return plan }
+        var result = plan
+        for index in result.looks.indices {
+            var seen = Set<String>()
+            result.looks[index].itemIds = result.looks[index].itemIds.map { alias[$0] ?? $0 }.filter { seen.insert($0).inserted }
+        }
+        result.items = kept.map { item in
+            let lookIds = result.looks.filter { $0.itemIds.contains(item.id) }.map(\.id)
+            return PackingItemRow(item: item, group: category(item.layers), lookCount: lookIds.count, lookIds: lookIds)
+        }.sorted(by: precedes)
+        result.summary.itemCount = result.items.count
+        return result
     }
 
     /// 极简：2.2.1 现有算法原样搬入——先用无缺失灵感，再按缺失数补足 target；贪心选套

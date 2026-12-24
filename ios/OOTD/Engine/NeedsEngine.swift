@@ -1,6 +1,6 @@
 import Foundation
 
-/// 与 `server/src/services/matcher.ts` 的 `scan()` 对齐的「添置缺失」引擎。
+/// 与 `server/src/services/matcher.ts` 的 `scan()` 对齐的「暂缺」引擎。
 /// 分桶顺序全部靠显式数组维护，严禁遍历 Swift `Dictionary`。
 enum NeedsEngine {
     private struct Bucket {

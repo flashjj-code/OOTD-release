@@ -603,6 +603,29 @@ final class WardrobeReviewTests: XCTestCase {
         XCTAssertTrue(ColorEngine.ciede2000(odd.colorHex,"#5c4031") < 12)
     }
 
+    func testColorNamesKeepOnlyOneColor() throws {
+        for (name,color) in [
+            ("黑白","黑色"),("红黑白三色","酒红色"),("白底蓝花","白色"),("黑色/白色/灰色","黑色"),("蓝白条纹","牛仔蓝"),
+            ("黑底白点","黑色"),("驼黑拼色","驼色"),("红+蓝","酒红色"),("主体黑色，白色鞋底","黑色"),("粉白","粉色"),
+            ("深灰色条纹","深灰色"),("灰白","浅灰色"),("蓝黑","藏青色"),("white and black","白色")
+        ] {
+            let value = ColorEngine.single(name:name,hex:"#5c4031")
+            XCTAssertEqual(value.name,color,name)
+            XCTAssertEqual(ColorEngine.single(name:value.name,hex:value.hex).name,color,name)
+        }
+        for name in ["灰蓝","灰蓝色","红棕色","玫瑰粉","雾霾蓝","奶油白","米灰","黄绿","玫瑰金","藏青色","香芋紫","粉红","light blue","#ff0000","未知"] {
+            XCTAssertEqual(ColorEngine.single(name:name,hex:"#5c4031").name,name)
+        }
+        // 只说「彩色」时按色值取最近的预设色。
+        XCTAssertEqual(ColorEngine.single(name:"彩色",hex:"#2a3854").name,"藏青色")
+        // 色值属于另一种颜色时换成该色参考值。
+        XCTAssertEqual(ColorEngine.single(name:"黑白",hex:"#fbfaf7").hex,"#26262a")
+
+        let item = try XCTUnwrap(sanitizeGarment(["style":"衬衫","layer":"inner","color":"黑白条纹","hex":"#fbfaf7"]))
+        XCTAssertEqual(item.colorName,"黑色")
+        XCTAssertEqual(item.colorHex,"#26262a")
+    }
+
     func testOnlyAdjacentMatchingPairsMerge() {
         for name in ["耳环","短袜","运动鞋","短靴","手套"] {
             let a = RecognizedPiece(layers:["accessory"],styleType:name,fit:"",colorName:"黑色",

@@ -121,7 +121,7 @@ final class JumpsuitWalkthroughTests: XCTestCase {
         let originalColors = fixtureColors(original)
         XCTAssertEqual(originalColors, Set([0, 1]), "原始图须包含合成夹具的两种颜色")
         shot("split-original")
-        tap(element("import-split-0"), "拆分")
+        tap(element("import-split-0"), "手动拆分")
         tap(app.buttons["添加框"], "第一框")
         tap(app.buttons["添加框"], "第二框")
         shot("split-two-boxes")
@@ -139,9 +139,17 @@ final class JumpsuitWalkthroughTests: XCTestCase {
         point.press(forDuration: 0.2, thenDragTo: point.withOffset(CGVector(dx: 35, dy: 35)))
         XCTAssertNotEqual(corner.frame, before, "框角必须实际移动")
         shot("split-resized")
+        // 新规则下只剩 1 个框确认会变回单件；再添一框保持拆分，未识别框在确认后移除。
+        tap(app.buttons["添加框"], "再添一框保持拆分")
         tap(element("import-confirm-boxes"), "确认重新拆分")
         let trousers = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "长裤")).firstMatch
         XCTAssertTrue(trousers.waitForExistence(timeout: 30))
+        let failedPiece = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "没认出来")).firstMatch
+        XCTAssertTrue(failedPiece.waitForExistence(timeout: 20), "第二框应因只回填一件而处于待补全状态")
+        tap(failedPiece, "展开未识别框")
+        tap(app.buttons["移除这件"], "移除未识别框")
+        if app.buttons["确认移除"].exists { tap(app.buttons["确认移除"], "确认移除未识别框") }
+        XCTAssertFalse(failedPiece.exists)
         tap(trousers, "展开剩余件")
         replaceStyle("连体裤")
         shot("split-edited")

@@ -145,7 +145,9 @@ enum PhotoCandidateRanking {
 
     private static func presetRank(_ piece: RecognizedPiece, items: [WardrobeItem], rawColor: String) -> [Entry] {
         let name = canonical(piece.styleType), kind = kind(name)
-        let shade = Shade(piece.colorName.isEmpty ? rawColor : piece.colorName, piece.colorHex)
+        // 展示只留一种颜色，比较时仍用原始色名里的每一种。
+        let mixed = ColorEngine.single(name: rawColor).name != rawColor
+        let shade = Shade(mixed || piece.colorName.isEmpty ? rawColor : piece.colorName, piece.colorHex)
         let layers = EngineLayers.normalize(piece.layers)
         guard !name.isEmpty || !shade.groups.isEmpty,
               !layers.isEmpty || kind == "dress" || kind == "jumpsuit" else { return [] }

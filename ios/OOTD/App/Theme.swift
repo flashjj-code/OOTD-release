@@ -4,6 +4,8 @@ import UIKit
 /// 高定杂志画册语汇：暖白纸底、炭黑细线、思源宋体、直角、零阴影。
 extension Color {
     static let hairline = Color(red: 234/255, green: 230/255, blue: 223/255)
+    /// 提示可能要改的地方，比警示红轻一档。
+    static let caution = Color(red: 143/255, green: 90/255, blue: 20/255)
     static let hairlineStrong = Color(red: 28/255, green: 27/255, blue: 25/255).opacity(0.26)
     static let card = Color(red: 255/255, green: 254/255, blue: 251/255)
 }

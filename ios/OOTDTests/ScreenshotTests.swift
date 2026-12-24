@@ -8,7 +8,7 @@ import SwiftData
 /// 全程用 UIHostingController + UIGraphicsImageRenderer，不需要 Xcode 预览、不需要真机、不联网：
 /// 数据来自 `isStoredInMemoryOnly` 的 `LocalStore`，图片来自本地 `MediaStore` 现场生成的 JPEG。
 /// V2.3 新增 `07-settings-ai`（直接宿主 SettingsView，AI 助手区块随 P2 合入后出现在真图里）与
-/// `08-trash`（种子 2 件回收站数据 + TrashView）；`04-wardrobe-trip-result` 增加倾向行与「调整灵感」。
+/// `08-trash`（种子 2 件回收站数据 + TrashView）；`04-wardrobe-trip-result` 增加倾向行与「自选搭配」。
 final class ScreenshotTests: XCTestCase {
     private static let screen = CGSize(width: 390, height: 844)
     private static let names = [
@@ -167,7 +167,7 @@ final class ScreenshotTests: XCTestCase {
             XCTAssertFalse(book.tripThemeOptions.isEmpty, "04 屏主题色色系行需要衣橱里实际有衣服的色系")
         case "05-wardrobe-needs":
             book.tab = 1
-            book.closetSegment = "添置"
+            book.closetSegment = "暂缺"
             book.refreshWardrobe()
             book.scanNeeds()
         default:

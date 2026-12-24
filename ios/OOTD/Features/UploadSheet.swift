@@ -338,24 +338,30 @@ final class Ingest: ObservableObject {
         recognitionProblem = ""
         let settings = settingsProvider()
         var rows = [Draft]()
-        for (position, photo) in prepared.enumerated() {
-            var draft = Draft(id: photo.id, prepared: photo, position: position, season: settings.season)
-            let data = try? await ImagePipeline.downsampledJPEGAsync(url: photo.previewURL, edge: 1024, quality: 0.8)
-            guard !Task.isCancelled, prepared.indices.contains(position), prepared[position].id == photo.id else { return }
-            let result = if let data { await service.recognizeLook(imageData: data) } else { nil as RecognizedLook? }
-            guard !Task.isCancelled, prepared.indices.contains(position), prepared[position].id == photo.id else { return }
-            guard let look = result else {
-                draft.recognitionFailed = true
-                draft.enabled = false
-                failures += 1
-                recognitionFailures += 1
+        // 默认智谱两张一起识别，每张的请求内容不变；其他服务仍逐张。
+        let width = useBatch(service) ? 2 : 1
+        for start in stride(from: 0, to: prepared.count, by: width) {
+            let photos = Array(prepared.dropFirst(start).prefix(width))
+            guard let photo = photos.first else { return }
+            let other = photos.count > 1 ? makeService() : nil
+            async let next = lookResult(photos.last, other)
+            let results = [await lookResult(photo, service), await next]
+            guard !Task.isCancelled, prepared.dropFirst(start).prefix(width).map(\.id) == photos.map(\.id) else { return }
+            for (offset, photo) in photos.enumerated() {
+                var draft = Draft(id: photo.id, prepared: photo, position: start + offset, season: settings.season)
+                guard let look = results[offset] else {
+                    draft.recognitionFailed = true
+                    draft.enabled = false
+                    failures += 1
+                    recognitionFailures += 1
+                    rows.append(draft)
+                    continue
+                }
+                draft.possibleOmissions = look.possibleOmissions
+                draft.slots = look.slots.map { Self.slot($0) }
+                if let season = look.season, seasons.contains(season) { draft.season = season }
                 rows.append(draft)
-                continue
             }
-            draft.possibleOmissions = look.possibleOmissions
-            draft.slots = look.slots.map { Self.slot($0) }
-            if let season = look.season, seasons.contains(season) { draft.season = season }
-            rows.append(draft)
         }
         drafts = rows
         if recognitionFailures == rows.count {
@@ -363,6 +369,13 @@ final class Ingest: ObservableObject {
             return
         }
         if recognitionFailures > 0 { notice = "部分图片识别失败" }
+    }
+
+    private func lookResult(_ photo: PreparedPhoto?, _ service: VisionService?) async -> RecognizedLook? {
+        guard let photo, let service,
+              let data = try? await ImagePipeline.downsampledJPEGAsync(url: photo.previewURL, edge: 1024, quality: 0.8),
+              !Task.isCancelled else { return nil }
+        return await service.recognizeLook(imageData: data)
     }
 
     /// 单品表单：多张时每张一件。识别失败保留图片但明确标记，避免静默留下空白表单。
@@ -1182,7 +1195,7 @@ struct UploadSheet: View {
                 HStack(spacing: 8) {
                     Text([ingest.notice, ingest.missingFields].compactMap { $0 }.joined(separator: "，")).note()
                     if ingest.splitRecognitionFailed {
-                        Button("重试识别") { ingest.launchRecognition { await ingest.retrySplitRecognition() } }
+                        Button { ingest.launchRecognition { await ingest.retrySplitRecognition() } } label: { Text("重试识别").target() }
                             .disabled(ingest.preparing)
                     } else if ingest.mode != "look" && !ingest.drafts.isEmpty {
                         Button { Task { await ingest.save() } } label: { Text("重试").target() }

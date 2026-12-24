@@ -887,7 +887,7 @@ final class AcceptanceTests: XCTestCase {
     private func openMixedImport() {
         startMixedImport(maximumType:false)
         visible(element("import-count-warning-1"),"count-failure-notice")
-        XCTAssertEqual(element("import-count-warning-1").label,"可能有漏件，可打开一图多件")
+        XCTAssertEqual(element("import-count-warning-1").label,"可能有漏件，可手动拆分")
         XCTAssertEqual(element("pending-count").label,"1 张待拆分")
         XCTAssertTrue(text("识别失败").exists)
         XCTAssertEqual(element("ingest-save").label,"放进衣橱 1 件")
@@ -936,9 +936,10 @@ final class AcceptanceTests: XCTestCase {
         let traits = UITraitCollection(preferredContentSizeCategory:.accessibilityExtraExtraExtraLarge)
         checkLargeHeader("import-title","存进衣橱",close:"ingest-close",
                          em:UIFontMetrics.default.scaledValue(for:15,compatibleWith:traits))
-        checkLastRow(toggleSwitch("import-toggle-1"),list:"import-list",footer:"ingest-save")
+        checkLastRow(element("import-split-1"),list:"import-list",footer:"ingest-save")
         let warning = element("import-count-warning-1")
-        XCTAssertEqual(warning.label,"可能有漏件，可打开一图多件")
+        checkLastRow(warning,list:"import-list",footer:"ingest-save")
+        XCTAssertEqual(warning.label,"可能有漏件，可手动拆分")
         XCTAssertTrue(element("import-list").frame.contains(warning.frame))
         XCTAssertLessThanOrEqual(warning.frame.maxY,element("ingest-save").frame.minY)
     }
@@ -978,12 +979,17 @@ final class AcceptanceTests: XCTestCase {
         tap(button("移除框"),"remove")
         XCTAssertFalse(confirm.isEnabled)
         tap(button("添加框"),"re-add")
+        tap(button("添加框"),"add-second")
         tap(confirm,"confirm-crop")
         visible(element("import-split-0"),"failed-still-editable")
+        XCTAssertEqual(element("import-retry-0").label,"重新识别")
+        XCTAssertFalse(button("自己填").exists)
         tap(element("import-retry-0"),"retry-split")
-        XCTAssertTrue(waitUntil(Wait.cards) { self.element("ingest-save").label == "放进衣橱 2 件" })
-        tap(element("ingest-save"),"save-two",toast:"已放进衣橱 · 2 件")
-        XCTAssertTrue(waitUntil(Wait.cards) { self.cards.count == 2 })
+        XCTAssertTrue(waitUntil(Wait.cards) { self.element("ingest-save").label == "放进衣橱 3 件" })
+        visible(text("已拆成 2 件"),"split-two")
+        XCTAssertEqual(element("import-split-0").label,"重新拆分")
+        tap(element("ingest-save"),"save-three",toast:"已放进衣橱 · 3 件")
+        XCTAssertTrue(waitUntil(Wait.cards) { self.cards.count == 3 })
     }
 
     func testMixedImportSaveRestAndTurnOffSplit() {
@@ -992,8 +998,19 @@ final class AcceptanceTests: XCTestCase {
         tap(button("先存其余 1 件"),"save-rest")
         visible(element("import-split-0"),"pending-kept")
         XCTAssertFalse(element("ingest-save").isEnabled)
-        setSwitch(toggleSwitch("import-toggle-0"), to:"0", "force-single")
+        XCTAssertFalse(app.switches.firstMatch.exists)
+        // 只留一个框就是单件。
+        tap(element("import-split-0"),"open-split")
+        tap(button("添加框"),"one-box")
+        tap(element("import-confirm-boxes"),"force-single")
         XCTAssertTrue(waitUntil(Wait.cards) { self.element("ingest-save").isEnabled })
+        XCTAssertEqual(element("import-split-0").label,"手动拆分")
+        // 「手动拆分」没确认就返回，单件仍可保存。
+        tap(element("import-split-0"),"open-manual-split")
+        tap(button("返回"),"leave-manual-split")
+        XCTAssertTrue(waitUntil(Wait.value) { self.element("import-edit-0").exists })
+        XCTAssertEqual(element("import-split-0").label,"手动拆分")
+        XCTAssertEqual(element("ingest-save").label,"放进衣橱 1 件")
         XCTAssertFalse(element("import-count-warning-0").exists)
         tap(element("ingest-close"),"discard")
         tap(button("取消"),"keep-draft")
@@ -1387,14 +1404,14 @@ final class AcceptanceTests: XCTestCase {
         tap(button("衣橱"), "wardrobe")
         tap(button("出游"), "trip-segment")
         tap(button("打包"), "pack-minimal")
-        assertLabel("trip-stats", "极简 · 7 件 / 4 套", "initial-minimal-stats")
-        // 调整灵感：初始 4 套（本季 available 4 套，target = min(4, 4)）
+        assertLabel("trip-stats", "7 件 / 4 套", "initial-minimal-stats")
+        // 自选搭配：初始 4 套（本季 available 4 套，target = min(4, 4)）
         tap(element("trip-pick-looks"), "open-pick-looks")
         assertLabel("trip-pick-subtitle", "已选 4 套 · 最多算 4 套", "pick-subtitle-initial")
         tap(element("trip-pick-look-seed_look_complete_2"), "deselect-complete-2")
         assertLabel("trip-pick-subtitle", "已选 3 套 · 最多算 4 套", "pick-subtitle-three")
         tap(element("trip-pick-submit"), "submit-three-looks", toast: "已按 3 套灵感重算")
-        assertLabel("trip-stats", "极简 · 6 件 / 3 套", "three-looks-stats")
+        assertLabel("trip-stats", "6 件 / 3 套", "three-looks-stats")
         XCTAssertTrue(waitUntil(Wait.value) {
             !self.app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "驼色休闲裤")).firstMatch.exists
         }, "只为被取消那套带的驼色休闲裤应消失")
@@ -1423,11 +1440,11 @@ final class AcceptanceTests: XCTestCase {
         reveal(submit)
         submit.tap()
         assertToastContains(["已按 2 套灵感重算", "已跳过"])
-        assertLabel("trip-stats", "极简 · 3 件 / 2 套", "skipped-zero-stats")
+        assertLabel("trip-stats", "3 件 / 2 套", "skipped-zero-stats")
         captureEvidence("skipped-zero-result")
         // 切季度：清空选择并按新季度（冬）推荐
         tap(seasonButton("冬"), "switch-trip-season")
-        assertLabel("trip-stats", "极简 · 1 件 / 1 套", "winter-stats")
+        assertLabel("trip-stats", "1 件 / 1 套", "winter-stats")
         tap(element("trip-pick-looks"), "open-pick-winter")
         assertLabel("trip-pick-subtitle", "已选 1 套 · 最多算 4 套", "pick-subtitle-winter")
         XCTAssertTrue(element("trip-pick-look-seed_look_winter").exists, "冬季灵感应在挑选列表里")
@@ -1444,10 +1461,20 @@ final class AcceptanceTests: XCTestCase {
         tap(button("衣橱"), "wardrobe")
         tap(button("出游"), "trip-segment")
         tap(button("打包"), "pack-minimal")
-        assertLabel("trip-stats", "极简 · 7 件 / 4 套", "minimal-stats")
+        assertLabel("trip-stats", "7 件 / 4 套", "minimal-stats")
         let minimalStats = parseTripStats(label: element("trip-stats").label)
+        XCTAssertTrue(element("trip-tendency-minimal").isSelected)
+        // 问号只展开说明，不切换策略；同一时间只开一条，再点收起。
+        tap(element("trip-help-versatile"), "open-versatile-help")
+        assertLabel("trip-help-text", "优先搭配更多风格、不同单品，尽量少重样，让出游的每一天都有新变化。", "versatile-help")
+        XCTAssertTrue(element("trip-tendency-minimal").isSelected)
+        tap(element("trip-help-minimal"), "open-minimal-help")
+        assertLabel("trip-help-text", "让每件衣服多搭几套，用更少的单品凑出够穿的搭配，行李更轻松。", "minimal-help")
+        tap(element("trip-help-minimal"), "close-help")
+        XCTAssertTrue(waitUntil(Wait.value) { !self.element("trip-help-text").exists })
         tap(button("trip-tendency-versatile"), "choose-versatile")
-        assertLabel("trip-stats", "多面 · 7 件 / 4 套", "versatile-stats")
+        XCTAssertTrue(element("trip-tendency-versatile").isSelected)
+        assertLabel("trip-stats", "7 件 / 4 套", "versatile-stats")
         // 多面去重单品数 ≥ 极简（固定衣橱上均为 7）
         let versatileStats = parseTripStats(label: element("trip-stats").label)
         XCTAssertGreaterThanOrEqual(versatileStats.items, minimalStats.items, "多面去重单品数应≥极简")
@@ -1473,11 +1500,11 @@ final class AcceptanceTests: XCTestCase {
         // 军绿色：衣橱里有，但本季灵感里没有 → themeEmpty 提示
         tap(element("trip-theme-color-军绿色"), "choose-olive")
         assertLabel("trip-theme-empty", "本季灵感里没有军绿色，换个色系或选极简", "theme-empty")
-        assertLabel("trip-stats", "主题色 · 军绿色 · 0 件 / 0 套", "theme-empty-stats")
+        assertLabel("trip-stats", "0 件 / 0 套", "theme-empty-stats")
         captureEvidence("theme-empty")
         // 藏青色：有匹配 → 2 套 / 3 件（complete_2: navy_top+camel_bottom；manual: black_coat_a+navy_top）
         tap(element("trip-theme-color-藏青色"), "choose-navy")
-        assertLabel("trip-stats", "主题色 · 藏青色 · 3 件 / 2 套", "theme-navy-stats")
+        assertLabel("trip-stats", "3 件 / 2 套", "theme-navy-stats")
         XCTAssertFalse(element("trip-theme-empty").exists, "有匹配时不应显示 themeEmpty 提示")
         XCTAssertTrue(button("打包").isEnabled, "选色后打包按钮应恢复可用")
         captureEvidence("theme-navy")
@@ -1489,7 +1516,7 @@ final class AcceptanceTests: XCTestCase {
         XCTAssertTrue(themeButton.waitForExistence(timeout: Wait.value), "出游页应有主题色倾向按钮")
         XCTAssertFalse(themeButton.isEnabled, "衣橱里一件衣服都没有时主题色应置灰")
         tap(button("打包"), "pack-empty")
-        assertLabel("trip-stats", "极简 · 0 件 / 0 套", "empty-stats")
+        assertLabel("trip-stats", "0 件 / 0 套", "empty-stats")
         visible(text("本季暂无可搭灵感"), "empty-trip")
     }
 

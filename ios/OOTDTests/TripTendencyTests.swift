@@ -564,6 +564,104 @@ final class TripTendencyTests: XCTestCase {
         XCTAssertEqual(TripTendencyScoring.themeColorOptions(items: []), [])
     }
 
+    // MARK: - 同一件只带一次
+
+    /// 同一张毛衣照片入库两次、款式叫法不同，两套灵感各匹配到一条。
+    private func twinPlan() -> PackingResult {
+        PackingEngine.plan(
+            season: "summer", nights: 3,
+            covers: ["lookA", "lookB"].map { LookCover(id: $0, thumbImagePath: "", previewImagePath: "") },
+            slots: [
+                tendencySlot("a1", "lookA", "inner", "针织衫", "白色", "#fbfaf7", "白色"),
+                tendencySlot("a2", "lookA", "bottom", "牛仔裤", "黑色", "#26262a", "黑色"),
+                tendencySlot("b1", "lookB", "inner", "毛衣", "米白色", "#ebe3d3", "米白色"),
+                tendencySlot("b2", "lookB", "bottom", "牛仔裤", "黑色", "#26262a", "黑色"),
+            ],
+            items: [
+                tendencyItem("i_knit_1", "针织衫", ["inner"], "白色", "#fbfaf7", "白色"),
+                tendencyItem("i_knit_2", "毛衣", ["inner"], "米白色", "#ebe3d3", "米白色"),
+                tendencyItem("i_jeans", "牛仔裤", ["bottom"], "黑色", "#26262a", "黑色"),
+            ],
+            tendency: .minimal, themeColor: nil, selectedLookIds: nil)
+    }
+
+    func testSamePhotoIsPackedOnce() {
+        let plan = twinPlan()
+        XCTAssertEqual(plan.items.count, 3)
+        let merged = PackingEngine.merging(plan) { Set([$0.id, $1.id]) == ["i_knit_1", "i_knit_2"] }
+        XCTAssertEqual(merged.items.map(\.item.id), ["i_knit_1", "i_jeans"])
+        XCTAssertEqual(merged.summary, PackingSummary(itemCount: 2, lookCount: 2))
+        XCTAssertEqual(merged.items.map(\.lookCount), [2, 2])
+        XCTAssertTrue(merged.looks.allSatisfy { Set($0.itemIds) == ["i_knit_1", "i_jeans"] && $0.itemIds.count == 2 })
+        // 照片不同就是两件；照片相同但不同层（一张整身照拆出的两件）也是两件。
+        XCTAssertEqual(PackingEngine.merging(plan) { _, _ in false }, plan)
+        XCTAssertEqual(PackingEngine.merging(plan) { _, _ in true }.items.map(\.item.id), ["i_knit_1", "i_jeans"])
+    }
+
+    func testPackingNeverRepeatsAnItem() {
+        for tendency in [TripTendency.minimal, .versatile, .theme] {
+            for nights in 1...7 {
+                let plan = TripFixture.plan(nights: nights, tendency: tendency, themeColor: tendency == .theme ? "藏青色" : nil)
+                let merged = PackingEngine.merging(plan) { $0.styleType == $1.styleType }
+                for result in [plan, merged] {
+                    XCTAssertEqual(Set(result.items.map(\.item.id)).count, result.items.count)
+                    XCTAssertEqual(result.summary.itemCount, result.items.count)
+                    XCTAssertEqual(Set(result.looks.flatMap(\.itemIds)), Set(result.items.map(\.item.id)))
+                    XCTAssertTrue(result.looks.allSatisfy { Set($0.itemIds).count == $0.itemIds.count })
+                }
+            }
+        }
+    }
+
+    func testPhotoPrintOnlyMatchesTheSamePhoto() {
+        let pixels = (0..<24 * 24 * 4).map { UInt8($0 % 200) }
+        let photo = PhotoPrint(ratio: 0.75, pixels: pixels)
+        XCTAssertTrue(photo.matches(PhotoPrint(ratio: 0.75, pixels: pixels.map { $0 + 1 })))
+        XCTAssertFalse(photo.matches(PhotoPrint(ratio: 0.75, pixels: pixels.map { $0 + 5 })))
+        XCTAssertFalse(photo.matches(PhotoPrint(ratio: 1, pixels: pixels)))
+        var patch = pixels
+        patch[400] += 40
+        XCTAssertFalse(photo.matches(PhotoPrint(ratio: 0.75, pixels: patch)))
+    }
+
+    @MainActor
+    func testStorePacksARepeatedPhotoOnce() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ootd-trip-twin-" + UUID().uuidString.lowercased(), isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let media = MediaStore(root: root)
+        try media.prepare()
+        let store = try LocalStore.inMemory(media: media)
+        func photo(_ inset: CGFloat, quality: CGFloat) throws -> Data {
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            let image = UIGraphicsImageRenderer(size: CGSize(width: 240, height: 320), format: format).image { context in
+                UIColor.white.setFill()
+                context.fill(CGRect(x: 0, y: 0, width: 240, height: 320))
+                UIColor.darkGray.setFill()
+                context.fill(CGRect(x: inset, y: 40, width: 100, height: 200))
+            }
+            return try XCTUnwrap(image.jpegData(compressionQuality: quality))
+        }
+        func insert(_ id: String, _ style: String, _ layer: String, _ color: String, _ data: Data) throws {
+            _ = try store.insertItem(tripItemDraft(id, style, [layer], color))
+            try data.write(to: media.url(for: "Media/thumbs/\(id).jpg"))
+        }
+        try insert("w_knit_1", "针织衫", "inner", "白色", photo(20, quality: 0.9))
+        try insert("w_knit_2", "毛衣", "inner", "米白色", photo(20, quality: 0.8))
+        _ = try store.insertLook(tripLookDraft("lookA", "summer", [tripSlotDraft("a1", "inner", "针织衫", "白色")]))
+        _ = try store.insertLook(tripLookDraft("lookB", "summer", [tripSlotDraft("b1", "inner", "毛衣", "米白色")]))
+        let plan = store.packing(season: "summer", nights: 3)
+        XCTAssertEqual(plan.items.map(\.item.id), ["w_knit_1"])
+        XCTAssertEqual(plan.items.first?.lookCount, 2)
+        XCTAssertEqual(plan.summary, PackingSummary(itemCount: 1, lookCount: 2))
+
+        // 换成另一张照片后是两件不同的衣服。
+        try photo(100, quality: 0.8).write(to: media.url(for: "Media/thumbs/w_knit_2.jpg"))
+        XCTAssertEqual(store.packing(season: "summer", nights: 3).items.count, 2)
+    }
+
     // MARK: - LocalStore.packing / Catalog.planTrip 扩参与映射（内存库集成）
 
     @MainActor

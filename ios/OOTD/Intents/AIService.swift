@@ -147,9 +147,9 @@ struct AIService {
         }
         let items = try store.aiItems().map(\.engine)
         let color = try theme(tendency, themeColor, items)
-        let plan = PackingEngine.plan(season: current, nights: nights, covers: looks.map(\.cover),
+        let plan = store.mergingTwins(PackingEngine.plan(season: current, nights: nights, covers: looks.map(\.cover),
                                       slots: looks.flatMap { $0.slots.map(\.engine) }, items: items,
-                                      tendency: mode, themeColor: color, selectedLookIds: lookIds.map { Set($0) })
+                                      tendency: mode, themeColor: color, selectedLookIds: lookIds.map { Set($0) }))
         let grouped = Dictionary(grouping: plan.items, by: \.group)
         let groups = grouped.keys.sorted().map { group -> AIObject in
             let entries = (grouped[group] ?? []).map { row -> AIObject in

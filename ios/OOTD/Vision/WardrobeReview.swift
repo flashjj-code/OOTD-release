@@ -13,7 +13,7 @@ final class WardrobeReview {
     }
 
     private(set) var state: State = .idle
-    private let image: Data
+    let image: Data
     private let service: VisionService
     private let detect: @Sendable (Data) async throws -> [CGRect]
     private let counter: CloudVisionClient?

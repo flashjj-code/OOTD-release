@@ -69,7 +69,32 @@ final class LocalStore {
         let container = try ModelContainer(for: Schema(versionedSchema: OOTDSchemaV2.self),
                                            migrationPlan: OOTDMigrationPlan.self,
                                            configurations: [configuration])
-        return LocalStore(container: container, media: media)
+        let store = LocalStore(container: container, media: media)
+        // 失败时旧数据原样保留，下次打开再试。
+        try? store.simplifyColors()
+        return store
+    }
+
+    /// 旧版本存下的多色名一次性收敛成单一颜色。
+    func simplifyColors() throws {
+        let items = try fetchItemsOrThrow(), looks = fetchLooks(), trash = try fetchTrash()
+        func plain(_ name: String, _ hex: String) -> ColorValue? {
+            ColorEngine.single(name: name, hex: hex).name == name ? nil : try? colorValue(name: name, hex: hex)
+        }
+        try transaction {
+            for row in items {
+                guard let color = plain(row.colorName, row.colorHex) else { continue }
+                (row.colorName, row.colorHex, row.mappedPresetColor) = (color.colorName, color.colorHex, color.mappedPresetColor)
+            }
+            for row in trash {
+                guard let color = plain(row.colorName, row.colorHex) else { continue }
+                (row.colorName, row.colorHex, row.mappedPresetColor) = (color.colorName, color.colorHex, color.mappedPresetColor)
+            }
+            for row in looks.flatMap(\.slots) {
+                guard let color = plain(row.colorName, row.colorHex) else { continue }
+                (row.colorName, row.colorHex, row.mappedPresetColor) = (color.colorName, color.colorHex, color.mappedPresetColor)
+            }
+        }
     }
 
     /// 内存库，供测试与预览使用（V2 结构）。
@@ -681,7 +706,7 @@ final class LocalStore {
                  themeColor: String? = nil,
                  selectedLookIds: Set<String>? = nil) -> PackingResult {
         let seasonLooks = looks(season: season)
-        return PackingEngine.plan(season: season,
+        let plan = PackingEngine.plan(season: season,
                                   nights: nights,
                                   covers: seasonLooks.map(\.cover),
                                   slots: seasonLooks.flatMap { $0.slots.map(\.engine) },
@@ -689,6 +714,23 @@ final class LocalStore {
                                   tendency: tendency,
                                   themeColor: themeColor,
                                   selectedLookIds: selectedLookIds)
+        return mergingTwins(plan)
+    }
+
+    /// 同一张照片存过几次就有几条记录，灵感各自匹配到不同的一条时，打包只带一件。
+    func mergingTwins(_ plan: PackingResult) -> PackingResult {
+        let paths = Dictionary(fetchItems().map { ($0.id, $0.thumbImagePath) }, uniquingKeysWith: { first, _ in first })
+        var prints = [String: PhotoPrint?]()
+        func print(_ id: String) -> PhotoPrint? {
+            if let known = prints[id] { return known }
+            let value = paths[id].flatMap { PhotoPrint(url: media.url(for: $0)) }
+            prints[id] = .some(value)
+            return value
+        }
+        return PackingEngine.merging(plan) { a, b in
+            guard let left = print(a.id), let right = print(b.id) else { return false }
+            return left.matches(right)
+        }
     }
 
     func declutter(nowMs: Int64) -> DeclutterOutcome {
@@ -864,6 +906,8 @@ final class LocalStore {
         } catch {
             throw AppFailure.storage
         }
+        // 旧备份可能带多色名。收敛失败不影响已恢复的数据，下次打开再试。
+        try? simplifyColors()
     }
 
     // MARK: - 抓取与排序
@@ -1274,9 +1318,9 @@ final class LocalStore {
     }
 
     private func colorValue(name: String, hex: String) throws -> ColorValue {
-        let candidate = trimmed(name)
+        let color = ColorEngine.single(name: trimmed(name), hex: hex.isEmpty ? nil : hex)
         do {
-            return try ColorEngine.color(name: candidate, hex: hex.isEmpty ? nil : hex)
+            return try ColorEngine.color(name: color.name, hex: color.hex)
         } catch {
             throw AppFailure.invalid
         }

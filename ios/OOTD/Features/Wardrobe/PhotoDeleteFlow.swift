@@ -149,9 +149,8 @@ struct PhotoDeleteFlow: View {
             .buttonStyle(.plain)
             .accessibilityIdentifier("photo-delete-library")
 
-            Button("取消") { dismiss() }
+            Button { dismiss() } label: { Text("取消").target() }
                 .font(Magazine.sans(11)).tracking(1.2).foregroundStyle(Color.captionInk)
-                .frame(minWidth: 44, minHeight: 44)
                 .accessibilityIdentifier("photo-delete-cancel")
             Spacer()
         }
@@ -203,9 +202,8 @@ struct PhotoDeleteFlow: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("photo-delete-fallback")
-                Button("取消") { dismiss() }
+                Button { dismiss() } label: { Text("取消").target() }
                     .font(Magazine.sans(11)).tracking(1.2).foregroundStyle(Color.ink)
-                    .frame(minWidth: 44, minHeight: 44)
                     .accessibilityIdentifier("photo-delete-cancel")
             }
             .frame(maxWidth: .infinity)
@@ -219,9 +217,8 @@ struct PhotoDeleteFlow: View {
             Text("拍照批量删除")
                 .font(Magazine.serif(26)).tracking(1.0).foregroundStyle(Color.ink)
             Spacer()
-            Button("关闭") { dismiss() }
+            Button { dismiss() } label: { Text("关闭").target() }
                 .font(Magazine.sans(11)).tracking(0.8).foregroundStyle(Color.ink)
-                .frame(minWidth: 44, minHeight: 44)
                 .accessibilityIdentifier("photo-delete-close")
                 .disabled(!closeEnabled)
                 .opacity(closeEnabled ? 1 : 0.3)

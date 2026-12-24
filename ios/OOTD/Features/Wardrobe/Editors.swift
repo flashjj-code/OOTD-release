@@ -85,6 +85,18 @@ struct Editor<Content: View>: View {
     }
 }
 
+/// 分类拿不准时的提示，入库和灵感共用。点击由所在的行处理。
+struct LayerHint: View {
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "exclamationmark.circle").font(.system(size: 13)).accessibilityHidden(true)
+            Text("分类可能不准，点此修改").font(.footnote)
+        }
+        .foregroundStyle(Color.caution)
+        .frame(minHeight: 20).padding(.top, 2)
+    }
+}
+
 @MainActor
 struct Fields: View {
     @Binding var item: Garment
@@ -96,7 +108,7 @@ struct Fields: View {
         VStack(alignment: .leading, spacing: 10) {
             if section.isEmpty || section == "功能层" {
                 if showLayerHint && item.layer == nil && item.needsLayerConfirmation == true {
-                    Text("请确认分层").note()
+                    LayerHint()
                 }
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 4), spacing: 6) {
                     ForEach(layers, id: \.self) { key in
@@ -195,12 +207,17 @@ struct Breakdown: View {
                         removable(key)
                     }
                 } label: {
-                    if slot.needsLayerConfirmation == true { Text("请确认分层").note() }
-                    if slot.title.isEmpty {
-                        Image(systemName: "square.and.pencil").target().accessibilityLabel("空白槽位")
-                    } else {
-                        Text(slot.title).font(Magazine.serif(13)).tracking(0.5).target()
+                    VStack(alignment: .leading, spacing: 0) {
+                        if slot.title.isEmpty {
+                            Image(systemName: "square.and.pencil").accessibilityLabel("空白槽位")
+                        } else {
+                            Text(slot.title).font(Magazine.serif(15)).tracking(0.5)
+                        }
+                        if slot.needsLayerConfirmation == true { LayerHint() }
                     }
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
                 .accessibilityIdentifier(accessibilityPrefix + (slot.title.isEmpty ? "blank-slot" : slot.title))
                 Hairline()

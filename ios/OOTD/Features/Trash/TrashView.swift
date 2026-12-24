@@ -36,7 +36,7 @@ struct TrashView: View {
                         Text("最近删除暂时打不开，请重试")
                             .font(Magazine.serif(14)).tracking(0.8).foregroundStyle(Color.captionInk)
                             .accessibilityIdentifier("trash-error")
-                        Button("重试") { load() }
+                        Button { load() } label: { Text("重试").target() }
                             .font(Magazine.sans(11)).tracking(1.0).foregroundStyle(Color.ink)
                             .accessibilityIdentifier("trash-retry")
                     }

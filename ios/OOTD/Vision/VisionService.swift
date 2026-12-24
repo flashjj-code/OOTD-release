@@ -1080,6 +1080,16 @@ private func isUnrelatedMixedColor(_ name: String, _ hex: String) -> Bool {
 
 // 保持原下标；缺色时不能借用下一种颜色的色值。旧服务仍直接调用 cleanColor。
 private func firstVisionColor(_ names: Any?, _ hexes: Any?) -> (name:String,hex:String)? {
+    visionColor(names,hexes).map(pureColor)
+}
+
+/// 入库、展示都只留一种颜色，原始色名另存在 `rawColorName`。
+private func pureColor(_ color: (name:String,hex:String)) -> (name:String,hex:String) {
+    let value = ColorEngine.single(name:color.name,hex:color.hex)
+    return (value.name,value.hex ?? color.hex)
+}
+
+private func visionColor(_ names: Any?, _ hexes: Any?) -> (name:String,hex:String)? {
     func parts(_ value:Any?) -> [String] {
         if let list = value as? [Any] { return list.map { plainText($0) ?? "" } }
         guard let text = plainText(value) else { return [] }
@@ -1100,7 +1110,7 @@ private func firstVisionColor(_ names: Any?, _ hexes: Any?) -> (name:String,hex:
                 continue
             }
         }
-        if let hex, isUnrelatedMixedColor(name,hex), let color = firstVisionColor(name,nil) { return (name,color.hex) }
+        if let hex, isUnrelatedMixedColor(name,hex), let color = visionColor(name,nil) { return (name,color.hex) }
         if let color = cleanColor(invalid ? nil : name,hex) { return color }
         guard !invalid, !name.isEmpty else { continue }
         // 仅从明确的配色描述取首色，避免从衣物名或未知值猜色。
@@ -1123,7 +1133,7 @@ private func firstVisionColor(_ names: Any?, _ hexes: Any?) -> (name:String,hex:
 
 /// 色名对应的参考色值，只用于比较颜色远近。
 func visionReferenceHex(_ name: String) -> String? {
-    ColorEngine.presetName(name).flatMap { ColorEngine.palette[$0] } ?? firstVisionColor(name, nil)?.hex
+    ColorEngine.presetName(name).flatMap { ColorEngine.palette[$0] } ?? visionColor(name, nil)?.hex
 }
 
 /// 色名先按 15 预设色归一（含同义词与色值），归不了保留原词；
@@ -1138,7 +1148,7 @@ private func cleanColor(_ nameValue: Any?, _ hexValue: Any?) -> (name: String, h
     if hex == nil, let preset { hex = ColorEngine.palette[preset] }
     if name.isEmpty, let hex { name = ColorEngine.nearest(hex: hex).name }
     guard let hex, !name.isEmpty else { return nil }
-    return (name, hex)
+    return pureColor((name, hex))
 }
 
 private func cleanHex(_ value: Any?) -> String? {

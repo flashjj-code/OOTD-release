@@ -15,8 +15,15 @@ struct TripView: View {
     @State private var selectedLookIds: Set<String>?
     /// 是否已经出过结果：切换倾向/色系时据此决定是否自动按新参数重算。
     @State private var resultShown = false
+    /// 正展开说明的策略，同一时间只开一条。
+    @State private var help: TripTendency?
     /// 「挑选灵感」sheet 的上下文快照。
     @State private var picker: TripPickContext?
+
+    private static let helpTexts: [TripTendency: String] = [
+        .minimal: "让每件衣服多搭几套，用更少的单品凑出够穿的搭配，行李更轻松。",
+        .versatile: "优先搭配更多风格、不同单品，尽量少重样，让出游的每一天都有新变化。",
+    ]
 
     private var season: String { book.settings.tripSeason }
     private var maxLooks: Int { nights + 1 }
@@ -25,31 +32,26 @@ struct TripView: View {
     private var needsThemeColor: Bool { tendency == .theme && (themeColor ?? "").isEmpty }
 
     var body: some View {
-        VStack(spacing: 10) {
-            SeasonChoice(value: season) { value in changeSeason(value) }
-            HStack(spacing: 14) {
-                stepper("minus", off: nights <= 1) { nights = max(1, nights - 1) }
-                Text("\(nights) 晚").font(Magazine.serif(22)).tracking(0.6).foregroundStyle(Color.ink)
-                stepper("plus", off: nights >= 14) { nights = min(14, nights + 1) }
-                Spacer(minLength: 8)
-                Button { pack() } label: {
-                    Text("打包").font(Magazine.sans(12)).tracking(2.4).foregroundStyle(Color.paper)
-                        .padding(.horizontal, 26).padding(.vertical, 13)
-                        .background(Color.ink)
-                }
-                .disabled(needsThemeColor)
-                .opacity(needsThemeColor ? 0.35 : 1)
+        VStack(spacing: 0) {
+            optionRow("季节") { seasonBar }
+            optionRow("策略") { tendencyBar }
+            if let text = help.flatMap({ Self.helpTexts[$0] }) {
+                Text(text).font(Magazine.sans(11)).lineSpacing(4.5).foregroundStyle(Color.captionInk)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 8)
+                    .contentShape(Rectangle())
+                    .onTapGesture {}
+                    .accessibilityIdentifier("trip-help-text")
             }
-            tendencyBar
             if tendency == .theme && !themeOptions.isEmpty { themeColorBar }
             if needsThemeColor {
                 Text("选一个色系后重算")
                     .font(Magazine.sans(11)).tracking(0.8).foregroundStyle(Color.captionInk)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 8)
                     .accessibilityIdentifier("trip-theme-hint")
             }
+            optionRow("几晚") { nightsBar }
             if let plan = book.tripPlan {
-                statsBar(plan)
+                ideasBar(plan).padding(.top, 14)
                 if plan.looks.isEmpty {
                     Spacer()
                     if plan.tendency == .theme && plan.themeEmpty {
@@ -71,6 +73,8 @@ struct TripView: View {
                 Spacer()
             }
         }
+        .contentShape(Rectangle())
+        .modifier(HelpDismissTap(active: help != nil) { help = nil })
         .onChange(of: nights) { nightsChanged() }
         .onChange(of: book.revision) { refresh() }
         .sheet(item: $picker) { context in
@@ -83,37 +87,94 @@ struct TripView: View {
 
     // MARK: - 倾向与主题色
 
-    /// B6：三个文字按钮（极简 / 多面 / 主题色），选中态沿用 `SeasonChoice` 的下划线 + 墨色。
+    private func optionRow<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        HStack(spacing: 0) {
+            Text(title).font(Magazine.sans(11)).foregroundStyle(Color.captionInk)
+                .frame(width: 52, alignment: .leading)
+            content()
+            Spacer(minLength: 0)
+        }
+    }
+
+    private func optionLabel(_ title: String, on: Bool) -> some View {
+        HStack(spacing: 4) {
+            if on { Image(systemName: "checkmark").font(.system(size: 13, weight: .medium)) }
+            Text(title).font(Magazine.sans(13, on ? .semibold : .regular)).lineLimit(1).fixedSize()
+        }.foregroundStyle(on ? Color.ink : Color.captionInk)
+    }
+
+    private var seasonBar: some View {
+        HStack(spacing: 14) {
+            ForEach(seasons, id: \.self) { key in
+                let on = season == key
+                Button { changeSeason(key) } label: {
+                    optionLabel(labelFor(key), on: on)
+                        .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(labelFor(key))
+                .accessibilityAddTraits(on ? .isSelected : [])
+            }
+        }
+    }
+
+    private var nightsBar: some View {
+        HStack(spacing: 14) {
+            stepper("minus", off: nights <= 1) { nights = max(1, nights - 1) }
+            Text("\(nights) 晚").font(Magazine.serif(22)).foregroundStyle(Color.ink).lineLimit(1)
+            stepper("plus", off: nights >= 14) { nights = min(14, nights + 1) }
+            Spacer(minLength: 0)
+            Button { pack() } label: {
+                Text("打包").font(Magazine.sans(12)).tracking(2).foregroundStyle(Color.paper)
+                    .frame(width: 82, height: 44).background(Color.ink).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(needsThemeColor)
+            .opacity(needsThemeColor ? 0.35 : 1)
+        }.frame(minHeight: 48)
+    }
+
+    /// B6：极简、多面、主题色，前两个带问号说明。
     private var tendencyBar: some View {
         let wardrobeEmpty = themeOptions.isEmpty
-        return VStack(spacing: 0) {
-            HStack(spacing: 0) {
-                ForEach(TripTendency.allCases, id: \.self) { value in
-                    let on = tendency == value
-                    let off = value == .theme && wardrobeEmpty
+        return HStack(spacing: 14) {
+            ForEach(TripTendency.allCases, id: \.self) { value in
+                let on = tendency == value
+                let off = value == .theme && wardrobeEmpty
+                HStack(spacing: 0) {
                     Button { chooseTendency(value) } label: {
-                        VStack(spacing: 6) {
-                            Text(value.title).font(Magazine.serif(13.5)).tracking(1.1)
-                                .foregroundStyle(Color.ink.opacity(on ? 1 : (off ? 0.16 : 0.28)))
-                            Rectangle().fill(on ? Color.ink : Color.clear).frame(width: 16, height: 1)
-                        }
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                        .contentShape(Rectangle())
+                        // 问号紧跟文字，点击范围向左借满 44。
+                        optionLabel(value.title, on: on)
+                            .padding(.leading, 14).frame(minHeight: 44).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .padding(.leading, -14)
                     .disabled(off)
+                    .opacity(off ? 0.35 : 1)
+                    .accessibilityLabel(value.title)
                     .accessibilityIdentifier("trip-tendency-" + value.rawValue)
                     .accessibilityAddTraits(on ? .isSelected : [])
+                    if Self.helpTexts[value] != nil {
+                        Button { help = help == value ? nil : value } label: {
+                            Image(systemName: "questionmark.circle").font(.system(size: 14, weight: .light))
+                                .foregroundStyle(Color.captionInk)
+                                .padding(.leading, 4).frame(width: 44, height: 44, alignment: .leading)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(value.title + "说明")
+                        .accessibilityIdentifier("trip-help-" + value.rawValue)
+                    }
                 }
             }
-            Hairline()
         }
     }
 
     /// B6：主题色色系圆点行；只列衣橱里实际有衣服的色系（`group` 原值，界面去 `custom:` 前缀）。
     private var themeColorBar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
+            HStack(spacing: 0) {
                 ForEach(themeOptions) { option in
                     let on = themeColor == option.group
                     Button { chooseThemeColor(option.group) } label: {
@@ -121,7 +182,7 @@ struct TripView: View {
                             .frame(width: 26, height: 26)
                             .padding(3)
                             .overlay(Circle().strokeBorder(on ? Color.ink : Color.hairline, lineWidth: on ? 1 : 0.5))
-                            .contentShape(Circle())
+                            .target()
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(option.displayName)
@@ -129,26 +190,29 @@ struct TripView: View {
                     .accessibilityAddTraits(on ? .isSelected : [])
                 }
             }
-            .padding(.horizontal, 2)
-            .padding(.vertical, 4)
-        }
+        }.padding(.leading, -6)
     }
 
     // MARK: - 结果区
 
-    private func statsBar(_ plan: PackingPlan) -> some View {
-        Text(statsText(plan))
-            .font(Magazine.sans(11)).tracking(1.0).foregroundStyle(Color.captionInk)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityIdentifier("trip-stats")
-    }
-
-    private func statsText(_ plan: PackingPlan) -> String {
-        if plan.tendency == .theme, let color = plan.themeColor {
-            let name = ThemeColorOption.displayName(for: color)
-            return "主题色 · \(name) · \(plan.summary.itemCount) 件 / \(plan.summary.lookCount) 套"
-        }
-        return "\(plan.tendency.title) · \(plan.summary.itemCount) 件 / \(plan.summary.lookCount) 套"
+    private func ideasBar(_ plan: PackingPlan) -> some View {
+        HStack(spacing: 10) {
+            Text("可搭灵感").font(Magazine.serif(14)).foregroundStyle(Color.captionInk)
+            Text("\(plan.summary.itemCount) 件 / \(plan.summary.lookCount) 套")
+                .font(Magazine.sans(11)).foregroundStyle(Color.captionInk)
+                .accessibilityIdentifier("trip-stats")
+            Spacer(minLength: 0)
+            if !plan.looks.isEmpty {
+                Button { openPicker() } label: {
+                    Text("自选搭配").font(Magazine.sans(12)).tracking(1.4).foregroundStyle(Color.ink)
+                        .padding(.horizontal, 14).frame(minHeight: 44)
+                        .overlay(Rectangle().strokeBorder(Color.ink, lineWidth: 1))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("trip-pick-looks")
+            }
+        }.lineLimit(1).minimumScaleFactor(0.7).frame(minHeight: 44)
     }
 
     /// 所选色系的衣服存在，但本季灵感里没有该色。
@@ -159,17 +223,8 @@ struct TripView: View {
 
     private func resultScroll(_ plan: PackingPlan) -> some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 8) {
-                    Text("可搭灵感").font(Magazine.serif(12)).tracking(1.6).foregroundStyle(Color.captionInk)
-                    Spacer(minLength: 8)
-                    Button { openPicker() } label: {
-                        Text("调整灵感").font(Magazine.sans(11)).tracking(1.4).foregroundStyle(Color.ink).target()
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("trip-pick-looks")
-                }
-                covers(plan.looks)
+            VStack(alignment: .leading, spacing: 8) {
+                covers(plan.looks).padding(.top, 12)
                 TripBoard(items: plan.items.map(\.item)).id(version)
                 ForEach(ClothingGroup.allCases, id: \.self) { group in
                     let rows = plan.items.filter { $0.group == group }
@@ -210,6 +265,7 @@ struct TripView: View {
     /// 切季度：清空自选（B5）、清空结果；之前出过结果则按新季度（保留当前倾向）重算。
     func changeSeason(_ value: String) {
         guard value != season else { return }
+        help = nil
         var settings = book.settings
         settings.tripSeason = value
         book.updateSettings(settings)
@@ -222,11 +278,13 @@ struct TripView: View {
 
     /// 晚数变化：现有行为清空结果；若自选套数超过新的上限（`nights+1`）则一并清空自选。
     func nightsChanged() {
+        help = nil
         if let selected = selectedLookIds, selected.count > maxLooks { selectedLookIds = nil }
         reset()
     }
 
     func chooseTendency(_ value: TripTendency) {
+        help = nil
         guard tendency != value else { return }
         tendency = value
         applyParams()
@@ -277,7 +335,7 @@ struct TripView: View {
         }
     }
 
-    // MARK: - 调整灵感 sheet
+    // MARK: - 自选搭配 sheet
 
     func openPicker() {
         let looks = book.tripLooks()
@@ -311,6 +369,7 @@ struct TripView: View {
     }
 
     func pack(toast: Bool = false) {
+        help = nil
         version += 1
         expanded = nil
         failed = false
@@ -341,10 +400,13 @@ struct TripView: View {
             Image(systemName: icon)
                 .font(.system(size: 14, weight: .light))
                 .foregroundStyle(Color.ink)
-                .frame(width: 32, height: 32)
+                .frame(width: 31, height: 31)
                 .overlay(Circle().strokeBorder(Color.hairlineStrong, lineWidth: 1))
-                .contentShape(Circle())
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .padding(.horizontal, -6.5)
         .disabled(off)
         .opacity(off ? 0.35 : 1)
     }
@@ -387,7 +449,7 @@ struct TripView: View {
                     }
                     ScrollView(.horizontal, showsIndicators: false) {
                         LazyHStack(spacing: 8) {
-                            ForEach(plan.items.filter { look.itemIds.contains($0.id) }) { piece in
+                            ForEach(plan.items.filter { look.itemIds.contains($0.id) && $0.id != entry.id }) { piece in
                                 Photo(paths: piece.item.paths, ratio: 1).frame(width: 72)
                             }
                         }
@@ -515,24 +577,24 @@ private struct TripPickSheet: View {
 
 @MainActor
 private struct TripBoard: View {
-    /// 画布 232 × 1580/1280 ≈ 286pt。
-    private static let plate: CGFloat = 232
     @EnvironmentObject var book: Catalog
     let items: [Garment]
     @State private var images = [String: UIImage]()
+    /// 预览和导出共用这一次排版结果。
+    @State private var layout: FlatlayLayout?
     @State private var busy = true
     @State private var outcome: FlatlayExporter.SaveResult?
     var body: some View {
         VStack(spacing: 0) {
             Group {
-                if images.count == items.count && !items.isEmpty {
-                    FlatlayCanvas(items: items, images: images).frame(maxWidth: Self.plate)
+                if let layout {
+                    FlatlayCanvas(layout: layout, images: images)
                 } else {
                     VStack(spacing: 8) {
                         if busy { ProgressView() }
                     }.frame(maxWidth: .infinity, minHeight: 286)
                 }
-            }.padding(.top, 10)
+            }
             HStack(spacing: 10) {
                 Text("\(items.count) 件").font(Magazine.sans(10)).tracking(1.0)
                     .foregroundStyle(Color.captionInk)
@@ -548,6 +610,7 @@ private struct TripBoard: View {
                         .font(Magazine.sans(10)).tracking(1.4).foregroundStyle(Color.ink)
                         .padding(.horizontal, 12).padding(.vertical, 6)
                         .lineBox()
+                        .contentShape(Rectangle())
                 }.disabled(busy)
             }.padding(.horizontal, 14).frame(height: 40)
         }
@@ -561,14 +624,15 @@ private struct TripBoard: View {
 
     func load() async {
         images = await FlatlayExporter.preload(items, catalog: book)
-        outcome = images.count == items.count ? nil : .failed
+        layout = FlatlayExporter.layout(items, images)
+        outcome = layout == nil ? .failed : nil
     }
 
     @MainActor func save() async {
         busy = true
         defer { busy = false }
-        if images.count != items.count { await load() }
-        guard let png = FlatlayExporter.render(items, images) else { outcome = .failed; return }
+        if layout == nil { await load() }
+        guard let layout, let png = FlatlayExporter.render(layout, images) else { outcome = .failed; return }
         outcome = await FlatlayExporter.save(png)
         if outcome == .saved {
             outcome = nil

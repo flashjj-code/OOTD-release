@@ -45,7 +45,7 @@ struct BatchImageViewer: View {
                 .frame(maxWidth:.infinity,maxHeight:.infinity)
                 .gesture(MagnifyGesture().onChanged { scale = min(6,max(1,$0.magnification)) })
                 .accessibilityLabel("识别结果原图")
-            Button("关闭") { dismiss() }.target().padding().foregroundStyle(.white)
+            Button { dismiss() } label: { Text("关闭").target() }.padding().foregroundStyle(.white)
                 .accessibilityLabel("关闭大图")
         }.contentShape(Rectangle()).onTapGesture { dismiss() }
     }
@@ -76,7 +76,7 @@ private struct BatchClosetPicker: View {
     var body: some View {
         VStack(spacing:8) {
             let title = Text("衣橱已有").font(Magazine.sizedSerif(titleSize))
-            let back = Button("返回") { dismiss() }.target()
+            let back = Button { dismiss() } label: { Text("返回").target() }
             if large {
                 HStack {
                     back
@@ -94,6 +94,7 @@ private struct BatchClosetPicker: View {
                         Text(Self.groups[i].0).font(.subheadline).foregroundStyle(category == i ? Color.ink : Color.captionInk)
                             .frame(maxWidth:.infinity,minHeight:44)
                             .overlay(alignment:.bottom) { if category == i { Color.ink.frame(width:18,height:1) } }
+                            .contentShape(Rectangle())
                     }.accessibilityAddTraits(category == i ? .isSelected : [])
                 }
             }
@@ -112,7 +113,7 @@ private struct BatchClosetPicker: View {
                             VStack(alignment:.leading) {
                                 Photo(paths:item.paths+[item.originalImagePath])
                                 Text(item.title).font(.caption)
-                            }
+                            }.contentShape(Rectangle())
                         }.accessibilityIdentifier("batch-found-\(item.id)")
                     }
                 }
@@ -170,6 +171,8 @@ struct BatchDeleteView: View {
     private var large: Bool { typeSize.isAccessibilitySize }
     @ScaledMetric private var titleSize: CGFloat = 26
     @ScaledMetric private var labelSize: CGFloat = 17
+    /// 照片之间的色块 10 高，下方再留 12。
+    private static let breakHeight: CGFloat = 22
     private var ids: [String] { batch?.selectedIDs ?? [] }
     private var busy: Bool { loading || !reloading.isEmpty || batch?.busy == true || batch?.states.contains(.waiting) == true }
 
@@ -236,9 +239,9 @@ struct BatchDeleteView: View {
         let title = Text("拍照批量删除")
             .font(large ? Magazine.sizedSerif(min(titleSize,36)) : Magazine.serif(titleSize))
             .accessibilityIdentifier("batch-title")
-        let close = Button("关闭") {
+        let close = Button {
             if busy || !ids.isEmpty { leaving = true } else { dismiss() }
-        }.target().accessibilityIdentifier("batch-close")
+        } label: { Text("关闭").target() }.accessibilityIdentifier("batch-close")
         if large {
             HStack(spacing:8) {
                 title
@@ -272,13 +275,13 @@ struct BatchDeleteView: View {
             Text("一次最多 5 张，选好后照片会上传识别").note()
             Button { openCamera() } label: { Text("拍照").batchAction() }
             Button { library = true } label: {
-                Text("从相册选").frame(maxWidth:.infinity,minHeight:48).lineBox()
+                Text("从相册选").frame(maxWidth:.infinity,minHeight:48).lineBox().contentShape(Rectangle())
             }
             #if DEBUG && targetEnvironment(simulator)
             if ["batch-delete","batch-anchor","batch-more-anchor"].contains(AcceptanceFixture.scenario ?? "") {
-                Button("测试图片 2") { load(.fixture(2)) }.target()
+                Button { load(.fixture(2)) } label: { Text("测试图片 2").target() }
             } else if AcceptanceFixture.scenario == "batch-scroll" {
-                Button("测试图片 5") { load(.fixture(5)) }.target()
+                Button { load(.fixture(5)) } label: { Text("测试图片 5").target() }
             }
             #endif
         }.disabled(loading)
@@ -307,13 +310,19 @@ struct BatchDeleteView: View {
                             .background(GeometryReader { proxy in
                                 Color.clear.preference(key:BatchHeroes.self, value:[i:proxy.frame(in:.named("batch-list")).maxY])
                             })
-                        content(batch,i,shown).padding(.bottom,32)
+                        content(batch,i,shown).padding(.bottom,20)
+                        if i < batch.states.count - 1 {
+                            Rectangle().fill(Color.hairline).frame(height:10).padding(.horizontal,-16)
+                                .padding(.bottom,Self.breakHeight-10).accessibilityHidden(true)
+                        }
                     }.overlay {
                         if !large {
                             GeometryReader { section in
                                 let frame = section.frame(in:.named("batch-list"))
+                                let tail = i < batch.states.count - 1 ? Self.breakHeight : 0
                                 header(batch,i,shown.states[i]).visualEffect { effect, geometry in
-                                    effect.offset(y:max(0,min(-frame.minY,frame.height - geometry.size.height)))
+                                    // 吸顶标题停在分隔色块之前，不把色块盖住。
+                                    effect.offset(y:max(0,min(-frame.minY,frame.height - tail - geometry.size.height)))
                                 }
                             }
                             .accessibilityElement(children:.contain)
@@ -367,13 +376,13 @@ struct BatchDeleteView: View {
             case .failed:
                 Text("识别失败").font(.caption).foregroundStyle(Color.removal)
                 if !large { Spacer() }
-                Button("重试") {
-                    retry(batch,index)
-                }.target().padding(.horizontal,8).lineBox().disabled(reloading.contains(index)).accessibilityIdentifier("batch-retry-\(index)")
+                Button { retry(batch,index) } label: { Text("重试").boxTarget() }.disabled(reloading.contains(index)).accessibilityIdentifier("batch-retry-\(index)")
             }
             if !large && !isFailure(state) { Spacer(minLength:0) }
-        }.frame(maxWidth:.infinity,minHeight:48,alignment:.leading).background(Color.paper)
-            .overlay(alignment:.bottom) { if small { Hairline() } }
+        }.frame(maxWidth:.infinity,minHeight:48,alignment:.leading)
+            // 候选图横滑时一直铺到屏幕边，吸顶底色也要盖到同宽。
+            .background { Color.paper.padding(.horizontal,-16) }
+            .overlay(alignment:.bottom) { if small { Hairline(inset:-16) } }
     }
 
     @ViewBuilder private func content(_ batch:PhotoDeleteBatch,_ i:Int,_ shown:BatchDisplay) -> some View {
@@ -402,17 +411,35 @@ struct BatchDeleteView: View {
                     Text("手动选择").note().frame(maxWidth:.infinity,alignment:.leading).padding(.top,16)
                     tiles(batch,i,nil,shown.sections[i].extras).batchPart("extra-\(i)", motion).padding(.trailing,-16)
                 }
-                let manualLayout = large ? AnyLayout(VStackLayout(alignment:.leading)) : AnyLayout(HStackLayout())
-                manualLayout {
+                VStack(alignment:.leading,spacing:0) {
                     if shown.omissions.contains(i) {
-                        Text("可能有漏件").font(.caption).foregroundStyle(Color.removal)
+                        Text("可能有漏件").font(.footnote).foregroundStyle(Color.removal)
                     }
-                    if !large { Spacer() }
-                    Button("手动选择 ›") { search = ClosetSearch(photo:i,row:nil,layer:nil) }
-                        .target().accessibilityIdentifier("batch-manual-\(i)")
-                }.batchPart("manual-\(i)", motion)
+                    Button { search = ClosetSearch(photo:i,row:nil,layer:nil) } label: { manualRow(i) }
+                        .padding(.horizontal,-16)
+                        .accessibilityLabel("手动选择，照片里还有别的？")
+                        .accessibilityIdentifier("batch-manual-\(i)")
+                }.frame(maxWidth:.infinity,alignment:.leading).padding(.top,16).batchPart("manual-\(i)", motion)
             }
         }
+    }
+
+    /// 行首放整张照片，说明这一行归上面整张照片，不归最后一件。
+    private func manualRow(_ i:Int) -> some View {
+        let words = large ? AnyLayout(VStackLayout(alignment:.leading,spacing:4)) : AnyLayout(HStackLayout(spacing:10))
+        return HStack(spacing:10) {
+            if let image = photos[i] {
+                Image(uiImage:image).resizable().scaledToFit()
+                    .frame(width:min(100,40*image.size.width/max(1,image.size.height)),height:40)
+                    .accessibilityHidden(true)
+            }
+            words {
+                Text("手动选择").font(.body)
+                Text("照片里还有别的？").font(.footnote).foregroundStyle(Color.captionInk)
+            }
+            Spacer(minLength:0)
+            Image(systemName:"chevron.right").font(.caption).foregroundStyle(Color.captionInk)
+        }.padding(.horizontal,16).frame(minHeight:56).contentShape(Rectangle())
     }
 
     private func isFailure(_ state:PhotoDeleteBatch.State) -> Bool {
@@ -456,14 +483,15 @@ struct BatchDeleteView: View {
                                             .font(.title3).foregroundStyle(Color.removal).background(Color.paper,in:Circle()).padding(4)
                                     }
                                 Text(item.title).font(.caption)
-                            }.frame(width:tileWidth,alignment:.leading)
+                            }.frame(width:tileWidth,alignment:.leading).contentShape(Rectangle())
                         }.accessibilityLabel(item.title).accessibilityValue(on ? "已勾选" : "未勾选")
                             .accessibilityAddTraits(on ? .isSelected : [])
                             .accessibilityIdentifier("batch-\(i)-\(j ?? -1)-\(id)")
                     }
                     if let j {
-                        Button("更多 ›") { search = ClosetSearch(photo:i,row:j,layer:row?.piece.layers.first) }
-                            .frame(minWidth:44,minHeight:80).accessibilityIdentifier("batch-more-\(i)-\(j)")
+                        Button { search = ClosetSearch(photo:i,row:j,layer:row?.piece.layers.first) } label: {
+                            Text("更多 ›").frame(minWidth:44,minHeight:80).contentShape(Rectangle())
+                        }.accessibilityIdentifier("batch-more-\(i)-\(j)")
                     }
                 }
             }.id(keys.first)
