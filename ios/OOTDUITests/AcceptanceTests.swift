@@ -1066,35 +1066,45 @@ final class AcceptanceTests: XCTestCase {
         assertRetryFrames()
     }
 
-    /// 照片 1 只剩手动选择行，且上沿被吸顶标题压住。重试后上方多出漏件提示，照片 2 不能下移。
+    /// 照片 1 的主图已滑出，吸顶标题压住手动选择行（或上方手选的候选图）。重试后多出漏件提示，照片 2 不能下移。
     func testBatchRetryOmissionLineKeepsPhotoTwoRow() {
-        launch("RetryOmission","batch-anchor")
-        tap(button("衣橱"),"wardrobe")
-        openClosetMenu("open-more")
-        tapClosetMenuItem("拍照批量删除","batch")
-        tap(button("测试图片 2"),"choose")
-        let retry = element("batch-retry-0")
-        visible(retry,"first-failure")
-        let list = element("batch-list")
-        let viewport = list.frame
-        let manual = element("batch-manual-0")
-        let pinned = viewport.minY + 48
-        retry.tap()
-        // 目标是按钮上沿比吸顶标题下沿高 28，前后各留二十多点给拖动起步误差。
-        let start = list.coordinate(withNormalizedOffset:CGVector(dx:0.15,dy:0.8))
-        start.press(forDuration:0.1,thenDragTo:start.withOffset(CGVector(dx:0,dy:pinned - 28 - manual.frame.minY)),
-                    withVelocity:.slow,thenHoldForDuration:0.3)
-        XCTAssertLessThan(manual.frame.minY,pinned)
-        XCTAssertGreaterThan(manual.frame.maxY,pinned)
-        let row = element("batch-source-1-0")
-        XCTAssertTrue(isPlacedAndHittable(row, in:viewport))
-        XCTAssertTrue(text("识别中 1/1").exists)
-        let y = row.frame.minY
-        XCTAssertTrue(waitUntil(10) { self.text("点选要移出衣橱的").exists })
-        XCTAssertTrue(text("可能有漏件").exists)
-        XCTAssertTrue(waitUntil(0.5) { self.isPlacedAndHittable(row, in:viewport) && abs(row.frame.minY-y) <= 2 })
-        XCTAssertEqual(row.frame.minY,y,accuracy:2)
-        assertRetryFrames()
+        for picked in [false,true] {
+            launch(picked ? "RetryOmissionPicked" : "RetryOmission","batch-anchor")
+            tap(button("衣橱"),"wardrobe")
+            openClosetMenu("open-more")
+            tapClosetMenuItem("拍照批量删除","batch")
+            tap(button("测试图片 2"),"choose")
+            let retry = element("batch-retry-0")
+            visible(retry,"first-failure")
+            if picked {
+                tap(element("batch-manual-0"),"manual-before-retry")
+                tap(element("batch-found-seed_wine_top"),"manual-item")
+                visible(retry,"first-retry")
+            }
+            let list = element("batch-list")
+            let viewport = list.frame
+            let clipped = element(picked ? "batch-0--1-seed_wine_top" : "batch-manual-0")
+            let pinned = viewport.minY + 48
+            retry.tap()
+            // 目标是下沿露出 28，前后各留二十多点给拖动起步误差。
+            let start = list.coordinate(withNormalizedOffset:CGVector(dx:0.15,dy:0.8))
+            start.press(forDuration:0.1,thenDragTo:start.withOffset(CGVector(dx:0,dy:pinned + 28 - clipped.frame.maxY)),
+                        withVelocity:.slow,thenHoldForDuration:0.3)
+            XCTAssertLessThan(clipped.frame.minY,pinned)
+            XCTAssertGreaterThan(clipped.frame.maxY,pinned)
+            let row = element("batch-source-1-0")
+            let submit = element("batch-submit")
+            XCTAssertTrue(isPlacedAndHittable(row, in:viewport))
+            XCTAssertTrue(text("识别中 1/1").exists)
+            let y = row.frame.minY
+            XCTAssertTrue(waitUntil(10) { self.text("点选要移出衣橱的").exists })
+            XCTAssertTrue(text("可能有漏件").exists)
+            XCTAssertTrue(waitUntil(0.5) { self.isPlacedAndHittable(row, in:viewport) && abs(row.frame.minY-y) <= 2 })
+            XCTAssertEqual(row.frame.minY,y,accuracy:2)
+            XCTAssertLessThanOrEqual(row.frame.maxY,submit.frame.minY)
+            assertRetryFrames()
+            app.terminate()
+        }
     }
 
     func testBatchMoreReturnsToSameRowAfterRetry() {

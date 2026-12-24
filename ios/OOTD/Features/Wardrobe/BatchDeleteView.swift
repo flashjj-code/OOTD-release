@@ -409,7 +409,7 @@ struct BatchDeleteView: View {
                 }
                 if !shown.sections[i].extras.isEmpty {
                     Text("手动选择").note().frame(maxWidth:.infinity,alignment:.leading).padding(.top,16)
-                    tiles(batch,i,nil,shown.sections[i].extras).batchPart("extra-\(i)", motion).padding(.trailing,-16)
+                    tiles(batch,i,nil,shown.sections[i].extras).padding(.trailing,-16)
                 }
                 VStack(alignment:.leading,spacing:0) {
                     if shown.omissions.contains(i) {
@@ -419,7 +419,7 @@ struct BatchDeleteView: View {
                         .padding(.horizontal,-16)
                         .accessibilityLabel("手动选择，照片里还有别的？")
                         .accessibilityIdentifier("batch-manual-\(i)")
-                        // 只认按钮本身。上方的漏件提示是新插入的高度，也要一起补偿。
+                        // 只认按钮本身。漏件提示插在它上方，候选图和提示都不作保位标记。
                         .batchPart("manual-\(i)", motion)
                 }.frame(maxWidth:.infinity,alignment:.leading).padding(.top,16)
             }
