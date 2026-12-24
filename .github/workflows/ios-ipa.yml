@@ -7,7 +7,7 @@ on:
         required: true
         type: choice
         default: all
-        options: [all, ipa, ui2, ui2a, ui2b, ui3, ui4, walk390, walk390a, walk390b, walk375]
+        options: [all, ipa, ui2, ui2a, ui2b, ui3, ui4, walk390, walk390a, walk390b, walk375, jumpsuit]
   push:
     tags: ['v*']
 
@@ -195,6 +195,57 @@ jobs:
             ios/build/acceptance-ui.log
             ios/build/expected-ui-cases.txt
             ios/build/group-summary.json
+          if-no-files-found: warn
+          retention-days: 7
+
+  jumpsuit:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.scope == 'all' || inputs.scope == 'jumpsuit' }}
+    name: Jumpsuit UI walkthrough
+    runs-on: macos-15
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: ios
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: 准备模拟器和工程
+        run: |
+          command -v xcodegen >/dev/null || brew install xcodegen
+          xcodegen generate
+          mkdir -p build/jumpsuit
+          device=$(xcrun simctl list devices available -j | python3 -c '
+          import json,sys
+          rows=[(r,d) for r,ds in json.load(sys.stdin)["devices"].items() if ".iOS-" in r for d in ds if d["name"]=="iPhone 16e"]
+          assert rows, "iPhone 16e simulator unavailable"
+          print(min(rows,key=lambda a:("iOS-18-5" not in a[0],a[0]))[1]["udid"])')
+          echo "JUMPSUIT_DEVICE=$device" >> "$GITHUB_ENV"
+          xcrun simctl boot "$device" || true
+          xcrun simctl bootstatus "$device" -b
+      - name: 运行两条 UI 场景并录屏
+        run: |
+          xcrun simctl io "$JUMPSUIT_DEVICE" recordVideo --codec=h264 build/jumpsuit/walkthrough.mp4 > build/jumpsuit/recording.log 2>&1 &
+          recorder=$!
+          stop_recording() { kill -INT "$recorder" 2>/dev/null || true; wait "$recorder" || true; }
+          trap stop_recording EXIT
+          xcodebuild test -project OOTD.xcodeproj -scheme OOTD -configuration Debug \
+            -only-testing:OOTDUITests/JumpsuitWalkthroughTests -parallel-testing-enabled NO \
+            -destination "platform=iOS Simulator,id=$JUMPSUIT_DEVICE" \
+            -resultBundlePath build/jumpsuit/walkthrough.xcresult 2>&1 | tee build/jumpsuit/walkthrough.log
+      - name: 导出截图
+        if: ${{ !cancelled() }}
+        run: |
+          if [[ -d build/jumpsuit/walkthrough.xcresult ]]; then
+            xcrun xcresulttool export attachments --path build/jumpsuit/walkthrough.xcresult --output-path build/jumpsuit/attachments
+          fi
+      - name: 上传模拟器证据
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ootd-jumpsuit-walkthrough
+          path: ios/build/jumpsuit/
           if-no-files-found: warn
           retention-days: 7
 
