@@ -1033,15 +1033,14 @@ final class AcceptanceTests: XCTestCase {
         let list = element("batch-list")
         let viewport = list.frame
         retry.tap()
-        XCTAssertTrue(text("识别中 1/1").waitForExistence(timeout:2))
-        XCTAssertTrue(element("batch-0--1-seed_wine_top").exists)
-        XCTAssertEqual(element("batch-0--1-seed_wine_top").value as? String, "已勾选")
         list.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.87))
             .press(forDuration:0.1, thenDragTo:list.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.18)),
                    withVelocity:.slow, thenHoldForDuration:0.3)
-        XCTAssertTrue(self.isPlacedAndHittable(row, in:viewport))
         XCTAssertTrue(text("识别中 1/1").exists)
+        XCTAssertTrue(self.isPlacedAndHittable(row, in:viewport))
         let y = row.frame.minY
+        XCTAssertTrue(element("batch-0--1-seed_wine_top").exists)
+        XCTAssertEqual(element("batch-0--1-seed_wine_top").value as? String, "已勾选")
         XCTAssertTrue(waitUntil(10) { self.text("点选要移出衣橱的").exists })
         // 若苹果端虚拟机慢导致不稳定，按实测再定等待时间，位移容差仍为 2 点。
         XCTAssertTrue(waitUntil(0.5) { self.isPlacedAndHittable(row, in:viewport) && abs(row.frame.minY-y) <= 2 })
@@ -1260,6 +1259,7 @@ final class AcceptanceTests: XCTestCase {
         XCTAssertEqual(submit.label, "移出 1 件")
         tap(element("batch-0-0-seed_black_coat_b"), "change-choice")
         XCTAssertEqual(a.value as? String, "未勾选")
+        checkLastRow(element("batch-manual-1"), list:"batch-list", footer:"batch-submit")
         tap(element("batch-manual-1"), "manual-selection")
         tap(element("batch-found-seed_black_coat_b"), "same-item-again")
         XCTAssertEqual(submit.label, "移出 1 件")
