@@ -80,7 +80,9 @@ enum AcceptanceFixture {
     private static func seed(_ scenario: String, store: LocalStore, media: MediaStore) throws {
         switch scenario {
         case "batch-delete", "batch-anchor", "batch-more-anchor", "batch-scroll":
-            try seedWardrobe(store, media: media, batch: true)
+            if ProcessInfo.processInfo.environment["OOTD_WALK_NO_CANDIDATES"] != "1" {
+                try seedWardrobe(store, media: media, batch: true)
+            }
         case "multi-delete":
             try seedWardrobe(store, media: media)
         case "trash-seed":
@@ -313,7 +315,8 @@ private actor FixtureVision: VisionService {
 
     func recognizeSingle(imageData: Data) async -> RecognizedGarment? {
         guard !imageData.isEmpty else { return nil }
-        if scenario == "failure" { return nil }
+        if scenario == "failure" || ProcessInfo.processInfo.environment["OOTD_WALK_SINGLE_FAILURE"] == "1" { return nil }
+        if ProcessInfo.processInfo.environment["OOTD_WALKTHROUGH"] == "1" { try? await Task.sleep(for:.seconds(6)) }
         return RecognizedGarment(styleType: "衬衫", fit: "常规", colorName: "白色",
                                  colorHex: "#fbfaf7", layers: ["inner"])
     }
@@ -321,6 +324,7 @@ private actor FixtureVision: VisionService {
     func recognizeMulti(imageData: Data) async -> [RecognizedPiece]? {
         splits += 1
         guard !imageData.isEmpty else { return nil }
+        if ProcessInfo.processInfo.environment["OOTD_WALKTHROUGH"] == "1" { try? await Task.sleep(for:.seconds(6)) }
         if ProcessInfo.processInfo.environment["OOTD_WALK_SCENARIO"] == "split-jumpsuit" {
             return [
                 RecognizedPiece(layers: ["inner"], styleType: "背心", fit: "常规", colorName: "蓝色",

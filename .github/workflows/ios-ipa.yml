@@ -205,7 +205,7 @@ jobs:
     timeout-minutes: 40
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(inputs.scope == 'walk390' && '{"include":[{"width":390,"model":"iPhone 16e","pixels":"1170x2532","part":"a","cases":"testDeleteStates testFivePhotoEvidence testRetryAnchorEvidence testSplitBoundsEvidence"},{"width":390,"model":"iPhone 16e","pixels":"1170x2532","part":"b","cases":"testImportStates testImportExitAndAlbum testLargeText testNativePhotoPickerEvidence"}]}' || inputs.scope == 'walk390a' && '{"include":[{"width":390,"model":"iPhone 16e","pixels":"1170x2532","part":"a","cases":"testDeleteStates testFivePhotoEvidence testRetryAnchorEvidence testSplitBoundsEvidence"}]}' || inputs.scope == 'walk390b' && '{"include":[{"width":390,"model":"iPhone 16e","pixels":"1170x2532","part":"b","cases":"testImportStates testImportExitAndAlbum testLargeText testNativePhotoPickerEvidence"}]}' || inputs.scope == 'walk375' && '{"include":[{"width":375,"model":"iPhone SE (3rd generation)","pixels":"750x1334","part":"all","cases":"testDeleteStates testFivePhotoEvidence testRetryAnchorEvidence testSplitBoundsEvidence testImportStates testImportExitAndAlbum testLargeText testNativePhotoPickerEvidence"}]}' || '{"include":[{"width":390,"model":"iPhone 16e","pixels":"1170x2532","part":"a","cases":"testDeleteStates testFivePhotoEvidence testRetryAnchorEvidence testSplitBoundsEvidence"},{"width":390,"model":"iPhone 16e","pixels":"1170x2532","part":"b","cases":"testImportStates testImportExitAndAlbum testLargeText testNativePhotoPickerEvidence"},{"width":375,"model":"iPhone SE (3rd generation)","pixels":"750x1334","part":"all","cases":"testDeleteStates testFivePhotoEvidence testRetryAnchorEvidence testSplitBoundsEvidence testImportStates testImportExitAndAlbum testLargeText testNativePhotoPickerEvidence"}]}') }}
+      matrix: ${{ fromJSON(inputs.scope == 'walk390' && '{"include":[{"width":390,"model":"iPhone 16e","pixels":"1170x2532","part":"a","cases":"testDeleteStates testFivePhotoEvidence testRetryAnchorEvidence testSplitBoundsEvidence testNoCandidatesEvidence"},{"width":390,"model":"iPhone 16e","pixels":"1170x2532","part":"b","cases":"testImportStates testImportExitAndAlbum testLargeText testNativePhotoPickerEvidence testSingleFailureEvidence"}]}' || inputs.scope == 'walk390a' && '{"include":[{"width":390,"model":"iPhone 16e","pixels":"1170x2532","part":"a","cases":"testDeleteStates testFivePhotoEvidence testRetryAnchorEvidence testSplitBoundsEvidence testNoCandidatesEvidence"}]}' || inputs.scope == 'walk390b' && '{"include":[{"width":390,"model":"iPhone 16e","pixels":"1170x2532","part":"b","cases":"testImportStates testImportExitAndAlbum testLargeText testNativePhotoPickerEvidence testSingleFailureEvidence"}]}' || inputs.scope == 'walk375' && '{"include":[{"width":375,"model":"iPhone SE (3rd generation)","pixels":"750x1334","part":"all","cases":"testDeleteStates testFivePhotoEvidence testRetryAnchorEvidence testSplitBoundsEvidence testNoCandidatesEvidence testImportStates testImportExitAndAlbum testLargeText testNativePhotoPickerEvidence testSingleFailureEvidence"}]}' || '{"include":[{"width":390,"model":"iPhone 16e","pixels":"1170x2532","part":"a","cases":"testDeleteStates testFivePhotoEvidence testRetryAnchorEvidence testSplitBoundsEvidence testNoCandidatesEvidence"},{"width":390,"model":"iPhone 16e","pixels":"1170x2532","part":"b","cases":"testImportStates testImportExitAndAlbum testLargeText testNativePhotoPickerEvidence testSingleFailureEvidence"},{"width":375,"model":"iPhone SE (3rd generation)","pixels":"750x1334","part":"all","cases":"testDeleteStates testFivePhotoEvidence testRetryAnchorEvidence testSplitBoundsEvidence testNoCandidatesEvidence testImportStates testImportExitAndAlbum testLargeText testNativePhotoPickerEvidence testSingleFailureEvidence"}]}') }}
     defaults:
       run:
         working-directory: ios
@@ -602,6 +602,26 @@ jobs:
                       log("interaction|five-scroll-end|up=\(upwards)|end=\(end.isHittable)")
                       record(upwards ? "b15-bottom" : "b15-return", upwards ? "滚到第五张底部" : "从第五张回到第一张", end.isHittable)
                   }
+              }
+
+              func testNoCandidatesEvidence() {
+                  app.launchEnvironment["OOTD_WALK_NO_CANDIDATES"] = "1"
+                  defer { app.launchEnvironment.removeValue(forKey: "OOTD_WALK_NO_CANDIDATES") }
+                  launch("batch-delete")
+                  guard batchEntry(), tap(button("测试图片 2"), "choose no-candidate photos") else { return }
+                  let retry = item("batch-retry-0")
+                  guard wait(retry, seconds: 30), tap(retry, "retry with empty wardrobe") else { return }
+                  let empty = label("衣橱里没找到这件")
+                  record("b09", "空衣橱识别结果无候选", wait(empty, seconds: 20) && empty.isHittable)
+              }
+
+              func testSingleFailureEvidence() {
+                  app.launchEnvironment["OOTD_WALK_SINGLE_FAILURE"] = "1"
+                  defer { app.launchEnvironment.removeValue(forKey: "OOTD_WALK_SINGLE_FAILURE") }
+                  launch("batch-upload")
+                  guard mixed() else { return }
+                  let retry = item("import-retry-1")
+                  record("a10", "单件识别失败且可手动填写", wait(retry, seconds: 30) && button("自己填").exists)
               }
 
               func testSplitBoundsEvidence() {
