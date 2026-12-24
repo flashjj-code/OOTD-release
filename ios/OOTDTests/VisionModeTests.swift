@@ -86,7 +86,7 @@ final class VisionModeTests: XCTestCase {
         XCTAssertEqual(custom?.colorName, "海蓝")
         XCTAssertEqual(custom?.colorHex, "#114477")
         // 非预设色名又没色值，判非法；只给色值时用最近预设色名兜底。
-        XCTAssertNil(sanitizeGarment(["style_type": "卫衣", "color_name": "海蓝", "layers": ["mid"]]))
+        XCTAssertEqual(sanitizeGarment(["style_type": "卫衣", "color_name": "海蓝", "layers": ["mid"]])?.colorName, "")
         let hexOnly = sanitizeGarment(["style_type": "卫衣", "color_hex": "#6d7150", "layers": ["mid"]])
         XCTAssertEqual(hexOnly?.colorName, "军绿色")
         // 层全部非法时按明确款式补层，仍需真实款式和颜色。

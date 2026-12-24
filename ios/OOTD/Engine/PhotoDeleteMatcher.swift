@@ -10,31 +10,95 @@ enum PhotoCandidateRanking {
 
     private static let upper: Set<String> = ["outer", "mid", "inner"]
 
+    // 先识别整件和复合词。只用于手选排序，不改变原衣橱数据或旧自动匹配。
+    private static func family(_ style: String) -> String? {
+        let name = localizedStyle(style)
+        for (key, terms) in [
+            ("dress","连衣裙 衬衫裙 长袍 连身裙 背带裙 吊带裙 礼服裙"),
+            ("jumpsuit","连身裤 连体裤 背带裤"),
+            ("skirt","裙"), ("pants","裤"),
+            ("boots","靴 靴子"), ("shoes","鞋 鞋子 凉拖"),
+            ("backpack","背包 双肩包 书包"),
+            ("carry","手提包 托特包 手袋 购物袋 草编包 帆布包"),
+            ("bag","包 包袋"), ("jacket","夹克 棉服 棉衣 棉袄 羽绒服 棉服外套 绗缝外套"),
+            ("shirt","衬衫 衬衣"), ("sweater","毛衣 针织衫 针织短袖 短袖针织"), ("tee","T恤 体恤")
+        ] {
+            if terms.split(separator:" ").contains(where:{ name.hasSuffix(String($0)) }) { return key }
+        }
+        return nil
+    }
+
+    private static func category(_ family:String?) -> String? {
+        switch family {
+        case "boots","shoes": return "shoes"
+        case "backpack","carry","bag": return "bag"
+        case "skirt","pants": return "bottom"
+        case "dress","jumpsuit": return family
+        case "shirt","sweater","tee","jacket": return "top"
+        default: return nil
+        }
+    }
+
+    // 以同色系 35、字面相近 60、同名 90 为基准；色差只做小幅排序修正。
+    private static let familyBonus = 65
+    private static let synonymBonus = 48
+    private static let colorBonus = 12.0
+
+    private static func domain(_ family:String?, _ layers:[String]) -> String? {
+        if let type = category(family) {
+            return ["shoes","bag"].contains(type) ? type : "clothing"
+        }
+        let domains = Set(layers.map { upper.contains($0) || $0 == "bottom" ? "clothing" : $0 })
+        return domains.count == 1 ? domains.first : nil
+    }
+
     static func rank(_ piece: RecognizedPiece, items: [WardrobeItem], rawColor: String = "") -> [Entry] {
         let original = Set(EngineLayers.normalize(piece.layers))
         let layers = original.isDisjoint(with: upper) ? original : original.union(upper)
-        guard !layers.isEmpty else { return [] }
         let style = piece.styleType.trimmingCharacters(in: .whitespacesAndNewlines)
+        let kind = family(style)
+        let group = category(kind)
+        let onePiece = group == "dress" || group == "jumpsuit"
+        guard !layers.isEmpty || onePiece, let domain = domain(kind, piece.layers) else { return [] }
         let name = piece.colorName.isEmpty ? rawColor : piece.colorName
         let colors = colorGroups(name, hex: piece.colorHex)
         guard !style.isEmpty || !colors.isEmpty else { return [] }
         var result = [Entry]()
-        for item in items where !layers.isDisjoint(with: item.layers) {
+        for item in items {
+            let other = family(item.styleType)
+            let sameKind = kind != nil && kind == other
+            guard Self.domain(other,item.layers) == domain else { continue }
             let sameLayer = !original.isDisjoint(with: item.layers)
             let relation = PhotoDeleteMatcher.styleRelation(style, item.styleType)
             let score: Int
             if colors.isEmpty {
-                score = relation.rank * 2 + (sameLayer ? 1 : 0)
+                score = relation.rank * 60 + (sameLayer ? 1 : 0)
             } else {
-                if layers.intersection(item.layers) == ["accessory"],
-                   MatcherEngine.accessoryGroup(style) != MatcherEngine.accessoryGroup(item.styleType) { continue }
                 let stylePoints = relation == .exact ? PhotoDeleteMatcher.exactStyleScore
                     : relation == .close ? PhotoDeleteMatcher.closeStyleScore : 0
                 let matchesColor = !colors.isDisjoint(with: colorGroups(item.colorName, hex: item.colorHex))
                 score = stylePoints * 3 + (matchesColor ? 35 : 0) + (sameLayer ? 15 : 0)
                     + (name == item.colorName ? 5 : 0)
             }
-            result.append(Entry(item: item, score: score, nameSimilarity: similarity(style, item.styleType)))
+            var adjusted = score
+            if domain == "clothing" && !sameKind {
+                if layers.isDisjoint(with:item.layers) { adjusted -= 15 }
+                if let group, let target = category(other), group != target { adjusted -= 15 }
+            }
+            if domain == "accessory" && MatcherEngine.accessoryGroup(style) != MatcherEngine.accessoryGroup(item.styleType) {
+                adjusted -= 60
+            }
+            if sameKind {
+                // 近称应排在只有同色、同层的候选之前。保留原同名和相似度优势。
+                adjusted += familyBonus
+                if relation == .none && !["pants","shoes","bag"].contains(kind ?? "") { adjusted += synonymBonus }
+            }
+            if !colors.isEmpty, !piece.colorHex.isEmpty, ColorEngine.rgb(piece.colorHex) != nil,
+               ColorEngine.rgb(item.colorHex) != nil {
+                let distance = ColorEngine.ciede2000(piece.colorHex,item.colorHex)
+                adjusted += Int(max(-8, min(colorBonus, colorBonus - distance / 2)))
+            }
+            result.append(Entry(item: item, score: adjusted, nameSimilarity: similarity(style, item.styleType)))
         }
         return result.sorted { a, b in
             if a.score != b.score { return a.score > b.score }

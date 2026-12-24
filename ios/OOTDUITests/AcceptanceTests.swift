@@ -866,16 +866,93 @@ final class AcceptanceTests: XCTestCase {
         tap(button("返回"), "back-to-closet-after-empty-check")
     }
 
-    private func openMixedImport() {
-        launch("BatchImport","batch-upload")
+    private func startMixedImport(maximumType: Bool) {
+        launch(maximumType ? "LargeImport" : "BatchImport","batch-upload",maximumType:maximumType)
         tap(button("衣橱"),"wardrobe")
         guard openAddMenuForDestination() != nil else { return }
         tap(choice("测试图片 2"),"mix-two")
+    }
+
+    private func openMixedImport() {
+        startMixedImport(maximumType:false)
         visible(element("import-count-warning-1"),"count-failure-notice")
         XCTAssertEqual(element("import-count-warning-1").label,"可能有漏件，可打开一图多件")
         XCTAssertEqual(element("pending-count").label,"1 张待拆分")
         XCTAssertTrue(text("识别失败").exists)
         XCTAssertEqual(element("ingest-save").label,"放进衣橱 1 件")
+    }
+
+    private func checkLargeHeader(_ id: String, _ label: String, close closeID: String, em: CGFloat) {
+        let title = element(id)
+        let close = element(closeID)
+        XCTAssertTrue(title.waitForExistence(timeout:Wait.cards))
+        XCTAssertTrue(waitUntil(Wait.value) { self.isPlacedAndHittable(close) && self.app.frame.contains(title.frame) })
+        XCTAssertEqual(title.label,label)
+        XCTAssertFalse(title.frame.intersects(close.frame))
+        XCTAssertTrue(app.frame.contains(title.frame))
+        XCTAssertTrue(app.frame.contains(close.frame))
+        // AX label 即使被省略仍可能返回全文。单行全角标题还必须容得下每个汉字。
+        XCTAssertGreaterThanOrEqual(title.frame.width,CGFloat(label.count) * em - 1)
+        XCTAssertGreaterThanOrEqual(title.frame.height,em)
+        XCTAssertLessThan(title.frame.height,2 * em)
+        XCTAssertGreaterThanOrEqual(close.frame.width,44)
+        XCTAssertGreaterThanOrEqual(close.frame.height,44)
+    }
+
+    private func checkLastRow(_ row: XCUIElement, list listID: String, footer footerID: String) {
+        let list = element(listID)
+        let footer = element(footerID)
+        XCTAssertTrue(list.waitForExistence(timeout:Wait.cards))
+        XCTAssertTrue(footer.exists)
+        XCTAssertTrue(app.frame.contains(footer.frame))
+        XCTAssertGreaterThanOrEqual(footer.frame.height,44)
+        func fullyVisible() -> Bool {
+            guard isPlacedAndHittable(row, in:list.frame) else { return false }
+            return list.frame.intersection(app.frame).contains(row.frame) && row.frame.maxY <= footer.frame.minY
+        }
+        for _ in 0..<12 {
+            if fullyVisible() { break }
+            list.swipeUp()
+        }
+        XCTAssertTrue(fullyVisible())
+        XCTAssertGreaterThanOrEqual(row.frame.height,44)
+        XCTAssertLessThanOrEqual(row.frame.maxY,footer.frame.minY)
+    }
+
+    func testMixedImportMaximumType() {
+        startMixedImport(maximumType:true)
+        XCTAssertTrue(waitUntil(Wait.cards) { self.element("ingest-save").label == "放进衣橱 1 件" })
+        let traits = UITraitCollection(preferredContentSizeCategory:.accessibilityExtraExtraExtraLarge)
+        checkLargeHeader("import-title","存进衣橱",close:"ingest-close",
+                         em:UIFontMetrics.default.scaledValue(for:15,compatibleWith:traits))
+        checkLastRow(toggleSwitch("import-toggle-1"),list:"import-list",footer:"ingest-save")
+        let warning = element("import-count-warning-1")
+        XCTAssertEqual(warning.label,"可能有漏件，可打开一图多件")
+        XCTAssertTrue(element("import-list").frame.contains(warning.frame))
+        XCTAssertLessThanOrEqual(warning.frame.maxY,element("ingest-save").frame.minY)
+    }
+
+    func testBatchDeleteMaximumType() {
+        launch("LargeDelete","batch-delete",maximumType:true)
+        tap(button("衣橱"),"wardrobe")
+        openClosetMenu("open-more")
+        tapClosetMenuItem("拍照批量删除","open-batch")
+        checkLargeHeader("batch-title","拍照批量删除",close:"batch-close",em:36)
+        let hint = text("一次最多 5 张，选好后照片会上传识别")
+        XCTAssertTrue(hint.exists)
+        if app.frame.width <= 375 { XCTAssertGreaterThan(hint.frame.height,80) }
+        XCTAssertLessThanOrEqual(hint.frame.maxY,button("拍照").frame.minY)
+        tap(button("测试图片 2"),"choose-two",direction:.down)
+        XCTAssertTrue(text("点选要移出衣橱的").waitForExistence(timeout:Wait.cards))
+        checkLargeHeader("batch-title","拍照批量删除",close:"batch-close",em:36)
+        let photo = text("照片 1 / 2")
+        XCTAssertTrue(photo.exists)
+        XCTAssertGreaterThan(photo.frame.width,photo.frame.height)
+        XCTAssertLessThanOrEqual(text("点选要移出衣橱的").frame.maxY,photo.frame.minY)
+        let retry = element("batch-retry-0")
+        XCTAssertTrue(isPlacedAndHittable(retry))
+        XCTAssertLessThanOrEqual(retry.frame.maxY,element("batch-submit").frame.minY)
+        checkLastRow(element("batch-manual-1"),list:"batch-list",footer:"batch-submit")
     }
 
     func testMixedImportEmptyBoxesRetryAndSave() {
@@ -927,26 +1004,27 @@ final class AcceptanceTests: XCTestCase {
         tap(element("batch-manual-0"),"manual-before-retry")
         tap(element("batch-found-seed_wine_top"),"manual-item")
         visible(retry,"first-retry")
+        let list = element("batch-list")
+        let viewport = list.frame
         retry.tap()
         XCTAssertTrue(text("识别中 1/1").waitForExistence(timeout:2))
         XCTAssertTrue(element("batch-0--1-seed_wine_top").exists)
         XCTAssertEqual(element("batch-0--1-seed_wine_top").value as? String, "已勾选")
-        let list = element("batch-list")
         list.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.87))
             .press(forDuration:0.1, thenDragTo:list.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.18)),
                    withVelocity:.slow, thenHoldForDuration:0.3)
-        XCTAssertTrue(row.isHittable)
+        XCTAssertTrue(self.isPlacedAndHittable(row, in:viewport))
         XCTAssertTrue(text("识别中 1/1").exists)
         let y = row.frame.minY
         XCTAssertTrue(waitUntil(10) { self.text("点选要移出衣橱的").exists })
         // 若苹果端虚拟机慢导致不稳定，按实测再定等待时间，位移容差仍为 2 点。
-        XCTAssertTrue(waitUntil(0.5) { row.isHittable && abs(row.frame.minY-y) <= 2 })
+        XCTAssertTrue(waitUntil(0.5) { self.isPlacedAndHittable(row, in:viewport) && abs(row.frame.minY-y) <= 2 })
         XCTAssertEqual(row.frame.minY,y,accuracy:2)
         XCTAssertEqual(element("batch-submit").label,"移出 1 件")
     }
 
     func testBatchMoreReturnsToSameRowAfterRetry() {
-        launch("BatchMoreAnchor","batch-anchor")
+        launch("BatchMoreAnchor","batch-more-anchor")
         tap(button("衣橱"),"wardrobe")
         openClosetMenu("open-more")
         tapClosetMenuItem("拍照批量删除","batch")
@@ -955,30 +1033,57 @@ final class AcceptanceTests: XCTestCase {
         visible(retry,"failed")
         XCTAssertEqual(app.staticTexts.matching(NSPredicate(format:"label == %@", "照片 1 / 2")).count,1)
         XCTAssertEqual(app.buttons.matching(identifier:"batch-retry-0").count,1)
-        XCTAssertTrue(retry.isHittable)
-        XCTAssertTrue(button("放大照片 1").isHittable)
-        retry.tap()
+        XCTAssertTrue(isPlacedAndHittable(retry))
+        XCTAssertTrue(isPlacedAndHittable(button("放大照片 1")))
         let list = element("batch-list")
-        let start = list.coordinate(withNormalizedOffset:CGVector(dx:0.15,dy:0.8))
-        start.press(forDuration:0.1,thenDragTo:start.withOffset(CGVector(dx:0,dy:-300)),
-                    withVelocity:.slow,thenHoldForDuration:0.3)
+        let viewport = list.frame
         let source = element("batch-source-1-1")
         let more = element("batch-more-1-1")
-        if !more.isHittable { element("batch-1-1-seed_wine_top").swipeLeft() }
-        XCTAssertTrue(source.isHittable)
-        XCTAssertTrue(text("识别中 1/1").exists)
+        func showSecondRow() {
+            let start = list.coordinate(withNormalizedOffset:CGVector(dx:0.15,dy:0.8))
+            start.press(forDuration:0.1,thenDragTo:start.withOffset(CGVector(dx:0,dy:-300)),
+                        withVelocity:.slow,thenHoldForDuration:0.3)
+        }
+        // 照片 2 的横向列表以首个候选为 id，纵向回顶和重试照片 1 都保留它的位置。
+        showSecondRow()
+        let candidate = element("batch-1-1-seed_wine_top")
+        if !isOnScreen(more, in:viewport) {
+            guard isPlacedAndHittable(candidate, in:viewport) else { return XCTFail("照片 2 候选行不可见") }
+            let finger = list.coordinate(withNormalizedOffset:.zero)
+                .withOffset(CGVector(dx:viewport.width * 0.85,dy:candidate.frame.midY - viewport.minY))
+            for _ in 0..<5 {
+                finger.press(forDuration:0.1,thenDragTo:finger.withOffset(CGVector(dx:-140,dy:0)),
+                             withVelocity:.fast,thenHoldForDuration:0.2)
+                if isOnScreen(more, in:viewport) { break }
+            }
+        }
+        guard isPlacedAndHittable(more, in:viewport) else { return XCTFail("横滑后仍无法点击照片 2 的更多") }
+        let top = list.coordinate(withNormalizedOffset:CGVector(dx:0.15,dy:0.1))
+        top.press(forDuration:0.1,thenDragTo:list.coordinate(withNormalizedOffset:CGVector(dx:0.15,dy:0.95)),
+                  withVelocity:.fast,thenHoldForDuration:0.3)
+        XCTAssertTrue(isPlacedAndHittable(retry))
+        retry.tap()
+        let retryTime = ProcessInfo.processInfo.systemUptime
+        let retryDelay: TimeInterval = 18 // 与 batch-more-anchor 第三次 split 一致
+        showSecondRow()
+        XCTAssertTrue(isPlacedAndHittable(source, in:viewport))
+        XCTAssertTrue(isPlacedAndHittable(more, in:viewport))
         let y = source.frame.minY
+        XCTAssertTrue(text("识别中 1/1").exists)
         more.tap()
         let choice = element("batch-found-seed_white_shirt")
         XCTAssertTrue(choice.waitForExistence(timeout:2))
-        // 保持选择器打开，跨过照片 1 的六秒夹具延迟。
-        text("衣橱已有").press(forDuration:6.1)
+        let remaining = retryDelay - (ProcessInfo.processInfo.systemUptime - retryTime)
+        guard remaining > 0 else { return XCTFail("选择器打开时已超出重试延迟") }
+        text("衣橱已有").press(forDuration:remaining + 0.5)
+        XCTAssertTrue(choice.exists)
         choice.tap()
         XCTAssertTrue(list.waitForExistence(timeout:2))
-        XCTAssertTrue(waitUntil(0.5) { source.isHittable && abs(source.frame.minY-y) <= 2 })
+        XCTAssertTrue(waitUntil(0.5) { self.isPlacedAndHittable(source, in:viewport) && abs(source.frame.minY-y) <= 2 })
         XCTAssertEqual(source.frame.minY,y,accuracy:2)
         let selected = element("batch-1-1-seed_white_shirt")
-        XCTAssertTrue(selected.isHittable)
+        XCTAssertTrue(text("点选要移出衣橱的").exists)
+        XCTAssertTrue(isPlacedAndHittable(selected, in:viewport))
         XCTAssertEqual(selected.value as? String,"已勾选")
     }
 
@@ -990,24 +1095,25 @@ final class AcceptanceTests: XCTestCase {
         tap(button("测试图片 2"),"choose")
         let retry = element("batch-retry-0")
         visible(retry,"first-failure")
-        let list = element("batch-list")
         let first = button("放大照片 1")
         let initial = first.frame.minY
+        let list = element("batch-list")
+        let viewport = list.frame
         retry.tap()
         let start = list.coordinate(withNormalizedOffset:CGVector(dx:0.15,dy:0.8))
         start.press(forDuration:0.1,thenDragTo:start.withOffset(CGVector(dx:0,dy:-300)),
                     withVelocity:.slow,thenHoldForDuration:0.2)
-        XCTAssertTrue(element("batch-source-1-0").isHittable)
-        XCTAssertFalse(first.isHittable)
+        XCTAssertTrue(self.isPlacedAndHittable(element("batch-source-1-0"), in:viewport))
+        XCTAssertFalse(self.isPlacedAndHittable(first, in:viewport))
         XCTAssertTrue(text("识别中 1/1").exists)
         // 按住跨过第 1 张的六秒延迟，再用同一次触摸拖到顶端。
         let finger = list.coordinate(withNormalizedOffset:CGVector(dx:0.12,dy:0.08))
         finger.press(forDuration:6.1,thenDragTo:list.coordinate(withNormalizedOffset:CGVector(dx:0.12,dy:0.95)),
                      withVelocity:.fast,thenHoldForDuration:0.3)
         XCTAssertTrue(text("点选要移出衣橱的").exists)
-        XCTAssertTrue(waitUntil(2) { first.isHittable && abs(first.frame.minY-initial) <= 2 })
+        XCTAssertTrue(waitUntil(2) { self.isPlacedAndHittable(first, in:viewport) && abs(first.frame.minY-initial) <= 2 })
         let pushed = XCTNSPredicateExpectation(predicate:NSPredicate { _,_ in
-            !first.isHittable || abs(first.frame.minY-initial) > 2
+            !self.isPlacedAndHittable(first, in:viewport) || abs(first.frame.minY-initial) > 2
         },object:nil)
         pushed.isInverted = true
         XCTAssertEqual(XCTWaiter.wait(for:[pushed],timeout:0.6),.completed)
@@ -1023,13 +1129,14 @@ final class AcceptanceTests: XCTestCase {
             tap(button("测试图片 2"),"choose")
             let retry = element("batch-retry-0")
             visible(retry,"first-failure")
-            retry.tap()
             let list = element("batch-list")
+            let viewport = list.frame
+            retry.tap()
             let start = list.coordinate(withNormalizedOffset:CGVector(dx:0.15,dy:0.8))
             start.press(forDuration:0.1,thenDragTo:start.withOffset(CGVector(dx:0,dy:-300)),
                         withVelocity:.slow,thenHoldForDuration:0.3)
             let row = element("batch-source-1-1")
-            XCTAssertTrue(row.isHittable)
+            XCTAssertTrue(self.isPlacedAndHittable(row, in:viewport))
             let y = row.frame.minY
             let candidate = element("batch-1-1-seed_wine_top")
             XCTAssertTrue(text("识别中 1/1").exists)
@@ -1040,7 +1147,7 @@ final class AcceptanceTests: XCTestCase {
             } else {
                 row.press(forDuration:6)
             }
-            XCTAssertTrue(waitUntil(3) { self.text("点选要移出衣橱的").exists && row.isHittable && abs(row.frame.minY-y) <= 2 })
+            XCTAssertTrue(waitUntil(3) { self.text("点选要移出衣橱的").exists && self.isPlacedAndHittable(row, in:viewport) && abs(row.frame.minY-y) <= 2 })
             XCTAssertEqual(row.frame.minY,y,accuracy:2)
             app.terminate()
         }
@@ -1054,20 +1161,21 @@ final class AcceptanceTests: XCTestCase {
         tap(button("测试图片 5"),"choose-five")
         XCTAssertTrue(text("点选要移出衣橱的").waitForExistence(timeout:10))
         let list = element("batch-list")
+        let viewport = list.frame
         func traverse(to end:XCUIElement, up:Bool) {
             for _ in 0..<20 {
-                if end.isHittable { break }
-                let before = (0..<5).map { self.element("batch-manual-\($0)") }.filter { $0.isHittable }
+                if self.isPlacedAndHittable(end, in:viewport) { break }
+                let before = (0..<5).map { self.element("batch-manual-\($0)") }.filter { self.isPlacedAndHittable($0, in:viewport) }
                 let positions = before.map { $0.frame.minY }
                 let start = list.coordinate(withNormalizedOffset:CGVector(dx:0.15,dy:up ? 0.78 : 0.28))
                 let finish = list.coordinate(withNormalizedOffset:CGVector(dx:0.15,dy:up ? 0.28 : 0.78))
                 start.press(forDuration:0.1,thenDragTo:finish,withVelocity:.slow,thenHoldForDuration:0.3)
-                for (i, footer) in before.enumerated() where footer.isHittable {
+                for (i, footer) in before.enumerated() where self.isPlacedAndHittable(footer, in:viewport) {
                     let delta = (positions[i] - footer.frame.minY) * (up ? 1 : -1)
                     XCTAssertGreaterThan(delta,0)
                 }
             }
-            XCTAssertTrue(end.isHittable)
+            XCTAssertTrue(self.isPlacedAndHittable(end, in:viewport))
         }
         traverse(to:element("batch-manual-4"),up:true)
         traverse(to:button("放大照片 1"),up:false)
@@ -2009,11 +2117,15 @@ final class AcceptanceTests: XCTestCase {
     }
 
     /// 启动 App。`lookCards`：`0` = 断言空库（「本季暂无灵感」）；`> 0` = 等对应数量的种子灵感卡；`nil` = 不检查。
-    private func launch(_ name: String, _ scenario: String, lookCards: Int? = 0) {
+    private func launch(_ name: String, _ scenario: String, lookCards: Int? = 0, maximumType: Bool = false) {
         path = name
         step = 0
         captured = []
         app.launchArguments = ["--ootd-ui-acceptance", scenario, "-AppleLanguages", "(zh-Hans)"]
+        if maximumType {
+            app.launchArguments += ["-UIPreferredContentSizeCategoryName",
+                                    UIContentSizeCategory.accessibilityExtraExtraExtraLarge.rawValue]
+        }
         // 真实测试图目录缺失会回退条纹占位图（尺寸不同），这里先直接报红，避免回退后报出难懂的像素断言失败。
         XCTAssertFalse(Self.fixturesDirectory.isEmpty, "fixtures 目录缺失（ios/OOTDUITests/Fixtures），已回退条纹占位图")
         app.launchEnvironment["OOTD_ACCEPTANCE_FIXTURES"] = Self.fixturesDirectory
@@ -2091,7 +2203,7 @@ final class AcceptanceTests: XCTestCase {
         XCTAssertEqual(frame.width, original.width, accuracy: 1)
         XCTAssertEqual(cancel.frame.midY, frame.midY, accuracy: 3)
         XCTAssertGreaterThan(cancel.frame.midX, app.frame.width * 0.75)
-        XCTAssertTrue(cancel.isHittable)
+        XCTAssertTrue(isPlacedAndHittable(cancel))
     }
 
     /// U1/U2：点加号后连线元素 `add-photos-line` 出现、目标文案正确、形态为 line/highlight、
@@ -2170,13 +2282,14 @@ final class AcceptanceTests: XCTestCase {
     /// SwiftUI `Menu` 在 XCUITest 里暴露为外层 Button 包内层 Button（identifier 挂在外层）：
     /// Button(closet-more-menu) → Button → Other → Image(ellipsis)，日志 dump 为 enabled=true placedHittable=false。
     /// 外层 Button 的 isHittable 恒为 false，所以判断这类表头控件是否可见不能依赖 isHittable。
-    private func isOnScreen(_ target: XCUIElement) -> Bool {
+    private func isOnScreen(_ target: XCUIElement, in viewport: CGRect? = nil) -> Bool {
         guard target.exists else { return false }
         let frame = target.frame
         guard !frame.isEmpty, frame.width > 1, frame.height > 1 else { return false }
         let window = cachedWindowFrame.isEmpty ? app.windows.firstMatch.frame : cachedWindowFrame
         guard !window.isEmpty, window.intersects(frame) else { return false }
-        return window.contains(CGPoint(x: frame.midX, y: frame.midY))
+        let center = CGPoint(x: frame.midX, y: frame.midY)
+        return window.contains(center) && (viewport?.contains(center) ?? true)
     }
 
     /// 本页更多菜单是否可见：只按本页专属 identifier 查（另一页节点仍在无障碍树里），看是否存在且在屏内。
@@ -2323,8 +2436,8 @@ final class AcceptanceTests: XCTestCase {
     /// 目标元素是否「已经摆好、中心在窗口里、并且可点」。
     /// 先看 frame 再看 isHittable：元素还在滚动容器可视区外时 frame 为空或中心在窗口外，
     /// 直接读 isHittable 会让 XCUITest 抛 "Activation point invalid and no suggested hit points"（S3 的 外层 就是这样炸的）。
-    private func isPlacedAndHittable(_ target: XCUIElement) -> Bool {
-        guard isOnScreen(target) else { return false }
+    private func isPlacedAndHittable(_ target: XCUIElement, in viewport: CGRect? = nil) -> Bool {
+        guard isOnScreen(target, in:viewport) else { return false }
         return target.isHittable
     }
 
@@ -2642,14 +2755,14 @@ final class AcceptanceTests: XCTestCase {
         tap(item, selection)
         // 沿用菜单等待上限：慢机上菜单还在收起时补点，会误点到下面的功能层按钮。
         if !waitUntil(Wait.menu, { !self.hasDialogOption([peer]) }) {
-            guard let old, input.exists, input.value as? String == old, item.exists, item.isHittable else {
+            guard let old, input.exists, input.value as? String == old, isPlacedAndHittable(item) else {
                 XCTFail("款式菜单未关闭或无法确认旧值，禁止补点「\(name)」")
                 return
             }
             print("[MENU-RETAP] \(step) \(name)")
             attachScreenshot("MENU-RETAP-\(step)")
             guard input.exists, input.value as? String == old, hasDialogOption([peer]),
-                  item.exists, item.isHittable else {
+                  isPlacedAndHittable(item) else {
                 XCTFail("补点前菜单或款式已变化")
                 return
             }

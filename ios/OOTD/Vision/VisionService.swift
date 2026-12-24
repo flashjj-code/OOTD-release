@@ -208,15 +208,82 @@ enum VisionFactory {
 
 // MARK: - 模型输出清洗
 
-func confirmedGarments(_ object: [String: Any], count: Int) -> [RecognizedGarment?] {
-    guard (1...4).contains(count) else { return [] }
+/// 只处理用户确认的框。先完成所有组，再按缺号单独补问，截止时交还已经取得的结果。
+@MainActor
+final class ConfirmedGroups {
+    private var values: [RecognizedGarment?]
+    private var worker: Task<Void,Never>?
+    private var timer: Task<Void,Never>?
+    private var continuation: CheckedContinuation<[RecognizedGarment?],Never>?
+
+    private init(count: Int) { values = Array(repeating:nil,count:count) }
+
+    private func finish() {
+        guard let continuation else { return }
+        self.continuation = nil
+        worker?.cancel()
+        timer?.cancel()
+        continuation.resume(returning:values)
+    }
+
+    static func run(count:Int, budget:Duration = .seconds(120),
+                    ask:@escaping @MainActor (Range<Int>, ContinuousClock.Instant) async -> [RecognizedGarment?]?) async -> [RecognizedGarment?] {
+        guard (1...12).contains(count) else { return [] }
+        let job = ConfirmedGroups(count:count)
+        let deadline = ContinuousClock.now.advanced(by:budget)
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                job.continuation = continuation
+                guard !Task.isCancelled else { job.finish(); return }
+                job.timer = Task {
+                    try? await Task.sleep(until:deadline,clock:.continuous)
+                    if !Task.isCancelled { job.finish() }
+                }
+                job.worker = Task {
+                    defer { job.finish() }
+                    var missing = [Int]()
+                    for start in stride(from:0,to:count,by:4) {
+                        let group = start..<min(start+4,count)
+                        for _ in 0..<2 {
+                            guard !Task.isCancelled, ContinuousClock.now < deadline else { return }
+                            guard let rows = await ask(group,deadline), rows.count == group.count else { continue }
+                            guard !Task.isCancelled, ContinuousClock.now < deadline else { return }
+                            for (index,row) in zip(group,rows) {
+                                job.values[index] = row
+                                if row?.styleType.isEmpty != false { missing.append(index) }
+                            }
+                            break
+                        }
+                    }
+                    for index in missing {
+                        guard !Task.isCancelled, ContinuousClock.now < deadline else { return }
+                        let rows = await ask(index..<(index+1),deadline)
+                        guard !Task.isCancelled, ContinuousClock.now < deadline else { return }
+                        if let rows, rows.count == 1, let row = rows[0], !row.styleType.isEmpty {
+                            job.values[index] = row
+                        }
+                    }
+                }
+            }
+        } onCancel: { Task { @MainActor in job.finish() } }
+    }
+}
+
+func confirmedGarments(_ object: [String: Any], count: Int, limit: Int = 4) -> [RecognizedGarment?] {
+    guard (1...limit).contains(count) else { return [] }
     let rows = visionGarmentRows([object], unfiltered: true)
     var output = [RecognizedGarment?](repeating: nil, count: count)
     var seen = Set<Int>()
     for row in rows {
         guard let raw = row["index"], let index = Int(String(describing: raw)), (1...count).contains(index) else { continue }
         if let number = raw as? NSNumber, String(cString: number.objCType) == "c" { continue }
-        output[index - 1] = seen.insert(index).inserted ? editableGarment(row) : nil
+        var item = editableGarment(row)
+        if let color = plainText(row["color_name"]),
+           color.range(of:"(包|衣|衫|裤|裙|鞋|靴|围巾|帽|手套|腰带|眼镜|手表)$",options:.regularExpression) != nil {
+            item?.colorName = ""
+            item?.colorHex = ""
+        }
+        output[index - 1] = seen.insert(index).inserted ? item : nil
     }
     return output
 }
@@ -231,6 +298,18 @@ enum WardrobeCount: Equatable, Sendable {
         let garments = visionGarmentRows(rows, unfiltered: true)
         let valid = garments.compactMap { editableGarment($0) }
         guard !valid.isEmpty else { return nil }
+        if garments.count == 2, valid.count == 2, (raw[visionSourceHint] as? Int ?? 2) == 2 {
+            let a = valid[0], b = valid[1]
+            let style = a.styleType
+            let colors = garments.map { row in
+                if let name = plainText(row["color_name"]), !["未知","unknown","无","null"].contains(name.lowercased()) {
+                    return ColorEngine.presetName(name) ?? name
+                }
+                return cleanHex(row["color_hex"]) ?? ""
+            }
+            if style == b.styleType, ["鞋","鞋子","靴","靴子","凉拖","手套"].contains(where:style.hasSuffix),
+               !colors[0].isEmpty, colors[0] == colors[1] { return .single(a) }
+        }
         if valid.count > 1 { return .multiple(valid.count) }
         guard garments.count == 1, (raw[visionSourceHint] as? Int ?? 1) == 1,
               let garment = sanitizeGarment(raw) else { return nil }
@@ -248,6 +327,7 @@ func sanitizeGarment(_ raw: [String: Any], keepPartial: Bool) -> RecognizedGarme
     var inferred: RecognizedGarment?
     var draft: RecognizedGarment?
     var unnamed: RecognizedGarment?
+    var withoutColor: RecognizedGarment?
     func visit(_ row: [String: Any]) -> RecognizedGarment? {
         for child in visionObjectArray(row["pieces"]) ?? [] {
             if let valid = visit(child) { return valid }
@@ -258,12 +338,16 @@ func sanitizeGarment(_ raw: [String: Any], keepPartial: Bool) -> RecognizedGarme
             }
             return nil
         }
+        if item.colorName.isEmpty {
+            if withoutColor == nil { withoutColor = item }
+            return nil
+        }
         if !cleanLayers(row["layers"]).isEmpty { return item }
         if !item.layers.isEmpty && inferred == nil { inferred = item }
         if draft == nil { draft = item }
         return nil
     }
-    return visit(normalizedVisionObject(raw)) ?? inferred ?? draft ?? unnamed
+    return visit(normalizedVisionObject(raw)) ?? inferred ?? draft ?? unnamed ?? withoutColor
 }
 
 // 保留批删的匹配词表。入库、整身和批删展示再使用下方中文款式表。
@@ -361,7 +445,7 @@ private func unnamedDraft(_ row: [String: Any]) -> RecognizedGarment? {
               localizedStyle(style, cleanMixed: true).isEmpty else { return nil }
     }
     let layers = garmentLayers(row["layers"], style: "")
-    let color = cleanColor(row["color_name"], row["color_hex"])
+    let color = firstVisionColor(row["color_name"], row["color_hex"])
     guard !layers.isEmpty || color != nil else { return nil }
     return RecognizedGarment(styleType: "", fit: plainText(row["fit"]) ?? "",
                              colorName: color?.name ?? "", colorHex: color?.hex ?? "", layers: layers, needsLayerConfirmation: shouldCheckLayer(row["layers"], "", layers))
@@ -371,7 +455,8 @@ private func unnamedDraft(_ row: [String: Any]) -> RecognizedGarment? {
 private func garmentFields(_ raw: [String: Any]) -> RecognizedGarment? {
     guard let originalStyle = cleanStyle(raw["style_type"]), !["未知", "无", "null", "unknown", "具体中文款式", "note", "说明", "comment"].contains(originalStyle.lowercased()) else { return nil }
     let styleType = localizedStyle(originalStyle, cleanMixed: true)
-    guard !styleType.isEmpty, let color = cleanColor(raw["color_name"], raw["color_hex"]) else { return nil }
+    guard !styleType.isEmpty else { return nil }
+    let color = firstVisionColor(raw["color_name"], raw["color_hex"]) ?? (name:"",hex:"")
     let layers = garmentLayers(raw["layers"], style: styleType)
     return RecognizedGarment(styleType: styleType,
                              fit: cleanFit(raw["fit"]),
@@ -406,7 +491,7 @@ private func editableGarment(_ row: [String: Any], look: Bool = false, photoDele
     let style = photoDelete ? original : localizedStyle(original, cleanMixed: true)
     if !look && style.isEmpty && ["note", "说明", "comment", "description", "explanation"].contains(where: { row[$0] != nil }) { return nil }
     let layers = garmentLayers(row["layers"], style: style, photoDelete: photoDelete)
-    var color = cleanColor(row["color_name"], row["color_hex"])
+    var color = firstVisionColor(row["color_name"], row["color_hex"])
     if color == nil, !look, !photoDelete, row["bbox_2d"] != nil,
        let name = plainText(row["color_name"])?.prefix(while: { !"（(".contains($0) }) {
         color = cleanColor(String(name), nil)
@@ -431,6 +516,7 @@ func hasVisionFields(_ row: [String: Any], look: Bool) -> Bool {
     if !look && ["note", "说明", "comment"].contains(style ?? "") { return false }
     if !look && style == nil && ["note", "说明", "comment"].contains(where: { row[$0] != nil }) { return false }
     return ["style_type", "fit", "color_name", "color_hex"].contains { plainText(row[$0]) != nil }
+        || ["color_name","color_hex"].contains { (row[$0] as? [Any])?.contains { plainText($0) != nil } == true }
 }
 
 /// 仅完整的原始 slots 数组可去重。损坏字段和待补行交给正常的清洗与提示路径。
@@ -483,6 +569,120 @@ func sanitizeLook(_ raw: [String: Any], keepPartial: Bool) -> RecognizedLook? {
                           sourceCount: keepPartial ? max(rows.count, raw[visionSourceHint] as? Int ?? 0) - ignored : 0)
 }
 
+/// 整身沿用槽位清洗和季节，定位只用于本次补问，不落库。
+struct OutfitDraft {
+    var look: RecognizedLook
+    var boxes: [[Double]]
+    var colors: [String]
+
+    init(_ fallback:RecognizedLook) {
+        look = fallback
+        boxes = Array(repeating:[],count:fallback.slots.count)
+        colors = fallback.slots.map(\.colorName)
+        for i in look.slots.indices where !Self.named(look.slots[i].styleType) {
+            look.slots[i].styleType = ""
+        }
+    }
+
+    mutating func appendMissing(_ other:OutfitDraft) {
+        guard boxes.allSatisfy({ $0.count == 4 }) else { return }
+        for i in other.look.slots.indices where other.boxes[i].count == 4 {
+            let box = other.boxes[i]
+            guard !boxes.contains(where:{ visionBoxesMatch($0,box,minimumIoU:0.35) }) else { continue }
+            boxes.append(box)
+            colors.append(other.colors[i])
+            look.slots.append(other.look.slots[i])
+        }
+        look.missingUpper = look.needsUpperCheck
+        look.sourceCount = max(look.sourceCount,look.slots.count)
+    }
+
+    init?(_ raw:[String:Any]) {
+        guard var result = sanitizeLook(raw) else { return nil }
+        let all = visionGarmentRows([raw],unfiltered:true)
+        let rows = all.filter { hasVisionFields($0,look:true) }
+        guard rows.count == result.slots.count else { return nil }
+        let scale = localizedBoxScale(all,defaults:raw)
+        boxes = rows.map { cleanBBox($0,defaults:raw,localized:true,scaleHint:scale) ?? [] }
+        colors = rows.map { plainText($0["color_name"]) ?? "" }
+        if result.season == nil {
+            result.season = all.compactMap { plainText($0["season"]) }.first(where:seasons.contains)
+        }
+        for i in result.slots.indices where !Self.named(result.slots[i].styleType) {
+            result.slots[i].styleType = ""
+        }
+        look = result
+    }
+
+    private static func named(_ name:String) -> Bool {
+        !compatibleLayers(for:name).isEmpty || name.range(of:
+            #"(衣|衫|恤|上装|外套|大褂|夹克|西装|背心|马甲|吊带|裤|裙|鞋|靴|包|袋|帽|巾|手套|腰带|皮带|镜|表|项链|袜|耳环|戒指|披肩|礼服|球服|连体服|运动服|长袖|短袖)$"#,
+            options:.regularExpression) != nil
+    }
+
+    var missing: [Int] { look.slots.indices.filter { look.slots[$0].styleType.isEmpty } }
+
+    func location(_ index:Int) -> String {
+        let b = boxes[index]
+        guard b.count == 4 else { return "无框" }
+        return String(describing:[b[0],b[1],b[0]+b[2],b[1]+b[3]].map { Int(($0*1000).rounded()) })
+    }
+
+    mutating func fill(_ answer:[String:Any]) {
+        let candidates = confirmedGarments(answer,count:look.slots.count,limit:50)
+        for i in missing {
+            guard candidates.indices.contains(i), let g = candidates[i], Self.named(g.styleType) else { continue }
+            let layers = compatibleLayers(for:g.styleType)
+            let previous = look.slots[i].layer
+            guard previous.isEmpty || layers.isEmpty || layers.contains(previous) else { continue }
+            look.slots[i].styleType = g.styleType
+            if previous.isEmpty { look.slots[i].layer = g.layers.first ?? (layers.count == 1 ? layers.first : nil) ?? "" }
+        }
+    }
+
+    typealias Pair = (top:Int, bottom:Int)
+    var joinCandidate: Pair? {
+        var matches = [Pair]()
+        for i in look.slots.indices {
+            let a = look.slots[i], x = boxes[i]
+            let sleeveless = ["背心","马甲","吊带"].contains(where:a.styleType.hasSuffix) ||
+                (a.styleType.contains("无袖") && ["outer","mid","inner"].contains(a.layer))
+            guard x.count == 4, sleeveless, !RecognizedLook.onePiece(a.styleType) else { continue }
+            for j in look.slots.indices {
+                let b = look.slots[j], y = boxes[j]
+                guard y.count == 4, ["裤","裤子"].contains(where:b.styleType.hasSuffix), !RecognizedLook.onePiece(b.styleType),
+                      x[1] < y[1], x[1]+x[3] < y[1]+y[3],
+                      min(x[0]+x[2],y[0]+y[2])-max(x[0],y[0]) >= 0.5*min(x[2],y[2]) else { continue }
+                let gap = y[1] - x[1] - x[3]
+                guard gap <= 0.12*min(x[3],y[3]), gap >= -0.5*min(x[3],y[3]) else { continue }
+                let same = !colors[i].isEmpty && colors[i] == colors[j] &&
+                    !["未知","无","多色","不确定"].contains(colors[i])
+                let hasHex = ColorEngine.rgb(a.colorHex) != nil && ColorEngine.rgb(b.colorHex) != nil
+                guard hasHex ? ColorEngine.ciede2000(a.colorHex,b.colorHex) <= 18 : same else { continue }
+                matches.append((i,j))
+            }
+        }
+        return matches.count == 1 ? matches[0] : nil
+    }
+
+    mutating func join(_ pair:Pair, answer:String) {
+        var decision = answer.trimmingCharacters(in:.whitespacesAndNewlines)
+        for (prefix,suffix) in [("<|begin_of_box|>","<|end_of_box|>"),("```json","```"),("```","```")] {
+            if decision.hasPrefix(prefix), decision.hasSuffix(suffix) {
+                decision = String(decision.dropFirst(prefix.count).dropLast(suffix.count))
+                break
+            }
+        }
+        guard decision.range(of:#"^\s*\{\s*"same"\s*:\s*true\s*\}\s*$"#, options:.regularExpression) != nil,
+              let current = joinCandidate, current == pair else { return }
+        look.slots[pair.bottom].styleType = "连体裤"
+        look.slots[pair.bottom].layer = "bottom"
+        look.slots[pair.bottom].needsLayerConfirmation = true
+        look.slots.remove(at:pair.top)
+        look.sourceCount = max(0,look.sourceCount-1)
+    }
+}
+
 /// 多件：无框仍可匹配或手动裁切，最多 12 件。
 func sanitizePieces(_ raw: [String: Any]) -> [RecognizedPiece]? {
     sanitizePieces(raw, keepPartial: true)
@@ -498,10 +698,11 @@ func sanitizePieces(_ raw: [String: Any], keepPartial: Bool, photoDelete: Bool =
         rows = legacy
     }
     let sourceCount = keepPartial ? max(rows.count, raw[visionSourceHint] as? Int ?? 0) : 0
+    let scale = keepPartial && !photoDelete ? localizedBoxScale(rows,defaults:raw) : 1000
     var pieces = [RecognizedPiece]()
     for row in rows {
         guard let item = keepPartial ? editableGarment(row, photoDelete: photoDelete) : legacyGarment(row) else { continue }
-        let box = cleanBBox(row, defaults: raw, localized: keepPartial && !photoDelete)
+        let box = cleanBBox(row, defaults: raw, localized: keepPartial && !photoDelete, scaleHint:scale)
         guard keepPartial || box != nil else { continue }
         var priorMatch: RecognizedPiece.PhotoMatchInput?
         if keepPartial {
@@ -558,8 +759,10 @@ func fillingMissingStyles(_ primary: [RecognizedPiece], from answer: [String: An
     // 补问已指定千分 xyxy。显式声明其他坐标的回包按自己的声明解析。
     let defaults: [String: Any] = ["bbox_format": "xyxy", "bbox_scale": 1000]
     var candidates = [Int: [String]]()
-    for row in visionGarmentRows([answer]) {
-        guard let box = cleanBBox(row, defaults: defaults),
+    let rows = visionGarmentRows([answer])
+    let scale = localizedBoxScale(rows,defaults:defaults)
+    for row in rows {
+        guard let box = cleanBBox(row, defaults: defaults,localized:true,scaleHint:scale),
               let garment = editableGarment(row), !garment.styleType.isEmpty else { continue }
         let indices = primary.indices.filter { visionBoxesMatch(primary[$0].bbox, box) }
         guard indices.count == 1, let index = indices.first, primary[index].styleType.isEmpty else { continue }
@@ -760,6 +963,33 @@ private func cleanLayers(_ value: Any?) -> [String] {
     return []
 }
 
+// 保持原下标；缺色时不能借用下一种颜色的色值。旧服务仍直接调用 cleanColor。
+private func firstVisionColor(_ names: Any?, _ hexes: Any?) -> (name:String,hex:String)? {
+    func parts(_ value:Any?) -> [String] {
+        if let list = value as? [Any] { return list.map { plainText($0) ?? "" } }
+        guard let text = plainText(value) else { return [] }
+        return text.components(separatedBy:CharacterSet(charactersIn:"、,，/;；|+")).map {
+            $0.trimmingCharacters(in:.whitespacesAndNewlines)
+        }
+    }
+    let labels = parts(names), values = parts(hexes)
+    for i in 0..<max(labels.count,values.count) {
+        let name = labels.indices.contains(i) ? labels[i] : ""
+        let hex = values.indices.contains(i) ? cleanHex(values[i]) : nil
+        let invalid = ["未知","无","null","unknown","无法辨认","不可识别","不确定","无效","none","-"].contains(name.lowercased())
+        if labels.count > 1 || values.count > 1 {
+            if let preset = ColorEngine.presetName(name), let standard = ColorEngine.palette[preset],
+               let hex, ColorEngine.ciede2000(standard, hex) > 30 { return (preset,standard) }
+            if invalid || ["彩色","多色","混色"].contains(name) {
+                if let color = cleanColor(nil,hex) { return color }
+                continue
+            }
+        }
+        if let color = cleanColor(invalid ? nil : name,hex) { return color }
+    }
+    return nil
+}
+
 /// 色名先按 15 预设色归一（含同义词与色值），归不了保留原词；
 /// 色值缺省时用预设标准值，两者都拿不到就判该件非法。
 private func cleanColor(_ nameValue: Any?, _ hexValue: Any?) -> (name: String, hex: String)? {
@@ -792,16 +1022,7 @@ private func cleanHex(_ value: Any?) -> String? {
 }
 
 /// bbox 必须是 4 个有限数：左上角落在 [0,1)，宽高在 (0,1]，且右下角不越界。
-func cleanBBox(_ row: [String: Any], defaults: [String: Any], localized: Bool = false) -> [Double]? {
-    if localized, row["bbox"] == nil, let box = row["bbox_2d"] {
-        return cleanBBox(["bbox": box], defaults: ["bbox_format": "xyxy", "bbox_scale": 1000])
-    }
-    let value = row["bbox"]
-    // 无标注数组始终按归一化 xywh 解释，不能从数值猜测像素、千分比或右下角。
-    let format = plainText(row["bbox_format"] ?? defaults["bbox_format"])?.lowercased() ?? "xywh"
-    guard ["xywh", "xyxy"].contains(format) else { return nil }
-    let scale = row["bbox_scale"] ?? defaults["bbox_scale"] ?? 1
-    guard let divisor = Double(String(describing: scale)), divisor == 1 || divisor == 1000 else { return nil }
+private func boxNumbers(_ value:Any?, localized:Bool) -> [Double]? {
     let rows: [Any]
     if localized, let nested = value as? [[Any]], nested.count == 1 { rows = nested[0] }
     else if let array = value as? [Any] { rows = array }
@@ -817,8 +1038,34 @@ func cleanBBox(_ row: [String: Any], defaults: [String: Any], localized: Bool = 
         else if let value = row as? String { number = Double(value.trimmingCharacters(in: .whitespacesAndNewlines)) }
         else { number = nil }
         guard let number, number.isFinite else { return nil }
-        numbers.append(number / divisor)
+        numbers.append(number)
     }
+    return numbers
+}
+
+/// 按整份回包确定定位尺度；有任一有效千分框时，小框也按千分处理。
+func localizedBoxScale(_ rows:[[String:Any]], defaults:[String:Any]) -> Int {
+    for row in rows {
+        guard let raw = boxNumbers(row["bbox"] ?? row["bbox_2d"], localized:true),
+              raw.contains(where:{ !(0...1).contains($0) }),
+              cleanBBox(row,defaults:defaults,localized:true) != nil else { continue }
+        return 1000
+    }
+    return 1
+}
+
+func cleanBBox(_ row: [String: Any], defaults: [String: Any], localized: Bool = false, scaleHint:Int = 1000) -> [Double]? {
+    if localized, row["bbox"] == nil, let box = row["bbox_2d"] {
+        return cleanBBox(["bbox": box], defaults: ["bbox_format": "xyxy", "bbox_scale": scaleHint],localized:true)
+    }
+    let value = row["bbox"]
+    // 无标注数组始终按归一化 xywh 解释，不能从数值猜测像素、千分比或右下角。
+    let format = plainText(row["bbox_format"] ?? defaults["bbox_format"])?.lowercased() ?? "xywh"
+    guard ["xywh", "xyxy"].contains(format) else { return nil }
+    let scale = row["bbox_scale"] ?? defaults["bbox_scale"] ?? 1
+    guard let divisor = Double(String(describing: scale)), divisor == 1 || divisor == 1000 else { return nil }
+    guard let raw = boxNumbers(value, localized:localized) else { return nil }
+    var numbers = raw.map { $0 / (localized && scaleHint == 1 ? 1 : divisor) }
     if format == "xyxy" {
         numbers[2] -= numbers[0]
         numbers[3] -= numbers[1]

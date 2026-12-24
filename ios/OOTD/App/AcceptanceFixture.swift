@@ -39,9 +39,24 @@ enum AcceptanceFixture {
     /// 绝不静默回退条纹占位图或换成别的前缀图——否则 UI 验收会默默测错素材。
     /// 锁图与取图口径在纯逻辑 `FixtureLibrary` 里，本机 harness 直接跑字节核验。
     static func photos(_ count: Int) -> [Data] {
+        if ["look-jumpsuit", "split-jumpsuit"].contains(ProcessInfo.processInfo.environment["OOTD_WALK_SCENARIO"] ?? "") {
+            let renderer = UIGraphicsImageRenderer(size: CGSize(width: 480, height: 640))
+            let image = renderer.image { context in
+                UIColor.white.setFill()
+                context.fill(CGRect(x: 0, y: 0, width: 480, height: 640))
+                UIColor.systemBlue.setFill()
+                context.fill(CGRect(x: 140, y: 50, width: 200, height: 210))
+                UIColor.systemIndigo.setFill()
+                context.fill(CGRect(x: 150, y: 270, width: 180, height: 300))
+            }
+            guard let data = image.jpegData(compressionQuality: 0.9) else {
+                preconditionFailure("Cannot generate synthetic walkthrough image")
+            }
+            return Array(repeating: data, count: max(0, count))
+        }
         do {
             return try FixtureLibrary.photos(count,
-                                             scenario: ["batch-delete","batch-anchor","batch-scroll"].contains(scenario ?? "") ? "multi-delete" : scenario,
+                                             scenario: ["batch-delete","batch-anchor","batch-more-anchor","batch-scroll"].contains(scenario ?? "") ? "multi-delete" : scenario,
                                              directory: ProcessInfo.processInfo.environment[FixtureLibrary.environmentKey])
         } catch {
             preconditionFailure("验收夹具不可用：\(error)")
@@ -64,7 +79,9 @@ enum AcceptanceFixture {
     /// 验收模式的内存库按场景放入种子；没有种子的场景保持空库。
     private static func seed(_ scenario: String, store: LocalStore, media: MediaStore) throws {
         switch scenario {
-        case "multi-delete", "batch-delete", "batch-anchor", "batch-scroll":
+        case "batch-delete", "batch-anchor", "batch-more-anchor", "batch-scroll":
+            try seedWardrobe(store, media: media, batch: true)
+        case "multi-delete":
             try seedWardrobe(store, media: media)
         case "trash-seed":
             try seedWardrobe(store, media: media)
@@ -79,17 +96,30 @@ enum AcceptanceFixture {
     }
 
     /// 6.5 / U6 的固定衣橱：黑大衣 A、黑大衣 B（相似款）、酒红上装、驼色下装、白衬衫。
-    private static func seedWardrobe(_ store: LocalStore, media: MediaStore) throws {
-        let data = seedJPEG()
-        try insertItem(store, media: media, data: data, id: "seed_black_coat_a",
+    private static func seedWardrobe(_ store: LocalStore, media: MediaStore, batch: Bool = false) throws {
+        // 批删候选、手选和最近删除共用这五张种子图。其余旧场景保留原尺寸。
+        let data = batch ? photos(1)[0] : seedJPEG()
+        let group = batch ? UIImage(data: data)?.cgImage : nil
+        func crop(_ box: [Double]) -> Data {
+            guard batch else { return data }
+            guard let group,
+                  let part = group.cropping(to: CropBox.rect(box, in: CGRect(
+                    x: 0, y: 0, width: group.width, height: group.height)).integral),
+                  let jpeg = UIImage(cgImage: part).jpegData(compressionQuality: 0.9)
+            else { preconditionFailure("批删衣橱种子图裁剪失败") }
+            return jpeg
+        }
+        let shirt = batch ? try FixtureLibrary.photos(1, scenario: "item",
+            directory: ProcessInfo.processInfo.environment[FixtureLibrary.environmentKey])[0] : data
+        try insertItem(store, media: media, data: crop([0.03, 0.06, 0.46, 0.75]), id: "seed_black_coat_a",
                        styleType: "大衣", layers: ["outer"], colorName: "黑色")
-        try insertItem(store, media: media, data: data, id: "seed_black_coat_b",
+        try insertItem(store, media: media, data: crop([0.06, 0.06, 0.40, 0.42]), id: "seed_black_coat_b",
                        styleType: "大衣", layers: ["outer"], colorName: "黑色")
-        try insertItem(store, media: media, data: data, id: "seed_wine_top",
+        try insertItem(store, media: media, data: crop([0.52, 0.08, 0.43, 0.36]), id: "seed_wine_top",
                        styleType: "针织衫", layers: ["inner"], colorName: "酒红色")
-        try insertItem(store, media: media, data: data, id: "seed_camel_bottom",
+        try insertItem(store, media: media, data: crop([0.50, 0.45, 0.40, 0.53]), id: "seed_camel_bottom",
                        styleType: "休闲裤", layers: ["bottom"], colorName: "驼色")
-        try insertItem(store, media: media, data: data, id: "seed_white_shirt",
+        try insertItem(store, media: media, data: shirt, id: "seed_white_shirt",
                        styleType: "衬衫", layers: ["inner"], colorName: "白色")
     }
 
@@ -291,6 +321,14 @@ private actor FixtureVision: VisionService {
     func recognizeMulti(imageData: Data) async -> [RecognizedPiece]? {
         splits += 1
         guard !imageData.isEmpty else { return nil }
+        if ProcessInfo.processInfo.environment["OOTD_WALK_SCENARIO"] == "split-jumpsuit" {
+            return [
+                RecognizedPiece(layers: ["inner"], styleType: "背心", fit: "常规", colorName: "蓝色",
+                                colorHex: "#3266cc", bbox: [0.29, 0.08, 0.42, 0.33]),
+                RecognizedPiece(layers: ["bottom"], styleType: "长裤", fit: "常规", colorName: "蓝色",
+                                colorHex: "#3266cc", bbox: [0.31, 0.42, 0.38, 0.47]),
+            ]
+        }
         if ["split-retry","batch-upload"].contains(scenario), splits == 1 { return nil }
         switch scenario {
         case "multi":
@@ -303,9 +341,12 @@ private actor FixtureVision: VisionService {
                 RecognizedPiece(layers: ["accessory"], styleType: "围巾", fit: "常规", colorName: "酒红色",
                                 colorHex: "#762f39", bbox: [0.16, 0.58, 0.30, 0.30]),
             ]
-        case "multi-delete", "batch-delete", "batch-anchor", "batch-scroll":
-            if ["batch-delete","batch-anchor"].contains(scenario) && splits == 1 { return nil }
-            if scenario == "batch-anchor" && splits == 3 { try? await Task.sleep(for:.seconds(6)) }
+        case "multi-delete", "batch-delete", "batch-anchor", "batch-more-anchor", "batch-scroll":
+            if ["batch-delete","batch-anchor","batch-more-anchor"].contains(scenario) && splits == 1 { return nil }
+            let anchorRetry = ["batch-anchor","batch-more-anchor"].contains(scenario) && splits == 3
+            if anchorRetry {
+                try? await Task.sleep(for:.seconds(scenario == "batch-more-anchor" ? 18 : 6))
+            }
             // 对应 group/delete_01：黑大衣（立领双排扣）/ 酒红上装 / 驼色下装，bbox 固定。
             let pieces = [
                 RecognizedPiece(layers: ["outer"], styleType: "立领双排扣", fit: "宽松", colorName: "黑色",
@@ -315,7 +356,7 @@ private actor FixtureVision: VisionService {
                 RecognizedPiece(layers: ["bottom"], styleType: "休闲裤", fit: "常规", colorName: "驼色",
                                 colorHex: "#b08256", bbox: [0.22, 0.54, 0.50, 0.38]),
             ]
-            if scenario == "batch-anchor" && splits == 3 { return pieces + pieces }
+            if anchorRetry { return pieces + pieces }
             if scenario == "batch-scroll" {
                 return (0..<splits).map { pieces[$0 % pieces.count] }
             }
@@ -333,6 +374,12 @@ private actor FixtureVision: VisionService {
 
     func recognizeLook(imageData: Data) async -> RecognizedLook? {
         guard !imageData.isEmpty else { return nil }
+        if ProcessInfo.processInfo.environment["OOTD_WALK_SCENARIO"] == "look-jumpsuit" {
+            return RecognizedLook(season: "spring_autumn", slots: [
+                RecognizedSlot(layer: "inner", styleType: "背心", fit: "常规", colorName: "蓝色", colorHex: "#3266cc"),
+                RecognizedSlot(layer: "bottom", styleType: "长裤", fit: "常规", colorName: "蓝色", colorHex: "#3266cc"),
+            ])
+        }
         switch scenario {
         case "failure", "manual": return nil
         case "slow":

@@ -186,6 +186,26 @@ final class WardrobeReviewTests: XCTestCase {
         XCTAssertEqual(review.state, .pendingSplit(boxes: [CGRect(x:0,y:0,width:1,height:1)], suggestedCount: 3))
     }
 
+    func testConfirmedGroupRetriesOnlyFailuresAndRetainsSlots() async throws {
+        let raw = #"{{"pieces":[{"index":1,"style_type":"帆布包","layer":"bag","color_name":"米色"}]}}"#
+        XCTAssertNil(CloudVisionClient.parseModelObject(raw,legacy:true))
+        let object = try XCTUnwrap(CloudVisionClient.parseModelObject(raw,look:false))
+        let bag = try XCTUnwrap(confirmedGarments(object,count:1)[0])
+        XCTAssertEqual(bag.styleType,"帆布包")
+        XCTAssertNil(CloudVisionClient.parseModelObject("{{bad}}",look:false))
+        var calls = [[Int]]()
+        let values = await ConfirmedGroups.run(count:9) { range, _ in
+            calls.append(Array(range))
+            if range.lowerBound == 4 { return nil }
+            if range.count == 4 { return [bag,nil,bag,nil] }
+            return [bag]
+        }
+        XCTAssertEqual(calls,[[0,1,2,3],[4,5,6,7],[4,5,6,7],[8],[1],[3]])
+        XCTAssertEqual(values.map { $0?.styleType },["帆布包","帆布包","帆布包","帆布包",nil,nil,nil,nil,"帆布包"])
+        let expired = await ConfirmedGroups.run(count:1,budget:.zero) { _,_ in XCTFail(); return nil }
+        XCTAssertNil(expired[0])
+    }
+
     func testNumberedGroupPreservesHoles() {
         let first: [String:Any] = ["index":1,"style":"毛衣","color":"白色"]
         let fourth: [String:Any] = ["index":"4","style":"西裤","color":"黑色"]
@@ -193,6 +213,181 @@ final class WardrobeReviewTests: XCTestCase {
         let result = confirmedGarments(["pieces":[fourth,first,first,invalid]],count:4)
         XCTAssertEqual(result.map { $0?.styleType }, [nil,nil,nil,"西裤"])
         XCTAssertNil(confirmedGarments(["pieces":[invalid]], count:1)[0])
+    }
+
+    func testPairedColorsAcrossPresetEntrances() throws {
+        let row:[String:Any] = ["index":1,"style_type":"衬衫","layer":"inner",
+            "color_name":["未知","白色","蓝色"],"color_hex":"无、#ffffff、#0000ff"]
+        let obj = ["pieces":[row]]
+        XCTAssertEqual(sanitizeGarment(obj)?.colorName,"白色")
+        XCTAssertEqual(confirmedGarments(obj,count:1)[0]?.colorHex,"#ffffff")
+        XCTAssertEqual(sanitizeLook(["slots":[row]])?.slots.first?.colorName,"白色")
+        XCTAssertEqual(sanitizePieces(obj)?.first?.colorName,"白色")
+        XCTAssertNil(sanitizeGarment(obj,keepPartial:false))
+        XCTAssertEqual(sanitizeGarment(["style":"风衣","color":"未知、无","hex":["?","!"]])?.colorName,"")
+        XCTAssertEqual(sanitizeGarment(["style":"风衣","color":"白色、黑色","hex":["","#111111"]])?.colorHex,ColorEngine.palette["白色"])
+    }
+
+    func testCountPromptExcludesBackgroundAndCountsPairsOnce() {
+        for term in ["一双鞋","一双手套","家具","毯子","背景"] {
+            XCTAssertTrue(VisionPrompt.count.contains(term))
+        }
+        XCTAssertFalse(VisionPrompt.single.contains("一双手套"))
+        XCTAssertFalse(VisionPrompt.legacyMulti.contains("一双手套"))
+    }
+
+    func testGlovePairAndBackgroundOnlyForPhotoList() {
+        let left = RecognizedPiece(layers:["accessory"],styleType:"手套",fit:"",colorName:"黑色",
+                                   colorHex:"#000000",bbox:[0.1,0.2,0.1,0.25],sourceCount:3)
+        var right = left
+        right.bbox[0] = 0.21
+        var background = left
+        background.styleType = "毛毯"
+        let pair = PhotoDeleteBatch.photoList([left,background,right]).pieces
+        XCTAssertEqual(pair.count,1)
+        XCTAssertTrue(abs(pair[0].bbox[2]-0.21) < 0.0001)
+        XCTAssertEqual(pair[0].sourceCount,3)
+        background.styleType = "披肩"
+        XCTAssertEqual(PhotoDeleteBatch.photoList([left,background,right]).pieces.count,2)
+        XCTAssertEqual(PhotoDeleteBatch.photoList([left,right,left]).pieces.count,3)
+        right.colorName = "白色"
+        XCTAssertEqual(PhotoDeleteBatch.photoList([left,right]).pieces.count,2)
+        right.colorName = left.colorName
+        right.bbox[0] = 0.7
+        XCTAssertEqual(PhotoDeleteBatch.photoList([left,right]).pieces.count,2)
+    }
+
+    func testPhotoListCountsBothMergedGlovesOnlyForOmissionWarning() {
+        var left = RecognizedPiece(layers:["accessory"],styleType:"手套",fit:"",colorName:"黑色",
+                                   colorHex:"#000000",bbox:[0.1,0.2,0.1,0.25],sourceCount:2)
+        var right = left
+        right.bbox[0] = 0.21
+        let pair = PhotoDeleteBatch.photoList([left,right])
+        XCTAssertFalse(pair.possibleOmissions)
+        XCTAssertEqual(pair.pieces.first?.sourceCount,2)
+        left.sourceCount = 3
+        right.sourceCount = 3
+        XCTAssertTrue(PhotoDeleteBatch.photoList([left,right]).possibleOmissions)
+        right.bbox[0] = 0.7
+        XCTAssertTrue(PhotoDeleteBatch.photoList([left,right]).possibleOmissions)
+        left.sourceCount = 2
+        right.sourceCount = 2
+        XCTAssertFalse(PhotoDeleteBatch.photoList([left,right]).possibleOmissions)
+        XCTAssertTrue(PhotoDeleteBatch.photoList([left,left]).possibleOmissions)
+    }
+
+    func testLocalLegacyColorAndWrapperContract() {
+        for row: [String:Any] in [["style":"衬衫","layer":"inner","color_name":["白色"],"color_hex":["ffffff"]],
+                                  ["style":"衬衫","layer":"inner"]] {
+            XCTAssertNil(sanitizeGarment(row,keepPartial:false))
+            XCTAssertNil(sanitizeLook(["slots":[row]],keepPartial:false))
+        }
+        let validHex:[String:Any] = ["style":"衬衫","layer":"inner","color_name":["黑色"],"color_hex":"ffffff"]
+        XCTAssertEqual(sanitizeGarment(validHex,keepPartial:false)?.colorHex,"#ffffff")
+        XCTAssertNil(CloudVisionClient.parseModelObject(#"{{"style":"衬衫","color":"白色","layer":"inner"}}"#,legacy:true))
+    }
+
+    func testConfirmedColorCannotEraseKnownStyle() {
+        for style in ["风衣",""] {
+            let row:[String:Any] = ["index":1,"style":style,"layer":"outer","color":"条纹草编包","hex":"ff0000"]
+            let value = confirmedGarments(["pieces":[row]],count:1)[0]
+            XCTAssertEqual(value?.styleType,style)
+            XCTAssertEqual(value?.colorName,"")
+            XCTAssertEqual(value?.colorHex,"")
+        }
+    }
+
+    func testSinglePromptAndPairCount() {
+        XCTAssertFalse(VisionPrompt.single.contains("先观察肩部"))
+        XCTAssertFalse(VisionPrompt.legacySingle.contains("袖子"))
+        for style in ["休闲鞋","短靴","皮手套"] {
+            let a = ["style":style,"color":"淡紫色","layer":style == "皮手套" ? "accessory":"shoes"]
+            let b = a.merging(["color":"白色"]) { _,second in second }
+            let two:[String:Any] = ["pieces":[a,a]]
+            guard case .single = WardrobeCount.parse(two) else { XCTFail(); return }
+            XCTAssertEqual(WardrobeCount.parse(["pieces":[a,b]]),.multiple(2))
+            XCTAssertEqual(WardrobeCount.parse(["pieces":[a,a,a]]),.multiple(3))
+            XCTAssertEqual(WardrobeCount.parse(["pieces":[a,a],visionSourceHint:3]),.multiple(2))
+        }
+    }
+
+    func testOutfitRequiresUnambiguousJoinAndExplicitYes() throws {
+        let raw = #"{"season":"winter","slots":[{"style_type":"背心","layer":"inner","color_name":"黑色","bbox_2d":[200,100,700,480]},{"style_type":"长裤","layer":"bottom","color_name":"黑色","bbox_2d":[210,470,720,940]}]}"#
+        let input = try XCTUnwrap(CloudVisionClient.parseModelObject(raw))
+        var draft = try XCTUnwrap(OutfitDraft(input))
+        let pair = try XCTUnwrap(draft.joinCandidate)
+        XCTAssertEqual(draft.look.season,"winter")
+        for answer in ["否","不确定","yes","是，也可能不是",#"{"same":true,"same":false}"#] {
+            draft.join(pair,answer:answer)
+            XCTAssertEqual(draft.look.slots.count,2)
+        }
+        var wrapped = draft
+        wrapped.join(pair,answer:#"<|begin_of_box|>{"same":true}<|end_of_box|>"#)
+        XCTAssertEqual(wrapped.look.slots.count,1)
+        let meta = try XCTUnwrap(CloudVisionClient.parseLocalizedPieces(#"[{"season":"winter"},{"style":"衬衫","layer":"inner","color":"白色"}]"#))
+        XCTAssertEqual(OutfitDraft(meta)?.look.season,"winter")
+        XCTAssertEqual(OutfitDraft(meta)?.look.slots.count,1)
+        draft.join(pair,answer:#"{"same":true}"#)
+        XCTAssertEqual(draft.look.slots.map(\.styleType),["连体裤"])
+        XCTAssertFalse(draft.look.possibleOmissions)
+        for different in [raw.replacingOccurrences(of:"210,470",with:"210,720"),
+                          raw.replacingOccurrences(of:"背心",with:"长袖衬衫"),
+                          raw.replacingOccurrences(of:"210,470,720",with:"800,470,960")] {
+            let object = try XCTUnwrap(CloudVisionClient.parseModelObject(different))
+            XCTAssertNil(OutfitDraft(object)?.joinCandidate)
+        }
+    }
+
+    func testOutfitOnlyFillsMissingCategoryAtUniqueIndex() throws {
+        let raw = #"{"slots":[{"style":"军绿色拼接","color":"军绿色","layer":"outer"},{"style":"短靴","layer":"shoes","color":"黑色"}]}"#
+        let object = try XCTUnwrap(CloudVisionClient.parseModelObject(raw))
+        var draft = try XCTUnwrap(OutfitDraft(object))
+        XCTAssertEqual(draft.look.slots.map(\.styleType),["","短靴"])
+        draft.fill(["pieces":[["index":1,"style":"拼接"],["index":2,"style":"裤子"]]])
+        XCTAssertEqual(draft.look.slots.map(\.styleType),["","短靴"])
+        draft.fill(["pieces":[["index":1,"style":"夹克"],["index":2,"style":"裤子"]]])
+        XCTAssertEqual(draft.look.slots.map(\.styleType),["夹克","短靴"])
+    }
+
+    func testCoordinateScaleUsesWholeResponse() throws {
+        let raw = #"[{"style":"夹克","bbox_2d":[0.03,0.152,0.413,0.716]},{"style":"长裤","bbox_2d":[[0.3,0.5,0.7,0.92]]}]"#
+        let object = try XCTUnwrap(CloudVisionClient.parseLocalizedPieces(raw))
+        let items = try XCTUnwrap(sanitizePieces(object))
+        XCTAssertEqual(items[0].bbox.first,0.03)
+        XCTAssertEqual(items[1].bbox.first,0.3)
+        XCTAssertEqual(OutfitDraft(object)?.boxes.first,items[0].bbox)
+        let mixed = #"[{"style":"帽子","bbox_2d":[0,0,1,1]},{"style":"长裤","bbox_2d":[20,50,750,990]}]"#
+        let other = try XCTUnwrap(CloudVisionClient.parseLocalizedPieces(mixed))
+        XCTAssertEqual(sanitizePieces(other)?.first?.bbox,[0,0,0.001,0.001])
+        XCTAssertNil(sanitizePieces(object,keepPartial:false))
+    }
+
+    func testLocalizedRepeatWithMetadataAndDistinctTwins() throws {
+        let a = #"{"style_type":"衬衫","color_name":"白色","layer":"inner","bbox_2d":[10,10,400,950]}"#
+        let b = #"{"style_type":"西裤","color_name":"黑色","layer":"bottom","bbox_2d":[500,10,900,950]}"#
+        let part = #"[{"season":"winter"},\#(a),\#(b)]"#
+        let outfit = try XCTUnwrap(CloudVisionClient.parseLocalizedPieces(part+" 检查后 "+part))
+        XCTAssertEqual(OutfitDraft(outfit)?.look.slots.count,2)
+        XCTAssertEqual(sanitizePieces(outfit)?.first?.sourceCount,2)
+        XCTAssertEqual(OutfitDraft(outfit)?.look.sourceCount,2)
+        XCTAssertEqual(OutfitDraft(outfit)?.look.season,"winter")
+        let near = a.replacingOccurrences(of:"400",with:"398")
+        let far = a.replacingOccurrences(of:"10,10,400",with:"600,10,990")
+        let raw = try XCTUnwrap(CloudVisionClient.parseLocalizedPieces("[\(a),\(b),\(near),\(far)]"))
+        XCTAssertEqual(sanitizePieces(raw)?.map(\.sourceCount),[3,3,3])
+        let different = near.replacingOccurrences(of:"白色",with:"蓝色")
+        let colors = try XCTUnwrap(CloudVisionClient.parseLocalizedPieces("[\(a),\(different)]"))
+        XCTAssertEqual(sanitizePieces(colors)?.count,2)
+    }
+
+    func testOnlyWholeUnlocatedSequenceCollapses() throws {
+        let a = #"{"style":"衬衫","color":"白色","layer":"inner"}"#
+        let b = #"{"style":"半裙","color":"黑色","layer":"bottom"}"#
+        for (list,n) in [([a,b,a,b],2),([a,a],2),([a,b,a],3)] {
+            let root = try XCTUnwrap(CloudVisionClient.parseLocalizedPieces("["+list.joined(separator:",")+"]"))
+            XCTAssertEqual(sanitizePieces(root)?.count,n)
+            XCTAssertEqual(OutfitDraft(root)?.look.sourceCount,n)
+        }
     }
 
     func testCountValidation() {

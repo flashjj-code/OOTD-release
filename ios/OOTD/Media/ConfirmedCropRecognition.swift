@@ -5,15 +5,11 @@ enum ConfirmedCropRecognition {
     static func run(image: Data, boxes: [CGRect], service: CloudVisionClient) async -> [RecognizedGarment?]? {
         guard service.usesPresetRouting, (1...12).contains(boxes.count),
               let source = UIImage(data: image)?.cgImage else { return nil }
-        var result = [RecognizedGarment?]()
-        for start in stride(from: 0, to: boxes.count, by: 4) {
-            let group = boxes[start..<min(start + 4, boxes.count)]
-            guard !Task.isCancelled, let jpeg = montage(source, group),
-                  let values = await service.recognizeConfirmedGroup(jpeg, count: group.count),
-                  !Task.isCancelled else { return nil }
-            result.append(contentsOf: values)
+        return await ConfirmedGroups.run(count:boxes.count) { range, deadline in
+            guard let jpeg = montage(source, boxes[range]), !Task.isCancelled,
+                  ContinuousClock.now < deadline else { return nil }
+            return await service.recognizeConfirmedGroup(jpeg,count:range.count,deadline:deadline)
         }
-        return result
     }
 
     private static func montage(_ source: CGImage, _ group: ArraySlice<CGRect>) -> Data? {

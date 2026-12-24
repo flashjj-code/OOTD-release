@@ -16,9 +16,13 @@ final class ImportPhoto: Identifiable {
     var initialBoxCount = 0
     var savedCount = 0
     var checkCount = false
-    var missingIndices = false
+    var failedKeys = Set<String>()
+    var retryKey: String?
     var splitReady = false
     var dirty = Set<String>()
+    private enum Field { case style, color, layers }
+    /// 用户在结果页改过的字段。重新识别只更新其余字段。
+    private var manualFields: [String:Set<Field>] = [:]
     var manualSingle = false
     var forceSingle = false
     var userSplit: Bool?
@@ -35,14 +39,66 @@ final class ImportPhoto: Identifiable {
             .contains { !($0 ?? "").trimmingCharacters(in:.whitespacesAndNewlines).isEmpty }
     }
 
+    func updateBox(_ updated:Garment, key:String) {
+        guard let index = boxes.firstIndex(where:{ $0.selfKey == key }) else { return }
+        let old = boxes[index]
+        if updated.style_type != old.style_type { manualFields[key,default:[]].insert(.style) }
+        if updated.color_name != old.color_name || updated.color_hex != old.color_hex {
+            manualFields[key,default:[]].insert(.color)
+        }
+        if updated.layers != old.layers { manualFields[key,default:[]].insert(.layers) }
+        boxes[index] = updated
+        if updated.valid {
+            failedKeys.remove(key)
+            dirty.remove(key)
+        }
+    }
+
+    /// 回填裁图结果。手填且非空的字段保留，模型的空值不覆盖已有内容。
+    func fillBox(_ value:RecognizedGarment?, at index:Int) {
+        let old = boxes[index], key = old.selfKey
+        let manual = manualFields[key] ?? []
+        let keepsStyle = manual.contains(.style) && Garment.filled(old.style_type)
+        guard let value else {
+            if !(keepsStyle && old.valid) { failedKeys.insert(key) }
+            return
+        }
+        var g = Ingest.garment(value)
+        g.bbox = old.bbox
+        g.localKey = old.localKey
+        if keepsStyle || value.styleType.isEmpty { g.style_type = old.style_type }
+        let hasColor = Garment.filled(old.color_name) || Garment.filled(old.color_hex)
+        if hasColor && (manual.contains(.color) || value.colorName.isEmpty) {
+            g.color_name = old.color_name
+            g.color_hex = old.color_hex
+        }
+        if !(old.layers ?? []).isEmpty && (manual.contains(.layers) || value.layers.isEmpty) {
+            g.layers = old.layers
+        }
+        if value.styleType.isEmpty && !keepsStyle { failedKeys.insert(key) }
+        else { failedKeys.remove(key) }
+        dirty.remove(key)
+        boxes[index] = g
+    }
+
+    var cropIndices: [Int] {
+        boxes.indices.filter {
+            let piece = boxes[$0]
+            if let retryKey { return piece.selfKey == retryKey }
+            return dirty.contains(piece.selfKey) || !Garment.filled(piece.style_type)
+        }
+    }
+
     func removeBox(at index:Int) {
+        failedKeys.remove(boxes[index].selfKey)
         dirty.remove(boxes[index].selfKey)
+        manualFields[boxes[index].selfKey] = nil
         boxes.remove(at:index)
     }
 
-    var missing: Bool { missingIndices || remaining > boxes.count }
+    var missing: Bool { !failedKeys.isEmpty || remaining > boxes.count }
     var ready: [Garment] {
-        if split { return phase == .ready ? boxes.filter { $0.valid && $0.bbox?.count == 4 } : [] }
+        if split { return phase == .ready ? boxes.filter { !failedKeys.contains($0.selfKey) && $0.valid && $0.bbox?.count == 4 } : [] }
         guard phase == .ready || phase == .failed, let one, one.valid else { return [] }
         return [one]
     }
@@ -166,6 +222,7 @@ final class WardrobeImport {
     func toggle(_ photo:ImportPhoto) {
         guard photo.phase != .counting && photo.phase != .waiting && !saving else { return }
         interrupt(photo)
+        photo.retryKey = nil
         photo.split.toggle()
         photo.userSplit = photo.split
         if photo.split {
@@ -188,6 +245,13 @@ final class WardrobeImport {
     func confirm(_ photo:ImportPhoto) {
         guard photo.split, SplitLayout.canConfirm(photo.boxes.count), !saving,
               photo.phase == .pending || photo.phase == .ready || photo.phase == .failed else { return }
+        photo.phase = .queued
+        pump()
+    }
+
+    func retryPiece(_ photo:ImportPhoto, key:String) {
+        guard photo.phase == .ready, photo.split, photo.failedKeys.contains(key), !saving else { return }
+        photo.retryKey = key
         photo.phase = .queued
         pump()
     }
@@ -241,7 +305,8 @@ final class WardrobeImport {
     }
 
     private func recognizeCrops(_ photo:ImportPhoto, review:WardrobeReview, token:Int) async {
-        let indices = photo.boxes.indices.filter { photo.dirty.contains(photo.boxes[$0].selfKey) || photo.boxes[$0].style_type == "" }
+        let indices = photo.cropIndices
+        photo.retryKey = nil
         if indices.isEmpty { photo.phase = .ready; photo.splitReady = true; return }
         let rects = indices.compactMap { i -> CGRect? in
             let garment = photo.boxes[i]
@@ -264,17 +329,8 @@ final class WardrobeImport {
                 #endif
             }
             guard !Task.isCancelled, token == revision, let values else { return false }
-            photo.missingIndices = false
             for (position,index) in indices.enumerated() {
-                guard values.indices.contains(position), let value = values[position] else {
-                    photo.missingIndices = true
-                    continue
-                }
-                var g = Ingest.garment(value)
-                g.bbox = photo.boxes[index].bbox
-                g.localKey = photo.boxes[index].localKey
-                photo.dirty.remove(g.selfKey)
-                photo.boxes[index] = g
+                photo.fillBox(values.indices.contains(position) ? values[position] : nil, at:index)
             }
             return true
         }

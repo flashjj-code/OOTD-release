@@ -9,11 +9,22 @@ final class PhotoDeleteMatcherTests: XCTestCase {
         let items = [item("a", style: "牛仔裤", layers: ["bottom"]),
                      item("b", style: "风衣"), item("c", style: "开衫", layers: ["mid"])]
         for query in [piece("开衫"), piece("开衫", colorName: "", colorHex: "")] {
-            XCTAssertEqual(PhotoCandidateRanking.rank(query, items: items).map { $0.item.id }, ["c", "b"])
+            XCTAssertEqual(PhotoCandidateRanking.rank(query, items: items).map { $0.item.id }, ["c", "b", "a"])
         }
         XCTAssertTrue(PhotoCandidateRanking.rank(piece("", colorName: "", colorHex: ""), items: items).isEmpty)
         XCTAssertTrue(PhotoCandidateRanking.rank(piece("开衫", layers: []), items: items).isEmpty)
         XCTAssertEqual(PhotoDeleteMatcher.match(piece: piece("开衫"), items: items).defaultItemId, "b")
+    }
+
+    func testManualRankingMatchesOnePieceAcrossLayersAndSeparatesShoes() {
+        let items = [item("dress",style:"衬衫裙",layers:["bottom"]),item("shoe",style:"短靴",layers:["shoes"]),
+                     item("bag",style:"草编托特包",layers:["bag"])]
+        XCTAssertEqual(PhotoCandidateRanking.rank(piece("连衣裙",layers:[]),items:items).first?.item.id,"dress")
+        let clothing = items + [item("suit",style:"连身裤",layers:["bottom"]),item("hat",style:"草帽",layers:["accessory"])]
+        for style in ["长款格子衬衫","背心","长裤"] {
+            XCTAssertEqual(Set(PhotoCandidateRanking.rank(piece(style,layers:["inner"]),items:clothing).map { $0.item.id }),["dress","suit"])
+        }
+        XCTAssertEqual(PhotoCandidateRanking.rank(piece("手提包",layers:["shoes","bag"]),items:items).map { $0.item.id },["bag"])
     }
 
     func testManualCandidatesPreferCloserNamesThenRecentAdditions() {

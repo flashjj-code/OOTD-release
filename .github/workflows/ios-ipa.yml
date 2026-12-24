@@ -7,7 +7,7 @@ on:
         required: true
         type: choice
         default: all
-        options: [all, ipa, ui2, ui3, ui4, walk390, walk375]
+        options: [all, ipa, ui2, ui2a, ui2b, ui3, ui4, walk390, walk390a, walk390b, walk375]
   push:
     tags: ['v*']
 
@@ -122,13 +122,13 @@ jobs:
           retention-days: 7
 
   ui:
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.scope == 'all' || inputs.scope == 'ui2' || inputs.scope == 'ui3' || inputs.scope == 'ui4' }}
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.scope == 'all' || inputs.scope == 'ui2' || inputs.scope == 'ui2a' || inputs.scope == 'ui2b' || inputs.scope == 'ui3' || inputs.scope == 'ui4' }}
     name: UI group ${{ matrix.shard }}
     runs-on: macos-15
     timeout-minutes: 55
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(inputs.scope == 'ui2' && '{"include":[{"shard":2,"cases":"testS3SaveRepresentativeStylesAndOpenItemDetails testFivePhotosScrollBothWaysWithoutSnapBack testU9ZoomSingleTapDismiss testS3StyleMenusForAllSevenLayers testBatchDeleteManualRetryAndDeduplicate testU12SplitReopenReRecognizesAndKeepsEdits testS4S5BSingleAndBatchWardrobeSaves testU4MultiDeleteConfirmList testU5TrashRestorePurgeAndEmpty testU10AISwitchesInSettings testU8TripTendenciesAndThemeColor testS1ARetryDialogCancelAndAbandon testS4BatchLookSaveClosesWithBothCovers"}]}' || inputs.scope == 'ui3' && '{"include":[{"shard":3,"cases":"testU3MultiFlatAndSplitFromLook testSplitCountShortageAndLimit testD08CancelLookEditorAfterSeasonAndSlotChanges testS2BSingleAndBatchZoomUseTheirOwnOriginals testD10CancelThreeBatchEditorsAndDeletion testMixedImportSaveRestAndTurnOffSplit testU11ManualDraftReadback testD05DiscardSplitAfterAddingRemovingAndEditingCrop testS4S7LookSaveClosesAndListAndDetailShowClearImages testD09CancelWardrobeEditorRestoresLayersStyleAndColor testD01DiscardSingleLookAfterCancelPreservesEdits testD02DiscardBatchLooksAfterEditingSecond testU1InspirationAddDestinationAndLine testD03DiscardSingleItemAfterEditing"}]}' || inputs.scope == 'ui4' && '{"include":[{"shard":4,"cases":"testBatchMoreReturnsToSameRowAfterRetry testRetryDuringCandidatePanAndStationaryHold testRetryWhileReturningToTopKeepsFirstPhotoInPlace"}]}' || '{"include":[{"shard":1,"cases":"testS5CS2CMultiCropControlsAndSave testBatchRetryKeepsVisiblePhotoTwoRow testU2WardrobeAddDestinationTrimAndFailure testU13SecondPieceSaveFailureThenRetry testMixedImportEmptyBoxesRetryAndSave testU6PhotoDeleteMulti testS2ALookZoomKeepsForm testU15PhotoDeleteRetryNoCandidateAndFallbackToMultiSelect testD06CloseDisabledDuringRecognitionThenAbandonFailure testS1CSplitFailureAndRetry testU7TripSelectedLooks testD04DiscardBatchItemsWithSecondDisabled testS1BRetryRecognizesAndS5AConfirmsPrefill testU14LowConfidencePhotoDeleteAndMultiSelectRetention"},{"shard":2,"cases":"testS3SaveRepresentativeStylesAndOpenItemDetails testFivePhotosScrollBothWaysWithoutSnapBack testU9ZoomSingleTapDismiss testS3StyleMenusForAllSevenLayers testBatchDeleteManualRetryAndDeduplicate testU12SplitReopenReRecognizesAndKeepsEdits testS4S5BSingleAndBatchWardrobeSaves testU4MultiDeleteConfirmList testU5TrashRestorePurgeAndEmpty testU10AISwitchesInSettings testU8TripTendenciesAndThemeColor testS1ARetryDialogCancelAndAbandon testS4BatchLookSaveClosesWithBothCovers"},{"shard":3,"cases":"testU3MultiFlatAndSplitFromLook testSplitCountShortageAndLimit testD08CancelLookEditorAfterSeasonAndSlotChanges testS2BSingleAndBatchZoomUseTheirOwnOriginals testD10CancelThreeBatchEditorsAndDeletion testMixedImportSaveRestAndTurnOffSplit testU11ManualDraftReadback testD05DiscardSplitAfterAddingRemovingAndEditingCrop testS4S7LookSaveClosesAndListAndDetailShowClearImages testD09CancelWardrobeEditorRestoresLayersStyleAndColor testD01DiscardSingleLookAfterCancelPreservesEdits testD02DiscardBatchLooksAfterEditingSecond testU1InspirationAddDestinationAndLine testD03DiscardSingleItemAfterEditing"},{"shard":4,"cases":"testBatchMoreReturnsToSameRowAfterRetry testRetryDuringCandidatePanAndStationaryHold testRetryWhileReturningToTopKeepsFirstPhotoInPlace"}]}') }}
+      matrix: ${{ fromJSON(inputs.scope == 'ui2' && '{"include":[{"shard":"2a","cases":"testS3SaveRepresentativeStylesAndOpenItemDetails testFivePhotosScrollBothWaysWithoutSnapBack testU9ZoomSingleTapDismiss testS3StyleMenusForAllSevenLayers testBatchDeleteManualRetryAndDeduplicate testU12SplitReopenReRecognizesAndKeepsEdits testS4S5BSingleAndBatchWardrobeSaves"},{"shard":"2b","cases":"testU4MultiDeleteConfirmList testU5TrashRestorePurgeAndEmpty testU10AISwitchesInSettings testU8TripTendenciesAndThemeColor testS1ARetryDialogCancelAndAbandon testS4BatchLookSaveClosesWithBothCovers"}]}' || inputs.scope == 'ui2a' && '{"include":[{"shard":"2a","cases":"testS3SaveRepresentativeStylesAndOpenItemDetails testFivePhotosScrollBothWaysWithoutSnapBack testU9ZoomSingleTapDismiss testS3StyleMenusForAllSevenLayers testBatchDeleteManualRetryAndDeduplicate testU12SplitReopenReRecognizesAndKeepsEdits testS4S5BSingleAndBatchWardrobeSaves"}]}' || inputs.scope == 'ui2b' && '{"include":[{"shard":"2b","cases":"testU4MultiDeleteConfirmList testU5TrashRestorePurgeAndEmpty testU10AISwitchesInSettings testU8TripTendenciesAndThemeColor testS1ARetryDialogCancelAndAbandon testS4BatchLookSaveClosesWithBothCovers"}]}' || inputs.scope == 'ui3' && '{"include":[{"shard":3,"cases":"testU3MultiFlatAndSplitFromLook testSplitCountShortageAndLimit testD08CancelLookEditorAfterSeasonAndSlotChanges testS2BSingleAndBatchZoomUseTheirOwnOriginals testD10CancelThreeBatchEditorsAndDeletion testMixedImportSaveRestAndTurnOffSplit testU11ManualDraftReadback testD05DiscardSplitAfterAddingRemovingAndEditingCrop testS4S7LookSaveClosesAndListAndDetailShowClearImages testD09CancelWardrobeEditorRestoresLayersStyleAndColor testD01DiscardSingleLookAfterCancelPreservesEdits testD02DiscardBatchLooksAfterEditingSecond testU1InspirationAddDestinationAndLine testD03DiscardSingleItemAfterEditing"}]}' || inputs.scope == 'ui4' && '{"include":[{"shard":4,"cases":"testBatchMoreReturnsToSameRowAfterRetry testRetryDuringCandidatePanAndStationaryHold testRetryWhileReturningToTopKeepsFirstPhotoInPlace testBatchDeleteMaximumType testMixedImportMaximumType"}]}' || '{"include":[{"shard":1,"cases":"testS5CS2CMultiCropControlsAndSave testBatchRetryKeepsVisiblePhotoTwoRow testU2WardrobeAddDestinationTrimAndFailure testU13SecondPieceSaveFailureThenRetry testMixedImportEmptyBoxesRetryAndSave testU6PhotoDeleteMulti testS2ALookZoomKeepsForm testU15PhotoDeleteRetryNoCandidateAndFallbackToMultiSelect testD06CloseDisabledDuringRecognitionThenAbandonFailure testS1CSplitFailureAndRetry testU7TripSelectedLooks testD04DiscardBatchItemsWithSecondDisabled testS1BRetryRecognizesAndS5AConfirmsPrefill testU14LowConfidencePhotoDeleteAndMultiSelectRetention"},{"shard":"2a","cases":"testS3SaveRepresentativeStylesAndOpenItemDetails testFivePhotosScrollBothWaysWithoutSnapBack testU9ZoomSingleTapDismiss testS3StyleMenusForAllSevenLayers testBatchDeleteManualRetryAndDeduplicate testU12SplitReopenReRecognizesAndKeepsEdits testS4S5BSingleAndBatchWardrobeSaves"},{"shard":"2b","cases":"testU4MultiDeleteConfirmList testU5TrashRestorePurgeAndEmpty testU10AISwitchesInSettings testU8TripTendenciesAndThemeColor testS1ARetryDialogCancelAndAbandon testS4BatchLookSaveClosesWithBothCovers"},{"shard":3,"cases":"testU3MultiFlatAndSplitFromLook testSplitCountShortageAndLimit testD08CancelLookEditorAfterSeasonAndSlotChanges testS2BSingleAndBatchZoomUseTheirOwnOriginals testD10CancelThreeBatchEditorsAndDeletion testMixedImportSaveRestAndTurnOffSplit testU11ManualDraftReadback testD05DiscardSplitAfterAddingRemovingAndEditingCrop testS4S7LookSaveClosesAndListAndDetailShowClearImages testD09CancelWardrobeEditorRestoresLayersStyleAndColor testD01DiscardSingleLookAfterCancelPreservesEdits testD02DiscardBatchLooksAfterEditingSecond testU1InspirationAddDestinationAndLine testD03DiscardSingleItemAfterEditing"},{"shard":4,"cases":"testBatchMoreReturnsToSameRowAfterRetry testRetryDuringCandidatePanAndStationaryHold testRetryWhileReturningToTopKeepsFirstPhotoInPlace testBatchDeleteMaximumType testMixedImportMaximumType"}]}') }}
     defaults:
       run:
         working-directory: ios
@@ -199,13 +199,13 @@ jobs:
           retention-days: 7
 
   walkthrough:
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.scope == 'all' || inputs.scope == 'walk390' || inputs.scope == 'walk375' }}
-    name: Walkthrough ${{ matrix.width }}pt
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.scope == 'all' || inputs.scope == 'walk390' || inputs.scope == 'walk390a' || inputs.scope == 'walk390b' || inputs.scope == 'walk375' }}
+    name: Walkthrough ${{ matrix.width }}pt ${{ matrix.part }}
     runs-on: macos-15
     timeout-minutes: 40
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(inputs.scope == 'walk390' && '{"include":[{"width":390,"model":"iPhone 16e","pixels":"1170x2532"}]}' || inputs.scope == 'walk375' && '{"include":[{"width":375,"model":"iPhone SE (3rd generation)","pixels":"750x1334"}]}' || '{"include":[{"width":390,"model":"iPhone 16e","pixels":"1170x2532"},{"width":375,"model":"iPhone SE (3rd generation)","pixels":"750x1334"}]}') }}
+      matrix: ${{ fromJSON(inputs.scope == 'walk390' && '{"include":[{"width":390,"model":"iPhone 16e","pixels":"1170x2532","part":"a","cases":"testDeleteStates testFivePhotoEvidence testRetryAnchorEvidence testSplitBoundsEvidence"},{"width":390,"model":"iPhone 16e","pixels":"1170x2532","part":"b","cases":"testImportStates testImportExitAndAlbum testLargeText testNativePhotoPickerEvidence"}]}' || inputs.scope == 'walk390a' && '{"include":[{"width":390,"model":"iPhone 16e","pixels":"1170x2532","part":"a","cases":"testDeleteStates testFivePhotoEvidence testRetryAnchorEvidence testSplitBoundsEvidence"}]}' || inputs.scope == 'walk390b' && '{"include":[{"width":390,"model":"iPhone 16e","pixels":"1170x2532","part":"b","cases":"testImportStates testImportExitAndAlbum testLargeText testNativePhotoPickerEvidence"}]}' || inputs.scope == 'walk375' && '{"include":[{"width":375,"model":"iPhone SE (3rd generation)","pixels":"750x1334","part":"all","cases":"testDeleteStates testFivePhotoEvidence testRetryAnchorEvidence testSplitBoundsEvidence testImportStates testImportExitAndAlbum testLargeText testNativePhotoPickerEvidence"}]}' || '{"include":[{"width":390,"model":"iPhone 16e","pixels":"1170x2532","part":"a","cases":"testDeleteStates testFivePhotoEvidence testRetryAnchorEvidence testSplitBoundsEvidence"},{"width":390,"model":"iPhone 16e","pixels":"1170x2532","part":"b","cases":"testImportStates testImportExitAndAlbum testLargeText testNativePhotoPickerEvidence"},{"width":375,"model":"iPhone SE (3rd generation)","pixels":"750x1334","part":"all","cases":"testDeleteStates testFivePhotoEvidence testRetryAnchorEvidence testSplitBoundsEvidence testImportStates testImportExitAndAlbum testLargeText testNativePhotoPickerEvidence"}]}') }}
     defaults:
       run:
         working-directory: ios
@@ -251,6 +251,8 @@ jobs:
           assert f"{w}x{h}"==os.environ["PIXELS"], "Unexpected simulator resolution"
           PY
       - name: 运行模拟数据走查
+        env:
+          WALK_CASES: ${{ matrix.cases }}
         run: |
           # Independent walkthrough source exists only on the disposable CI runner.
           cat > OOTDUITests/SimulatorWalkthrough.swift <<'SWIFT'
@@ -337,7 +339,9 @@ jobs:
                                          "-UIPreferredContentSizeCategoryName",
                                          largeText ? "UICTContentSizeCategoryAccessibilityXXXL" : "UICTContentSizeCategoryL"]
                   app.launchEnvironment["OOTD_ACCEPTANCE_FIXTURES"] = fixtures
+                  app.launchEnvironment["OOTD_WALKTHROUGH"] = "1"
                   app.launch()
+
                   let frame = app.windows.firstMatch.frame
                   width = frame.width
                   log("device|\(scenario)|window=\(frame)|large=\(largeText)")
@@ -379,9 +383,8 @@ jobs:
                   openMenu("add-photos-menu")
                   record("a02-source", "应用来源菜单，系统照片选择器另测", button("测试图片 2").exists)
                   guard tap(button("测试图片 2"), "pick two fixture images") else { return }
-                  record("a04", "本机数件数", contains("正在数件数").exists)
-                  record("a05", "单件识别中", contains("识别中").exists)
-                  record("a06", "有框多件待拆分", contains("识别出").exists && item("import-split-0").exists)
+                  record("a04", "本机数件数", wait(contains("正在数件数"), seconds: 4))
+                  record("a05", "单件识别中", wait(contains("识别中"), seconds: 20))
                   record("a11", "单件漏件提醒", wait(item("import-count-warning-1")))
                   let save = item("ingest-save")
                   guard tap(save, "show pending save reminder") else { return }
@@ -399,7 +402,7 @@ jobs:
                   record("a07-after-drag", "四角及整框拖动之后", item("crop-center").exists)
                   if tap(button("移除框"), "remove crop") { log("action|zero after remove|confirm_enabled=\(confirm.isEnabled)") }
                   guard tap(button("添加框"), "add crop again"), tap(confirm, "confirm crop") else { return }
-                  record("a08", "多件识别中", contains("识别中").exists)
+                  record("a08", "多件识别中", wait(contains("识别中"), seconds: 4))
                   let retry = item("import-retry-0")
                   record("a12", "确认拆分后的识别失败", wait(retry))
                   guard tap(retry, "retry split") else { return }
@@ -445,7 +448,7 @@ jobs:
                       record("b03-camera-limit", "模拟器相机入口的能力提示", wait(message, seconds: 4))
                   }
                   guard tap(button("测试图片 2"), "pick two simulated deletion photos") else { return }
-                  record("b04", "批删识别中", contains("识别中").exists)
+                  record("b04", "批删识别中", wait(contains("识别中"), seconds: 4))
                   let retry = item("batch-retry-0")
                   record("b07", "首图失败，待重试", wait(retry))
                   let second = contains("照片 2 / 2")
@@ -605,7 +608,7 @@ jobs:
                   launch("batch-bounds")
                   guard mixed() else { return }
                   let split = item("import-split-0")
-                  record("a06-ready", "已有框，等待用户拆分", wait(split) && label("识别出 3 件").exists)
+                  record("a06", "已有框，等待用户拆分", wait(split) && label("识别出 3 件").exists)
                   guard tap(split, "open shortage") else { return }
                   record("a07-shortage", "少两件待框", label("还差 2 件没框").exists)
                   guard tap(button("返回"), "return to choose second"), tap(item("import-split-1"), "open thirteen boxes") else { return }
@@ -683,7 +686,7 @@ jobs:
                   let systemCancel = springboard.buttons["取消"]
                   let shown = wait(cancel, seconds: 3) || wait(systemCancel, seconds: 3)
                   record("a02", "系统相册选图页面", shown)
-                  if shown { log("uncovered|a03|原生入库选图模式未注入安全识别替身，仅走到选图并取消") }
+                  if shown { inspectAlbumLimit(20, state: "a03") }
                   if !tap(cancel, "cancel album without importing", seconds: 1) {
                       tap(systemCancel, "cancel system album without importing", seconds: 1)
                   }
@@ -716,8 +719,10 @@ jobs:
             wait "$recorder" || true
           }
           trap stop_recording EXIT
+          flags=()
+          for test in $WALK_CASES; do flags+=("-only-testing:OOTDUITests/SimulatorWalkthrough/$test"); done
           xcodebuild test -project OOTD.xcodeproj -scheme OOTD -configuration Debug \
-            -only-testing:OOTDUITests/SimulatorWalkthrough -parallel-testing-enabled NO \
+            "${flags[@]}" -parallel-testing-enabled NO \
             -destination "platform=iOS Simulator,id=$WALK_DEVICE" \
             -resultBundlePath build/walkthrough/walkthrough.xcresult 2>&1 | tee build/walkthrough/walkthrough.log
       - name: 导出真实状态与交互记录
@@ -753,7 +758,7 @@ jobs:
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
-          name: ootd-walkthrough-${{ matrix.width }}
+          name: ootd-walkthrough-${{ matrix.width }}-${{ matrix.part }}
           path: |
             ios/build/walkthrough/device.json
             ios/build/walkthrough/walkthrough.log

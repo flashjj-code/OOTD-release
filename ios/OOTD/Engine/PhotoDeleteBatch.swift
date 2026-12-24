@@ -21,6 +21,7 @@ final class PhotoDeleteBatch {
     private let items: [WardrobeItem]
     private let service: VisionService
     private(set) var states: [State]
+    private(set) var possibleOmissions = Set<Int>()
     private(set) var busy = false
     private(set) var extra: [[String]] = []
     private(set) var manual: [[String]] = []
@@ -74,16 +75,61 @@ final class PhotoDeleteBatch {
         let prior = states[index]
         states[index] = .recognizing
         guard !images[index].isEmpty else { states[index] = .failed(.parse); return }
-        let pieces = await service.recognizeMulti(imageData: images[index])
+        var pieces = await service.recognizeMulti(imageData: images[index])
+        if pieces == nil, !Task.isCancelled, let cloud = service as? CloudVisionClient,
+           cloud.usesPresetRouting, cloud.lastFailureStage == .timeout {
+            pieces = await cloud.recognizeMulti(imageData: images[index])
+        }
         guard !Task.isCancelled else { states[index] = prior; return }
-        guard let pieces, !pieces.isEmpty else {
+        guard let pieces else {
             states[index] = .failed(service.lastFailureStage)
             return
         }
-        states[index] = .ready(pieces.map { piece in
+        let list = Self.photoList(pieces, organize:(service as? CloudVisionClient)?.usesPresetRouting == true)
+        guard !list.pieces.isEmpty else {
+            states[index] = .failed(service.lastFailureStage)
+            return
+        }
+        if list.possibleOmissions { possibleOmissions.insert(index) }
+        states[index] = .ready(list.pieces.map { piece in
             let ranked = PhotoCandidateRanking.rank(piece, items: items, rawColor: piece.rawColorName)
             return Row(piece: piece, candidates: ranked.prefix(15).map { $0.item.id })
         })
+    }
+
+    /// 只整理手选清单，不改识别原件数。披肩等有服饰含义的词保留。
+    static func photoList(_ pieces:[RecognizedPiece], organize:Bool = true)
+        -> (pieces:[RecognizedPiece], possibleOmissions:Bool) {
+        let filtered = organize ? pieces.filter {
+            !["毯子","毛毯","地毯","床单","沙发","椅子","桌子"].contains($0.styleType)
+        } : pieces
+        let rows = organize ? mergingGloves(filtered) : filtered
+        // 合并前的两行都已识别。背景过滤和重复框仍沿用原提示规则。
+        let missing = filtered.count < (rows.first?.sourceCount ?? 0)
+        return (rows, missing || RecognizedPiece.hasLikelyDuplicate(rows))
+    }
+
+    private static func mergingGloves(_ pieces:[RecognizedPiece]) -> [RecognizedPiece] {
+        var rows = pieces
+        let gloves = rows.indices.filter { rows[$0].styleType.hasSuffix("手套") }
+        guard gloves.count == 2 else { return rows }
+        let i = gloves[0], j = gloves[1]
+        let a = rows[i], b = rows[j]
+        let color = a.colorName.isEmpty ? a.rawColorName : a.colorName
+        let other = b.colorName.isEmpty ? b.rawColorName : b.colorName
+        guard a.styleType == b.styleType, !color.isEmpty, color == other,
+              a.bbox.count == 4, b.bbox.count == 4 else { return rows }
+        let x = a.bbox, y = b.bbox
+        // 只合并并排、大小相近、边缘相接的两只窄框，隔开或已有成双宽框时保留。
+        let width = min(x[2],y[2]), height = min(x[3],y[3])
+        let gap = max(x[0],y[0]) - min(x[0]+x[2],y[0]+y[2])
+        guard width > 0, height > 0, max(x[2],y[2]) <= width * 1.4,
+              max(x[3],y[3]) <= height * 1.25, max(x[2],y[2]) < height * 0.6,
+              abs(x[1]-y[1]) <= height * 0.2, abs(gap) <= width * 0.25 else { return rows }
+        let left = min(x[0],y[0]), top = min(x[1],y[1])
+        rows[i].bbox = [left,top,max(x[0]+x[2],y[0]+y[2])-left,max(x[1]+x[3],y[1]+y[3])-top]
+        rows.remove(at:j)
+        return rows
     }
 
     func select(photo: Int, row: Int, itemID: String?) {

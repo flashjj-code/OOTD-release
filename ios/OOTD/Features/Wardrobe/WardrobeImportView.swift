@@ -11,39 +11,30 @@ struct WardrobeImportView: View {
     @State private var discard = false
     @State private var reminder = false
     @State private var open = Set<String>()
+    @Environment(\.dynamicTypeSize) private var typeSize
+    private var large: Bool { typeSize.isAccessibilitySize }
     @ScaledMetric private var textSize: CGFloat = 15
 
     var body: some View {
         VStack(spacing:0) {
-            Text("存进衣橱").font(Magazine.sizedSerif(textSize))
-                .frame(maxWidth:.infinity,minHeight:48)
-                .overlay(alignment:.leading) {
-                    Button("关闭") { discard = true }.target().disabled(model.saving)
-                        .accessibilityIdentifier("ingest-close")
-                }
-            if model.counting || !model.queued.isEmpty || !model.pending.isEmpty {
+            let title = Text("存进衣橱").font(Magazine.sizedSerif(textSize))
+                .accessibilityIdentifier("import-title")
+            let close = Button("关闭") { discard = true }.target().disabled(model.saving)
+                .accessibilityIdentifier("ingest-close")
+            if large {
                 HStack {
-                    if model.counting {
-                        Text("正在数件数 \(model.progress)/\(model.photos.count)")
-                    } else if !model.queued.isEmpty {
-                        Text("识别中 \(model.completed + 1)/\(model.completed + model.queued.count)")
-                    }
+                    close
                     Spacer()
-                    if !model.counting && !model.pending.isEmpty {
-                        Text("\(model.pending.count) 张待拆分").accessibilityIdentifier("pending-count")
-                    }
-                }.font(.caption).frame(minHeight:34)
-            }
-            if ingest.prepareFailures > 0 { Text("部分图片载入失败").note() }
-            if !model.notice.isEmpty {
-                HStack {
-                    Text(model.notice).note()
-                    Button("重试") { requestSave() }.target().disabled(model.busy)
-                }
+                    title
+                }.fixedSize(horizontal:false,vertical:true)
+            } else {
+                title.frame(maxWidth:.infinity,minHeight:48).overlay(alignment:.leading) { close }
+                progress
             }
             Hairline()
             ScrollView {
                 LazyVStack(spacing:0) {
+                    if large { progress }
                     ForEach(Array(model.photos.enumerated()),id:\.element.id) { i,photo in
                         photoRow(photo,i)
                         Hairline()
@@ -51,6 +42,7 @@ struct WardrobeImportView: View {
                 }
                 .padding(.horizontal,16)
             }
+            .accessibilityIdentifier("import-list")
             // 抵消 paperPage 的外边距，给系统开关留出绘制空间，内容仍内缩 16 点。
             .padding(.horizontal,-16)
             .disabled(model.saving)
@@ -90,6 +82,30 @@ struct WardrobeImportView: View {
             }
     }
 
+    @ViewBuilder private var progress: some View {
+        let layout = large ? AnyLayout(VStackLayout(alignment:.leading)) : AnyLayout(HStackLayout())
+        if model.counting || !model.queued.isEmpty || !model.pending.isEmpty {
+            layout {
+                if model.counting {
+                    Text("正在数件数 \(model.progress)/\(model.photos.count)")
+                } else if !model.queued.isEmpty {
+                    Text("识别中 \(model.completed + 1)/\(model.completed + model.queued.count)")
+                }
+                if !large { Spacer() }
+                if !model.counting && !model.pending.isEmpty {
+                    Text("\(model.pending.count) 张待拆分").accessibilityIdentifier("pending-count")
+                }
+            }.font(.caption).frame(minHeight:34)
+        }
+        if ingest.prepareFailures > 0 { Text("部分图片载入失败").note() }
+        if !model.notice.isEmpty {
+            layout {
+                Text(model.notice).note()
+                Button("重试") { requestSave() }.target().disabled(model.busy)
+            }
+        }
+    }
+
     private func close() {
         model.cancel()
         book.showingIngest = false
@@ -109,7 +125,8 @@ struct WardrobeImportView: View {
 
     private func photoRow(_ photo:ImportPhoto,_ index:Int) -> some View {
         VStack(alignment:.leading,spacing:6) {
-            HStack(spacing:12) {
+            let layout = large ? AnyLayout(VStackLayout(alignment:.leading,spacing:8)) : AnyLayout(HStackLayout(spacing:12))
+            layout {
                 Button {
                     zoom = ZoomPhoto(paths:[book.media.relativePath(for:photo.source.originalURL)], label:"识别结果原图")
                 } label: {
@@ -132,13 +149,22 @@ struct WardrobeImportView: View {
                     Button {
                         fold(key)
                     } label: {
-                        HStack(spacing:10) {
+                        let pieceLayout = large ? AnyLayout(VStackLayout(alignment:.leading)) : AnyLayout(HStackLayout(spacing:10))
+                        pieceLayout {
                             BatchImage(image:photo.image,crop:piece.bbox).frame(width:44,height:52)
                             summary(piece)
-                            Spacer()
+                            if !large { Spacer() }
                             arrow(key)
                         }
                     }.accessibilityIdentifier("import-piece-\(key)")
+                    if photo.failedKeys.contains(key) {
+                        HStack {
+                            Text("识别失败").foregroundStyle(Color.removal)
+                            Spacer()
+                            Button("自己填") { open.insert(key) }.target()
+                            Button("重试") { model.retryPiece(photo,key:key) }.target()
+                        }
+                    }
                     if open.contains(key) { editor(photo,piece,key) }
                     Hairline()
                 }
@@ -169,7 +195,7 @@ struct WardrobeImportView: View {
                     }.target()
                 }
             }
-            Spacer()
+            if !large { Spacer() }
             Button("拆分") {
                 model.editSplit(photo)
                 if photo.image != nil { editing = photo }
@@ -191,7 +217,7 @@ struct WardrobeImportView: View {
                         if photo.missing { Text("可能有漏件").font(.caption).foregroundStyle(Color.removal) }
                     }
                 }
-                Spacer(minLength:0)
+                if !large { Spacer(minLength:0) }
                 Button(photo.phase == .ready ? "重新拆分" : "拆分") { editing = photo }
                     .font(.subheadline).target().padding(.horizontal,8).lineBox().accessibilityIdentifier("import-split-\(index)")
             } else if let item = photo.one {
@@ -202,7 +228,7 @@ struct WardrobeImportView: View {
                             .accessibilityIdentifier("import-count-warning-\(index)")
                     }
                 }
-                Spacer(minLength:0)
+                if !large { Spacer(minLength:0) }
                 Button { fold(photo.source.id) } label: { arrow(photo.source.id).target() }
                     .accessibilityLabel("修改").accessibilityIdentifier("import-edit-\(index)")
             }
@@ -237,7 +263,7 @@ struct WardrobeImportView: View {
             return photo.one ?? piece
         },set:{ updated in
             if !split { photo.one = updated }
-            else if let i = photo.boxes.firstIndex(where:{ $0.selfKey == key }) { photo.boxes[i] = updated }
+            else { photo.updateBox(updated,key:key) }
         })
         return VStack(alignment:.leading) {
             Fields(item:binding, showLayerHint:false)

@@ -409,6 +409,7 @@ final class AIScenarioTests: XCTestCase {
     @MainActor func testFollowUpTimeoutSavesCompletePrimaryItemsAndWarns() async throws {
         final class DelayedReply: URLProtocol {
             static var first = ""
+            static var firstModel: String?
             static var requests = [TimeInterval]()
             override class func canInit(with request: URLRequest) -> Bool { true }
             override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -416,6 +417,13 @@ final class AIScenarioTests: XCTestCase {
                 Self.requests.append(request.timeoutInterval)
                 // 只交付首问。补问一直等到快捷指令的剩余时间耗尽。
                 guard Self.requests.count == 1 else { return }
+                let stream = request.httpBodyStream ?? InputStream(data: request.httpBody ?? Data())
+                stream.open()
+                defer { stream.close() }
+                let body = try? JSONSerialization.jsonObject(with: stream) as? [String: Any]
+                Self.firstModel = body?["model"] as? String
+                // 4.1V 首问在整个调用时限内无响应。
+                guard Self.firstModel != "glm-4.1v-thinking-flash" || Self.first.contains("pieces") else { return }
                 let data = try! JSONSerialization.data(withJSONObject: [
                     "choices": [["message": ["content": Self.first]]]
                 ])
@@ -445,6 +453,7 @@ final class AIScenarioTests: XCTestCase {
             DelayedReply.requests = []
             let (look, notice) = try await service.saveInspiration(file.data, season: nil)
             let id = try XCTUnwrap(look["lookId"] as? String)
+            XCTAssertEqual(DelayedReply.firstModel, "glm-4v-flash")
             XCTAssertEqual(store.look(id: id)?.slots.map(\.styleType), ["短裤"])
             XCTAssertTrue(notice.contains("可能有漏件"))
             XCTAssertEqual(DelayedReply.requests.count, 2)

@@ -202,6 +202,106 @@ final class V221Tests: XCTestCase {
     }
 
     @MainActor
+    func testManualBoxSurvivesConfirmationUntilMovedAgain() {
+        let url = URL(fileURLWithPath: "/offline")
+        let photo = ImportPhoto(PreparedPhoto(id:"test",originalURL:url,previewURL:url,thumbURL:url))
+        let rect = CGRect(x:0,y:0,width:1,height:1)
+        photo.boxes = [ImportPhoto.piece(box:rect), ImportPhoto.piece(box:rect)]
+        let key = photo.boxes[0].selfKey, other = photo.boxes[1].selfKey
+        photo.failedKeys = [key,other]
+        photo.dirty = [key,other]
+        var draft = photo.boxes[0]
+        draft.style_type = "衬衫"
+        photo.updateBox(draft,key:key)
+        XCTAssertEqual(photo.failedKeys,[key,other])
+        XCTAssertEqual(photo.dirty,[key,other])
+        XCTAssertEqual(photo.cropIndices,[0,1])
+        // 没拖过框时沿用原规则，已填的款式不重发，仍可点「重试」。
+        photo.dirty = []
+        XCTAssertEqual(photo.cropIndices,[1])
+        photo.dirty = [key,other]
+        draft.color_name = "白色"
+        draft.layers = ["inner"]
+        photo.updateBox(draft,key:key)
+        XCTAssertEqual(photo.failedKeys,[other])
+        XCTAssertEqual(photo.dirty,[other])
+        XCTAssertEqual(photo.boxes[0],draft)
+        XCTAssertEqual(photo.cropIndices,[1])
+        photo.dirty.insert(key)
+        XCTAssertEqual(photo.cropIndices,[0,1])
+    }
+
+    @MainActor
+    func testRecognitionFillsOnlyFieldsNotEnteredByHand() {
+        let url = URL(fileURLWithPath: "/offline")
+        func make() -> (photo: ImportPhoto, key: String) {
+            let photo = ImportPhoto(PreparedPhoto(id:"test",originalURL:url,previewURL:url,thumbURL:url))
+            photo.boxes = [ImportPhoto.piece(box:CGRect(x:0,y:0,width:1,height:1))]
+            photo.failedKeys = [photo.boxes[0].selfKey]
+            return (photo,photo.boxes[0].selfKey)
+        }
+        func value(_ style:String,_ color:String,_ hex:String,_ layers:[String]) -> RecognizedGarment {
+            RecognizedGarment(styleType:style,fit:"",colorName:color,colorHex:hex,layers:layers)
+        }
+        let coat = value("大衣","黑色","#000000",["outer"])
+        let empty = value("","","",[])
+
+        // 手填完整后再拖框：全部保留，模型没有答案也不算失败。
+        let (moved,movedKey) = make()
+        var draft = moved.boxes[0]
+        draft.style_type = "开衫"
+        draft.color_name = "米色"
+        draft.color_hex = "#eeeecc"
+        draft.layers = ["mid"]
+        moved.updateBox(draft,key:movedKey)
+        for answer in [coat,empty,nil] {
+            moved.dirty = [movedKey]
+            moved.fillBox(answer,at:0)
+            XCTAssertEqual(moved.boxes[0],draft)
+            XCTAssertTrue(moved.failedKeys.isEmpty)
+        }
+
+        // 只填一半：保留款式，补上颜色和分层。
+        let (half,halfKey) = make()
+        draft = half.boxes[0]
+        draft.style_type = "开衫"
+        half.updateBox(draft,key:halfKey)
+        half.dirty = [halfKey]
+        half.fillBox(coat,at:0)
+        XCTAssertEqual(half.boxes[0].style_type,"开衫")
+        XCTAssertEqual(half.boxes[0].color_name,"黑色")
+        XCTAssertEqual(half.boxes[0].layers,["outer"])
+        XCTAssertTrue(half.failedKeys.isEmpty)
+
+        // 主动重试：模型缺款式时仍算失败，补到款式后其余手填内容不变。
+        let (retry,retryKey) = make()
+        draft = retry.boxes[0]
+        draft.color_name = "米色"
+        draft.layers = ["mid"]
+        retry.updateBox(draft,key:retryKey)
+        retry.retryKey = retryKey
+        XCTAssertEqual(retry.cropIndices,[0])
+        retry.fillBox(value("","黑色","#000000",["outer"]),at:0)
+        XCTAssertEqual(retry.boxes[0].color_name,"米色")
+        XCTAssertEqual(retry.failedKeys,[retryKey])
+        retry.fillBox(coat,at:0)
+        XCTAssertEqual(retry.boxes[0].style_type,"大衣")
+        XCTAssertEqual(retry.boxes[0].color_name,"米色")
+        XCTAssertEqual(retry.boxes[0].layers,["mid"])
+        XCTAssertTrue(retry.failedKeys.isEmpty)
+
+        // 没手改过的模型结果，拖框后仍会更新，但空值不覆盖。
+        let (model,modelKey) = make()
+        model.fillBox(coat,at:0)
+        model.dirty = [modelKey]
+        model.fillBox(value("衬衫","白色","#ffffff",["inner"]),at:0)
+        XCTAssertEqual(model.boxes[0].title,"白色衬衫")
+        model.fillBox(empty,at:0)
+        XCTAssertEqual(model.boxes[0].title,"白色衬衫")
+        XCTAssertEqual(model.boxes[0].layers,["inner"])
+    }
+
+    @MainActor
     func testBoxShortageSurvivesReopeningAndSwitchingModes() async throws {
         let book = try makeBook()
         book.ingest.serviceOverride = mock
@@ -579,6 +679,7 @@ final class V221Tests: XCTestCase {
             static var wrapped = false
             static var status = 200
             static var timeout = false
+            static var timeoutsLeft = 0
             static var choice: String?
             static var replies = [String]()
             static var requestCount = 0
@@ -589,7 +690,8 @@ final class V221Tests: XCTestCase {
                 Self.requestCount += 1
                 Self.lastURL = request.url
                 Self.seconds = request.timeoutInterval
-                if Self.timeout {
+                if Self.timeout || Self.timeoutsLeft > 0 {
+                    if Self.timeoutsLeft > 0 { Self.timeoutsLeft -= 1 }
                     client?.urlProtocol(self, didFailWithError: URLError(.timedOut))
                     return
                 }
@@ -665,7 +767,19 @@ final class V221Tests: XCTestCase {
             XCTAssertEqual(Capture.seconds, 25)
         }
         _ = await client.recognizeLook(imageData: image)
-        try checkRequest("glm-4v-flash")
+        try checkRequest("glm-4.1v-thinking-flash",first:"image_url")
+        Capture.requestCount = 0
+        Capture.timeoutsLeft = 2
+        Capture.replies = [#"{"season":"winter","slots":[{"style":"毛衣","layer":"mid","color":"白色"}]}"#]
+        let fallback = await client.recognizeLook(imageData:image)
+        XCTAssertEqual(Capture.requestCount,3)
+        XCTAssertEqual(fallback?.season,"winter")
+        XCTAssertEqual(fallback?.slots.first?.styleType,"毛衣")
+        try checkRequest("glm-4v-flash",prompt:VisionPrompt.look)
+        func fallbackLook() async -> RecognizedLook? {
+            guard let primary = await client.initialLook(image) else { return nil }
+            return await client.completeLook(primary,imageData:image)
+        }
         _ = await client.recognizePhotoDelete(imageData: image)
         try checkRequest("glm-4v-flash")
         let unnamed = #"{"pieces":[{"layer":"bottom","color":"蓝色","bbox":[0,0,1,1]}]}"#
@@ -681,13 +795,13 @@ final class V221Tests: XCTestCase {
         XCTAssertEqual(Capture.requestCount, 4)
         XCTAssertEqual(partial?.first?.styleType, "")
         Capture.replies = [lower, #"{"slots":[{"style":"卫衣","layer":"outer","color":"白色"}]}"#]
-        let complete = await client.recognizeLook(imageData: image)
+        let complete = await fallbackLook()
         XCTAssertEqual(Capture.requestCount, 6)
         XCTAssertEqual(complete?.slots.map(\.layer), ["bottom", "mid"])
         XCTAssertEqual(complete?.possibleOmissions, false)
         try checkRequest("glm-4v-flash", prompt: VisionPrompt.missingUpper)
         Capture.replies = [lower, lower]
-        let incomplete = await client.recognizeLook(imageData: image)
+        let incomplete = await fallbackLook()
         XCTAssertEqual(incomplete?.slots.count, 1)
         XCTAssertEqual(incomplete?.possibleOmissions, true)
         XCTAssertEqual(Capture.requestCount, 8)
@@ -699,7 +813,7 @@ final class V221Tests: XCTestCase {
         XCTAssertEqual(unlocated?.first?.styleType, "")
         XCTAssertEqual(Capture.requestCount, 10)
         Capture.replies = [#"{"slots":[{"style":"短裤","layer":"bottom","color":"黑色"},{"style":"短袖上衣","layer":"上装","color":"白色"}]}"#]
-        let pending = await client.recognizeLook(imageData: image)
+        let pending = await fallbackLook()
         XCTAssertEqual(pending?.slots.map(\.layer), ["bottom",""])
         XCTAssertEqual(pending?.possibleOmissions, false)
         XCTAssertEqual(Capture.requestCount, 11)
@@ -707,7 +821,7 @@ final class V221Tests: XCTestCase {
         let inner = #"{"slots":[{"layer":"inner","style":"T恤","color":"白色"}]}"#
         Capture.requestCount = 0
         Capture.replies = [open, inner]
-        let layered = await client.recognizeLook(imageData: image)
+        let layered = await fallbackLook()
         XCTAssertEqual(layered?.slots.map(\.styleType), ["开衫","T恤"])
         XCTAssertEqual(Capture.requestCount, 2)
         try checkRequest("glm-4v-flash", prompt: VisionPrompt.missingInner)
@@ -849,11 +963,15 @@ final class V221Tests: XCTestCase {
         XCTAssertNil(timedOut)
         XCTAssertEqual(client.lastFailureStage, .timeout)
         XCTAssertEqual(Capture.requestCount, 3)
+        let batch = try XCTUnwrap(PhotoDeleteBatch(images:[image],items:[],service:client))
+        await batch.run()
+        XCTAssertEqual(batch.states,[.failed(.timeout)])
+        XCTAssertEqual(Capture.requestCount,5)
         Capture.timeout = false
         Capture.status = 429
         let throttled = await client.recognizeMulti(imageData: image)
         XCTAssertNil(throttled)
-        XCTAssertEqual(Capture.requestCount, 4)
+        XCTAssertEqual(Capture.requestCount, 6)
         Capture.status = 200
         Capture.choice = #"{"match":2}"#
         let confirmed = await client.confirmPhoto(jpeg: image, ids: ["a", "b"])
@@ -879,7 +997,7 @@ final class V221Tests: XCTestCase {
         Capture.replies = [pair, "{}", "[]"]
         let total = await client.wardrobePieceCount(image)
         XCTAssertEqual(total, 2)
-        try checkRequest("glm-4v-flash", prompt: VisionPrompt.multi)
+        try checkRequest("glm-4v-flash", prompt: VisionPrompt.count)
         let badCount = await client.wardrobePieceCount(image)
         let emptyCount = await client.wardrobePieceCount(image)
         XCTAssertNil(badCount)
@@ -921,6 +1039,17 @@ final class V221Tests: XCTestCase {
             _ = await other.recognizeMulti(imageData: image)
             XCTAssertEqual(legacyLook?.possibleOmissions, false)
             XCTAssertEqual(Capture.requestCount, 2)
+            for raw in [#"{"pieces":[{"style":"衬衫","layer":"inner","color_name":["白色"],"color_hex":["ffffff"]}]}"#,
+                        #"{"pieces":[{"style":"衬衫","layer":"inner"}]}"#,
+                        #"{{"pieces":[{"style":"衬衫","layer":"inner","color":"白色"}]}}"#] {
+                Capture.choice = raw
+                let single = await other.recognizeSingle(imageData:image)
+                let multi = await other.recognizeMulti(imageData:image)
+                let look = await other.recognizeLook(imageData:image)
+                XCTAssertNil(single)
+                XCTAssertNil(multi)
+                XCTAssertNil(look)
+            }
             for coat in [#"{"style":"大衣","layer":"outer","color":"黑色","bbox":[0,0,400,1000]}"#,
                          #"{"style":"大衣","layer":"上衣","color":"黑色","bbox":[0,0,0.4,1]}"#] {
                 Capture.choice = #"[\#(coat),{"style":"牛仔裤","layer":"bottom","color":"黑色","bbox":[0.5,0,0.5,1]}]"#

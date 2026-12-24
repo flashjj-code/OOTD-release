@@ -158,7 +158,7 @@
 - 每条用例步骤截图预算 **5 张**（`capture`，同 label 去重）；关键证据（失败弹框、风格建议、列表刷新、末槽删除、相似款展开、去边预览、手填回读、拆分失败/重开、保存失败/重试等）走 `captureEvidence`，不计入 5 张预算。
 - 失败诊断截图（`forceCapture`）不受预算限制；`captureInteractionFailure` 同时把元素与可访问性树打到 stdout 并附 `.txt`/`.txt` 附件，便于从日志定位。
 - U1/U2 的连线 2.5s 消失断言窗口内**不截图**（截图耗时会影响计时）；证据截图取自入库 sheet 顶文案、去边预览与结果页。
-- 导出脚本 `ios/scripts/export-acceptance-shots.py` 的路径前缀同时接受 `S`（原剧本）、`D`（原细节）与 `U`（V2.3 新增 U1–U15），附件名 `<path>-<三位序号>-<label>` 的 label 只用小写字母/数字/连字符。
+- `ios/scripts/export-acceptance-shots.py` 导出所有符合 `<路径>-<三位序号>-<标签>` 的 PNG 附件，路径和标签使用英文字母、数字和连字符。S、D、U 及 BatchMoreAnchor、RetryAnchor 等沿用 `<路径>/<三位序号>-<标签>.png`。两条混合导入用例写入 `BatchImport/<用例名>/`，避免同名覆盖。没有命名截图时导出失败。可用 `--self-test` 自检。
 
 ## V2.3 验收失败修复（CI run 50074899355 / 快照 3b63975；分支 `fix/v23-acceptance-4`）
 

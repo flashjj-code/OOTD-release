@@ -62,7 +62,7 @@ struct PhotoDeleteFlow: View {
     private func initialRoute() -> Route {
         let service = visionService()
         #if DEBUG && targetEnvironment(simulator)
-        if ["batch-delete", "batch-anchor", "batch-scroll"].contains(AcceptanceFixture.scenario ?? ""), let service { return .manual(service) }
+        if ["batch-delete", "batch-anchor", "batch-more-anchor", "batch-scroll"].contains(AcceptanceFixture.scenario ?? ""), let service { return .manual(service) }
         #endif
         guard let cloud = service as? CloudVisionClient, cloud.usesPresetRouting else { return .legacy(service) }
         return .manual(cloud)
