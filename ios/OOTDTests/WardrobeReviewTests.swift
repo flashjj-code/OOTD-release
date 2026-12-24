@@ -616,6 +616,31 @@ final class WardrobeReviewTests: XCTestCase {
         for name in ["灰蓝","灰蓝色","红棕色","玫瑰粉","雾霾蓝","奶油白","米灰","黄绿","玫瑰金","藏青色","香芋紫","粉红","light blue","#ff0000","未知"] {
             XCTAssertEqual(ColorEngine.single(name:name,hex:"#5c4031").name,name)
         }
+        // 紧挨着的颜色最多两种合成一种，第三种起只取第一种；带图案时两种也只取第一种。
+        for (name,color) in [
+            ("黑灰红","黑色"),("黑灰蓝","黑色"),("黑棕黄","黑色"),("黄棕蓝橙","黄色"),("黑棕红三色","黑色"),
+            ("蓝灰绿","牛仔蓝"),("黑金红","黑色"),("黑灰格子","黑色"),("黑金条纹","黑色"),("白金拼色","白色")
+        ] {
+            for keep in [false,true] {
+                XCTAssertEqual(ColorEngine.single(name:name,hex:"#5c4031",keepUnsure:keep).name,color,name)
+            }
+        }
+        // 本身是一种颜色：名称和色值都不动。
+        for (name,hex) in [
+            ("青花蓝","#2a4b8d"),("青花蓝色","#2a4b8d"),("蓝白色","#eef4fb"),("黑咖啡色","#3b2a20"),("黑巧克力色","#3a2620"),
+            ("白金色","#e5dcc5"),("白咖啡色","#c9b298"),("黑金","#2b2620"),("白银色","#d5d8dc"),("玫瑰白金","#e6d2c8"),
+            ("金盏花黄","#f2a900"),("黑加仑紫","#4b2a4f"),("灰绿色","#8a9a86")
+        ] {
+            for keep in [false,true] {
+                let value = ColorEngine.single(name:name,hex:hex,keepUnsure:keep)
+                XCTAssertEqual(value.name,name)
+                XCTAssertEqual(value.hex,hex,name)
+            }
+        }
+        // 近乎纯白的「蓝白」分不清是浅蓝还是两种颜色：新识别取一种，已存的保持原样。
+        XCTAssertEqual(ColorEngine.single(name:"蓝白",hex:"#fbfaf7").name,"牛仔蓝")
+        XCTAssertEqual(ColorEngine.single(name:"蓝白",hex:"#fbfaf7",keepUnsure:true).name,"蓝白")
+        XCTAssertEqual(ColorEngine.single(name:"蓝白条纹",hex:"#fbfaf7",keepUnsure:true).name,"牛仔蓝")
         // 只说「彩色」时按色值取最近的预设色。
         XCTAssertEqual(ColorEngine.single(name:"彩色",hex:"#2a3854").name,"藏青色")
         // 色值属于另一种颜色时换成该色参考值。

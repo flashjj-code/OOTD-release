@@ -75,24 +75,24 @@ final class LocalStore {
         return store
     }
 
-    /// 旧版本存下的多色名一次性收敛成单一颜色。
+    /// 旧版本存下的多色名一次性收敛成单一颜色。只改名称和对应预设色，原色值不动；拿不准的名称保持原样。
     func simplifyColors() throws {
         let items = try fetchItemsOrThrow(), looks = fetchLooks(), trash = try fetchTrash()
         func plain(_ name: String, _ hex: String) -> ColorValue? {
-            ColorEngine.single(name: name, hex: hex).name == name ? nil : try? colorValue(name: name, hex: hex)
+            ColorEngine.single(name: name, hex: hex, keepUnsure: true).name == name ? nil : try? colorValue(name: name, hex: hex)
         }
         try transaction {
             for row in items {
                 guard let color = plain(row.colorName, row.colorHex) else { continue }
-                (row.colorName, row.colorHex, row.mappedPresetColor) = (color.colorName, color.colorHex, color.mappedPresetColor)
+                (row.colorName, row.mappedPresetColor) = (color.colorName, color.mappedPresetColor)
             }
             for row in trash {
                 guard let color = plain(row.colorName, row.colorHex) else { continue }
-                (row.colorName, row.colorHex, row.mappedPresetColor) = (color.colorName, color.colorHex, color.mappedPresetColor)
+                (row.colorName, row.mappedPresetColor) = (color.colorName, color.mappedPresetColor)
             }
             for row in looks.flatMap(\.slots) {
                 guard let color = plain(row.colorName, row.colorHex) else { continue }
-                (row.colorName, row.colorHex, row.mappedPresetColor) = (color.colorName, color.colorHex, color.mappedPresetColor)
+                (row.colorName, row.mappedPresetColor) = (color.colorName, color.mappedPresetColor)
             }
         }
     }
@@ -1318,7 +1318,7 @@ final class LocalStore {
     }
 
     private func colorValue(name: String, hex: String) throws -> ColorValue {
-        let color = ColorEngine.single(name: trimmed(name), hex: hex.isEmpty ? nil : hex)
+        let color = ColorEngine.single(name: trimmed(name), hex: hex.isEmpty ? nil : hex, keepUnsure: true)
         do {
             return try ColorEngine.color(name: color.name, hex: color.hex)
         } catch {

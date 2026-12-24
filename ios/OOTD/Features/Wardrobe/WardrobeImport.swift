@@ -53,12 +53,11 @@ final class ImportPhoto: Identifiable {
         phase = old.phase
         userSplit = old.userSplit
         splitReady = old.splitReady
-        // 打开拆分页时才数出来的框留着，下次不用重画。
-        if !old.boxes.isEmpty || old.expected > 0 {
-            expected = old.expected
-            initialBoxCount = old.initialBoxCount
-            boxes = old.boxes
-        }
+        // 进来时还没数过件数的，换成本机数出的框，临时画的不留。
+        let counted = !old.boxes.isEmpty || old.expected > 0
+        boxes = counted ? old.boxes : (review?.detected ?? []).map { Self.piece(box:$0) }
+        expected = counted ? old.expected : boxes.count
+        initialBoxCount = counted ? old.initialBoxCount : boxes.count
         failedKeys = old.failedKeys
         dirty = old.dirty
         manualFields = old.manualFields

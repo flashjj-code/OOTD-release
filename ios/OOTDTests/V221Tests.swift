@@ -244,6 +244,29 @@ final class V221Tests: XCTestCase {
         XCTAssertFalse(model.busy)
         XCTAssertEqual(service.singles + service.multis,0)
 
+        // 原来没数过件数：换回本机数出的框，临时画的不留。
+        await photo.review?.prepare()
+        photo.split = false
+        photo.phase = .failed
+        photo.boxes = []
+        photo.expected = 0
+        photo.initialBoxCount = 0
+        model.editSplit(photo)
+        photo.boxes = [box,ImportPhoto.piece(box:CGRect(x:0,y:0,width:0.5,height:0.5))]
+        model.cancelSplit(photo)
+        XCTAssertEqual(photo.boxes.map(\.bbox),[[0,0,1,1]])
+        XCTAssertEqual(photo.expected,1)
+        photo.review = WardrobeReview(image:Data([1]),service:service,detect:{ _ in [] },recount:nil)
+        await photo.review?.prepare()
+        photo.boxes = []
+        photo.expected = 0
+        photo.phase = .failed
+        model.editSplit(photo)
+        photo.boxes = [box]
+        model.cancelSplit(photo)
+        XCTAssertTrue(photo.boxes.isEmpty)
+        XCTAssertEqual(service.singles + service.multis,0)
+
         // 「一图多件」「重新拆分」进来时返回不变。
         showSplit(photo)
         photo.phase = .pending

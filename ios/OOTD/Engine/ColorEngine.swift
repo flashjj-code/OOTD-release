@@ -393,9 +393,10 @@ enum ColorEngine {
     /// 可单独成色、又不能按单字拆开的词。
     private static let hueWords: [String] = {
         let names = orderedPalette.map(\.name) + aliases.keys + [
-            "紫罗兰", "玫瑰", "薄荷", "橄榄", "咖啡", "焦糖", "巧克力", "驼", "杏", "栗",
+            "紫罗兰", "玫瑰", "薄荷", "橄榄", "青花", "黑加仑", "咖啡", "焦糖", "巧克力", "驼", "杏", "栗",
         ]
-        let words = names.map { $0.count > 1 && $0.hasSuffix("色") ? String($0.dropLast()) : $0 }
+        // 灰绿是灰和绿两种合成，留给逐字拆分去数。
+        let words = names.filter { !$0.hasPrefix("灰绿") }.map { $0.count > 1 && $0.hasSuffix("色") ? String($0.dropLast()) : $0 }
         return Set(words.filter { word in
             (word.count > 1 && word.unicodeScalars.allSatisfy { $0.value > 127 }) || ["驼", "杏", "栗"].contains(word)
         }).sorted { ($0.count, $0) > ($1.count, $1) }
@@ -407,6 +408,26 @@ enum ColorEngine {
     private static let shades = ["灰白": "浅灰色", "银白": "银色", "灰黑": "深灰色", "黑灰": "深灰色",
                                  "蓝黑": "藏青色", "棕黑": "深棕色", "黑棕": "深棕色"]
 
+    /// 只修饰后面的颜色，不算一种颜色。
+    private static let modifiers: Set<String> = ["紫罗兰", "玫瑰", "薄荷", "橄榄", "青花", "黑加仑"]
+
+    /// 黑、白接这几个词是一种颜色，例如黑咖啡色、白金色、白银色。
+    private static func isOneColor(_ a: String, _ b: String) -> Bool {
+        (a.hasSuffix("黑") || a.hasSuffix("白")) && ["咖啡", "巧克力", "金"].contains(b) || a == "白" && b == "银"
+    }
+
+    /// 「蓝白」可能是一种极浅的蓝，也可能是蓝白两色。色值是带色调的浅色时按一种颜色算。
+    /// `keepUnsure` 时，浅得或深得看不出是哪种情况的也算。
+    private static func isTint(_ a: String, _ b: String, hex: String?, keepUnsure: Bool) -> Bool {
+        guard let hex, rgb(hex) != nil else { return false }
+        let value = lab(hex: hex), chroma = (value.a * value.a + value.b * value.b).squareRoot()
+        for (tone, other) in [(a, b), (b, a)] where other.contains(where: "红黄蓝绿紫橙橘棕褐青粉".contains) && !other.contains("黑") && !other.contains("白") {
+            if tone == "白", value.l >= 80, keepUnsure || chroma >= 2 { return true }
+            if tone == "黑", value.l <= 25, keepUnsure { return true }
+        }
+        return false
+    }
+
     private static func blends(_ a: Character, _ b: Character, patterned: Bool) -> Bool {
         let pair = String([a, b])
         if patterned { return fixedPairs.contains(pair) }
@@ -416,8 +437,9 @@ enum ColorEngine {
     }
 
     /// 多色名（黑白、红黑白三色、蓝白条纹、彩色……）收敛成排在最前的一种颜色，灰蓝、红棕这类单一颜色原样返回。
-    /// 色值与选中颜色差得远时换成该色参考值。
-    static func single(name: String, hex: String? = nil) -> (name: String, hex: String?) {
+    /// 紧挨着的颜色最多算两种合成一种，出现第三种就只取第一种。色值与选中颜色差得远时换成该色参考值。
+    /// 用户已存或手填的颜色传 `keepUnsure`，拿不准是几种颜色时保持原样。
+    static func single(name: String, hex: String? = nil, keepUnsure: Bool = false) -> (name: String, hex: String?) {
         let text = squashWhitespace(name)
         guard !text.isEmpty, palette[text] == nil, aliasIndex[text.lowercased()] == nil else { return (name, hex) }
         func settle(_ found: String) -> (name: String, hex: String?) {
@@ -437,6 +459,8 @@ enum ColorEngine {
         let plain = text.replacingOccurrences(of: pattern, with: "+", options: .regularExpression)
 
         var found = [String]()
+        var units = [String]()  // 最后一个颜色由哪几种合成
+        let bottom = text.contains("底")
         var joined = true      // 与前一个颜色紧挨着
         var separated = false  // 与前一个颜色之间有明确的分隔
         var rest = plain[...]
@@ -444,19 +468,40 @@ enum ColorEngine {
             let word = hueWords.first(where: rest.hasPrefix) ?? (hues.contains(first) ? String(first) : nil)
             guard let word else {
                 joined = false
-                if first == "色" || "、,，/／;；|+&和与及配拼撞搭加上下内外里底身边字花（）()-".contains(first) { separated = true }
+                // 「花」只在「白底蓝花」里隔开两种颜色，「青花蓝」「金盏花黄」不隔。
+                if first == "色" || "、,，/／;；|+&和与及配拼撞搭加上下内外里底身边字（）()-".contains(first) || (first == "花" && bottom) {
+                    separated = true
+                }
                 rest = rest.dropFirst()
                 continue
             }
             if let last = found.last, joined {
                 let noun = !hues.contains(last.last!) && !(["驼", "杏", "卡其", "咖啡", "焦糖"].contains(last) && "黑白".contains(word))
                 let whole = String((last + word).suffix(2))
-                if noun || shades[last + word] != nil || (word.count <= 2 && !shades.keys.contains(whole) &&
-                    last.count + word.count <= 4 && blends(last.last!, word.first(where: hues.contains) ?? word.first!, patterned: patterned)) {
+                var merges = noun
+                if !merges, !patterned {
+                    merges = shades[last + word] != nil || isOneColor(last, word)
+                    if !merges, found.count == 1, rest.prefix(while: { $0 != "色" }).count == word.count {
+                        merges = isTint(last, word, hex: hex, keepUnsure: keepUnsure)
+                    }
+                }
+                if !merges, word.count <= 2, last.count + word.count <= 4, !shades.keys.contains(whole) {
+                    merges = blends(last.last!, word.first(where: hues.contains) ?? word.first!, patterned: patterned)
+                }
+                if units.count > 1 {
+                    found[found.count - 1] = units[0]
+                    found.append(word)
+                    units = [word]
+                } else if merges {
                     found[found.count - 1] = last + word
-                } else { found.append(word) }
+                    units = modifiers.contains(last) ? [last + word] : [last, word]
+                } else {
+                    found.append(word)
+                    units = [word]
+                }
             } else if found.isEmpty || separated {
                 found.append(word)
+                units = [word]
             }
             joined = true
             separated = false

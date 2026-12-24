@@ -59,6 +59,9 @@ final class Version21Tests: XCTestCase {
             context.fill(CGRect(x: 0, y: 0, width: 20, height: 20))
         }
         XCTAssertNil(FlatlayExporter.render(items, ["inner": tile]))
+        // 有图读不出时不能导出，预览照常排其余衣物。
+        XCTAssertEqual(FlatlayExporter.layout(items, ["inner": tile])?.boxes.keys.sorted(), ["inner"])
+        XCTAssertNil(FlatlayExporter.layout(items, [:]))
         let images = Dictionary(uniqueKeysWithValues: layers.map { ($0, tile) })
         let layout = try XCTUnwrap(FlatlayExporter.layout(items, images))
         XCTAssertEqual(Set(layout.boxes.keys), Set(layers))

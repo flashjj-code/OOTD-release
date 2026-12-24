@@ -940,7 +940,18 @@ final class AIScenarioTests: XCTestCase {
     }
 
     @MainActor func testFTrip() async throws {
-        try await scenario { _, _ in
+        try await scenario { store, _ in
+            // 场景里 A、B 共用一张照片，打包会按同一件合并。这里要看两件衣服，给 B 换一张不同的照片。
+            let other = syntheticJPEG(width: 120, height: 160) { context in
+                UIColor.white.setFill()
+                context.fill(CGRect(x: 0, y: 0, width: 120, height: 160))
+                UIColor.black.setFill()
+                context.fill(CGRect(x: 30, y: 20, width: 60, height: 120))
+            }
+            let second = try XCTUnwrap(store.item(id: "B"))
+            for path in [second.originalImagePath, second.previewImagePath, second.thumbImagePath] {
+                try other.write(to: store.media.url(for: path))
+            }
             var trip = OOTDPlanTripIntent()
             for nights in [0, 15] {
                 trip.nights = nights

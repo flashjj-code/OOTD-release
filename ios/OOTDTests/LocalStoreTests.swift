@@ -105,10 +105,24 @@ final class LocalStoreTests: XCTestCase {
         (row.colorName, row.colorHex, row.mappedPresetColor) = ("红黑白三色", "#fbfaf7", nil)
         let slot = try XCTUnwrap(try store.context.fetch(FetchDescriptor<LookSlotEntity>()).first)
         (slot.colorName, slot.colorHex, slot.mappedPresetColor) = ("黑白", "#26262a", nil)
+        // 本身是一种颜色或拿不准的，名称和色值都不能动。
+        let kept = [("item-c", "青花蓝", "#2a4b8d"), ("item-d", "蓝白色", "#eef4fb"), ("item-e", "白金色", "#e5dcc5"),
+                    ("item-f", "蓝白", "#fbfaf7"), ("item-g", "黑咖啡色", "#3b2a20")]
+        for (id, _, _) in kept { try store.insertItem(itemDraft(id: id)) }
+        for row in try store.context.fetch(FetchDescriptor<WardrobeItemEntity>()) {
+            guard let value = kept.first(where: { $0.0 == row.id }) else { continue }
+            (row.colorName, row.colorHex, row.mappedPresetColor) = (value.1, value.2, nil)
+        }
         try store.context.save()
         let old = store.exportSnapshot().data
 
         func check(_ store: LocalStore) {
+            for (id, name, hex) in kept {
+                XCTAssertEqual(store.item(id: id)?.colorName, name)
+                XCTAssertEqual(store.item(id: id)?.colorHex, hex)
+            }
+            // 名称收敛时也不覆盖原色值。
+            XCTAssertEqual(store.item(id: "item-a")?.colorHex, "#fbfaf7")
             XCTAssertEqual(store.item(id: "item-a")?.colorName, "酒红色")
             XCTAssertEqual(store.item(id: "item-a")?.mappedPresetColor, "酒红色")
             XCTAssertEqual(store.item(id: "item-b")?.colorName, "雾霾蓝")

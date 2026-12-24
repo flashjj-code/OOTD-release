@@ -77,6 +77,7 @@ enum FlatlayExporter {
         return UIImage(cgImage: cut, scale: image.scale, orientation: image.imageOrientation)
     }
 
+    /// 读不出图的不排，预览照常显示其余衣物。能否导出由 `render` 和调用方判断。
     static func layout(_ items: [Garment], _ images: [String: UIImage]) -> FlatlayLayout? {
         let pieces = items.compactMap { item -> FlatlayLayout.Piece? in
             guard let image = images[item.selfKey] else { return nil }
@@ -85,7 +86,7 @@ enum FlatlayExporter {
                          kind: FlatlayKind.of(style: name.isEmpty ? raw : name, layer: ClothingGroup.position(item)),
                          width: Double(image.size.width), height: Double(image.size.height))
         }
-        return pieces.count == items.count ? FlatlayLayout(pieces) : nil
+        return FlatlayLayout(pieces)
     }
 
     @MainActor static func render(_ layout: FlatlayLayout, _ images: [String: UIImage]) -> Data? {
@@ -96,7 +97,8 @@ enum FlatlayExporter {
     }
 
     @MainActor static func render(_ items: [Garment], _ images: [String: UIImage]) -> Data? {
-        layout(items, images).flatMap { render($0, images) }
+        guard items.allSatisfy({ images[$0.selfKey] != nil }) else { return nil }
+        return layout(items, images).flatMap { render($0, images) }
     }
 
     @MainActor static func render(_ matches: [Match], _ images: [String: UIImage]) -> Data? {

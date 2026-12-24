@@ -625,14 +625,14 @@ private struct TripBoard: View {
     func load() async {
         images = await FlatlayExporter.preload(items, catalog: book)
         layout = FlatlayExporter.layout(items, images)
-        outcome = layout == nil ? .failed : nil
+        outcome = images.count == items.count ? nil : .failed
     }
 
     @MainActor func save() async {
         busy = true
         defer { busy = false }
-        if layout == nil { await load() }
-        guard let layout, let png = FlatlayExporter.render(layout, images) else { outcome = .failed; return }
+        if images.count != items.count { await load() }
+        guard images.count == items.count, let layout, let png = FlatlayExporter.render(layout, images) else { outcome = .failed; return }
         outcome = await FlatlayExporter.save(png)
         if outcome == .saved {
             outcome = nil
