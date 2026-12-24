@@ -1,5 +1,6 @@
 import XCTest
 import Foundation
+import UIKit
 @testable import OOTD
 
 private actor ReviewFixture: VisionService {
@@ -76,10 +77,14 @@ final class WardrobeReviewTests: XCTestCase {
         let client = CloudVisionClient(config:VisionConfig(enabled:true,provider:preset.id,baseURL:preset.baseURL,
                                                            model:preset.model,apiKey:"test"),
                                        session:URLSession(configuration:configuration))
+        // 真实客户端发请求前会解码图片，须用合法 JPEG。
+        let image = UIGraphicsImageRenderer(size:CGSize(width:60,height:80)).jpegData(withCompressionQuality:0.8) {
+            $0.fill(CGRect(x:0,y:0,width:60,height:80))
+        }
         for (tie, warning) in [("腰带",false),("帽子",true),("牛仔裤",true)] {
             TieReplies.tie = tie
             TieReplies.calls = 0
-            let review = WardrobeReview(image:Data([1]),service:client,
+            let review = WardrobeReview(image:image,service:client,
                                         detect:{ _ in [CGRect(x:0,y:0,width:1,height:1)] },
                                         delay:.zero,counter:client,recount:nil)
             await review.recognize()
