@@ -59,6 +59,18 @@ struct BatchPosition {
     }
 }
 
+/// 清单已显示却找不到外层滚动视图时，只等半秒就放行，宁可不保位也要显示结果。
+struct BatchWait {
+    private var since: ContinuousClock.Instant?
+
+    mutating func expired(missing: Bool, at now: ContinuousClock.Instant) -> Bool {
+        guard missing else { since = nil; return false }
+        let start = since ?? now
+        since = start
+        return now - start >= .milliseconds(500)
+    }
+}
+
 enum SplitLayout {
     // 初稿框数 − 当前框数 − 已保存数 = 删掉的原框 − 仍保留或已存的新框。
     static func remaining(expected: Int, initial: Int, boxes: Int, saved: Int) -> Int {

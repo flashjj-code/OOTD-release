@@ -6,15 +6,13 @@ enum PhotoCandidateRanking {
         let item: WardrobeItem
         let score: Int
         let nameSimilarity: Double
-        let exactOuterwear: Bool
     }
 
     private static let upper: Set<String> = ["outer", "mid", "inner"]
 
-    // 先识别整件和复合词。只用于手选排序，不改变原衣橱数据或旧自动匹配。
-    private static func family(_ style: String, preset: Bool) -> String? {
-        let name = localizedStyle(style, preset: preset)
-        if preset && RecognizedLook.coverall(name) { return "jumpsuit" }
+    // 其他服务沿用的旧分类。只用于手选排序，不改变原衣橱数据或旧自动匹配。
+    private static func family(_ style: String) -> String? {
+        let name = localizedStyle(style, preset: false)
         for (key, terms) in [
             ("dress","连衣裙 衬衫裙 长袍 连身裙 背带裙 吊带裙 礼服裙"),
             ("jumpsuit","连身裤 连体裤 背带裤"),
@@ -27,9 +25,6 @@ enum PhotoCandidateRanking {
         ] {
             if terms.split(separator:" ").contains(where:{ name.hasSuffix(String($0)) }) { return key }
         }
-        if preset && ["外套","外衣","风衣","雨衣","冲锋衣","大衣","皮衣","防晒衣","茄克"].contains(where:name.hasSuffix) {
-            return "coat"
-        }
         return nil
     }
 
@@ -39,7 +34,7 @@ enum PhotoCandidateRanking {
         case "backpack","carry","bag": return "bag"
         case "skirt","pants": return "bottom"
         case "dress","jumpsuit": return family
-        case "shirt","sweater","tee","jacket","coat": return "top"
+        case "shirt","sweater","tee","jacket": return "top"
         default: return nil
         }
     }
@@ -57,25 +52,177 @@ enum PhotoCandidateRanking {
         return domains.count == 1 ? domains.first : nil
     }
 
+    // MARK: - 默认智谱：先按品类分档，档内比款名、颜色和层
+
+    private static let aliases = [("马球衫","POLO衫"),("T恤衫","T恤"),("体恤","T恤"),("衬衣","衬衫"),
+                                  ("茄克","夹克"),("皮革夹克","皮夹克"),("皮衣","皮夹克")]
+
+    private static func canonical(_ style: String) -> String {
+        let name = localizedStyle(style, cleanMixed: true).uppercased().filter { !$0.isWhitespace }
+            .replacingOccurrences(of:"[（(][^()（）]*[）)]$",with:"",options:.regularExpression)
+        return aliases.reduce(name) { $0.replacingOccurrences(of:$1.0,with:$1.1) }
+    }
+
+    private static func core(_ name: String) -> String {
+        let plain = name.replacingOccurrences(of:"圆领|短袖|基础款?|经典|日常|简约|宽松|修身",with:"",options:.regularExpression)
+        return plain.isEmpty ? name : plain
+    }
+
+    /// 顺序即优先级：先整件，再按末尾品类归类。`name` 须先归一。
+    private static func kind(_ name: String) -> String? {
+        func ends(_ terms: String) -> Bool { terms.split(separator:" ").contains { name.hasSuffix(String($0)) } }
+        func has(_ terms: String) -> Bool { terms.split(separator:" ").contains { name.contains(String($0)) } }
+        if ends("泳衣 睡衣 睡袍 内衣 文胸") { return "underwear" }
+        if ends("长袍 旗袍") || (RecognizedLook.onePiece(name) && ends("裙 裙子 DRESS")) { return "dress" }
+        if RecognizedLook.onePiece(name) || (has("背带 连体 连身") && ends("裤 裤子 衣 服 工装")) { return "jumpsuit" }
+        if ends("裙 裙子") { return "skirt" }
+        if ends("裤 裤子") { return "pants" }
+        if ends("靴 靴子") { return "boots" }
+        if ends("鞋 鞋子 凉拖 人字拖 一脚蹬 玛丽珍") { return "shoes" }
+        if ends("背包 双肩包 书包 背囊") { return "backpack" }
+        if ends("手提包 托特包 托特 手袋 手提袋 购物袋 帆布袋 草编包 编织包 帆布包") { return "carry" }
+        if ends("包 包袋") { return "bag" }
+        if ends("马甲 背心 坎肩 吊带 吊带衫") || (has("无袖") && ends("衫 上衣 毛衣 T恤")) { return "vest" }
+        if ends("POLO衫 POLO") { return "polo" }
+        if ends("衬衫 罩衫 雪纺衫 衬衫式外套 衬衫外套") { return "shirt" }
+        if has("开衫") || (has("开襟") && ends("衫 毛衣")) || ends("针织外套") { return "cardigan" }
+        if ends("卫衣 连帽衫 运动衫") { return "hoodie" }
+        if ends("毛衣 针织衫 套头衫 毛衫 羊绒衫 线衫 高领衫 针织上衣 针织短袖 短袖针织 针织") { return "sweater" }
+        if has("西装 西服") { return "blazer" }
+        if ends("夹克 棉服 棉衣 棉袄 羽绒服") || (has("皮 机车 牛仔 绗缝 棉 羽绒 工装") && ends("外套")) { return "jacket" }
+        if ends("外套 外衣 风衣 雨衣 冲锋衣 大衣 防晒衣 皮草 披风 斗篷") { return "coat" }
+        if ends("T恤 圆领T 短袖 长袖 短袖上衣 长袖上衣 打底衫 短袖圆领 长袖圆领") { return "tee" }
+        return nil
+    }
+
+    private static func accessory(_ name: String) -> String {
+        if ["发箍","发带","发夹"].contains(where:name.hasSuffix) { return "hair" }
+        return WardrobeCount.pairKind(name) ?? MatcherEngine.accessoryGroup(name)
+    }
+
+    private static func area(_ kind: String?, layers: [String]) -> String? {
+        switch kind {
+        case "boots","shoes": return "shoes"
+        case "backpack","carry","bag": return "bag"
+        case "skirt","pants": return "bottom"
+        case "dress","jumpsuit": return "onePiece"
+        case nil:
+            let values = Set(layers.map { upper.contains($0) ? "top" : $0 })
+            return values.count == 1 ? values.first : nil
+        default: return "top"
+        }
+    }
+
+    // 同一件常被叫成相邻品类，排在同品类之后、其他品类之前。
+    private static let nearby: [Set<String>] = [
+        ["jacket","coat","blazer"], ["cardigan","sweater"], ["cardigan","vest"], ["cardigan","coat"], ["cardigan","jacket"],
+        ["cardigan","blazer"], ["hoodie","coat"], ["hoodie","jacket"], ["hoodie","sweater"], ["shirt","jacket"], ["shirt","polo"],
+        ["tee","polo"], ["tee","sweater"], ["tee","vest"], ["vest","jacket"], ["dress","skirt"], ["jumpsuit","pants"],
+        ["boots","shoes"], ["backpack","carry","bag"]
+    ]
+
+    /// 颜色接近程度，0 到 1。名称对不上时比参考色值，浅蓝与青这类邻近色仍能得分。
+    private struct Shade {
+        let name: String, preset: String?, groups: Set<String>, hexes: [String]
+        init(_ name: String, _ hex: String) {
+            self.name = name
+            preset = ColorEngine.presetName(name)
+            groups = colorGroups(name, hex:hex)
+            // 自定义色名的色值可能是补出来的，有参考色时以色名为准。
+            hexes = visionReferenceHex(name).map { [$0] } ?? (ColorEngine.rgb(hex) == nil ? [] : [hex])
+        }
+        func closeness(_ other: Shade) -> Double {
+            if !name.isEmpty, name == other.name { return 1 }
+            let distance = hexes.flatMap { a in other.hexes.map { ColorEngine.ciede2000(a,$0) } }.min()
+            let near = distance.map { max(0, 1 - $0 / 45) } ?? 0
+            if !groups.isDisjoint(with:other.groups) { return max(0.8, near) }
+            let mixed = ColorEngine.alternatives.contains { pair in
+                pair.contains(preset ?? "") && pair.contains(other.preset ?? "")
+            }
+            return mixed ? max(0.6, near) : near
+        }
+    }
+
+    private static func presetRank(_ piece: RecognizedPiece, items: [WardrobeItem], rawColor: String) -> [Entry] {
+        let name = canonical(piece.styleType), kind = kind(name)
+        let shade = Shade(piece.colorName.isEmpty ? rawColor : piece.colorName, piece.colorHex)
+        let layers = EngineLayers.normalize(piece.layers)
+        guard !name.isEmpty || !shade.groups.isEmpty,
+              !layers.isEmpty || kind == "dress" || kind == "jumpsuit" else { return [] }
+        func domain(_ area: String?) -> String? {
+            area.map { ["top","bottom","onePiece"].contains($0) ? "clothing" : $0 }
+        }
+        func sectionOf(_ area: String?, _ layers: [String]) -> String? {
+            let all = Set(layers.map { upper.contains($0) || $0 == "bottom" ? "clothing" : $0 })
+            return domain(area) ?? (all.count == 1 ? all.first : nil)
+        }
+        let area = area(kind,layers:layers)
+        guard let section = sectionOf(area,layers) else { return [] }
+        let plain = core(name)
+        // 衣橱里同名同色很多，每种写法只解析一次。
+        var styles = [String:(name:String, core:String, kind:String?)]()
+        var shades = [String:Shade]()
+        let ranked = items.compactMap { item -> (entry:Entry,tier:Int)? in
+            let parsed = styles[item.styleType] ?? {
+                let name = canonical(item.styleType)
+                return (name, core(name), Self.kind(name))
+            }()
+            styles[item.styleType] = parsed
+            let other = parsed.name, otherKind = parsed.kind
+            let otherArea = Self.area(otherKind,layers:item.layers)
+            guard sectionOf(otherArea,item.layers) == section else { return nil }
+            let exact = !name.isEmpty && name == other
+            // 领型、袖长、「经典」等修饰词常被漏写，去掉后相同也算相近。
+            let similar = max(similarity(name,other), 0.9 * similarity(plain,parsed.core))
+            let tint = shades[item.colorName + item.colorHex] ?? Shade(item.colorName,item.colorHex)
+            shades[item.colorName + item.colorHex] = tint
+            let color = shade.closeness(tint)
+            let tier: Int
+            if section == "accessory" {
+                tier = exact || accessory(name) == accessory(other) ? 1 : 4
+            } else if exact && (color >= 0.8 || outerwear.contains(kind ?? "")) {
+                tier = 0
+            } else if exact || (kind != nil && kind == otherKind) {
+                tier = 1
+            } else if let kind, let otherKind, nearby.contains(where:{ $0.contains(kind) && $0.contains(otherKind) }) {
+                tier = 2
+            } else {
+                tier = area != nil && area == otherArea ? 3 : 4
+            }
+            let score = (exact ? nameWeight : similar * nameWeight * 0.7) + color * colorWeight
+                + (Set(layers).isDisjoint(with:item.layers) ? 0 : layerWeight)
+            return (Entry(item:item,score:Int((score * 10).rounded()),nameSimilarity:similar),tier)
+        }
+        return ranked.sorted { a, b in
+            if a.tier != b.tier { return a.tier < b.tier }
+            if a.entry.score != b.entry.score { return a.entry.score > b.entry.score }
+            if a.entry.nameSimilarity != b.entry.nameSimilarity { return a.entry.nameSimilarity > b.entry.nameSimilarity }
+            return a.entry.item.createdAt > b.entry.item.createdAt
+        }.map(\.entry)
+    }
+
+    private static let outerwear: Set<String> = ["jacket","coat","blazer"]
+    private static let nameWeight = 30.0
+    private static let colorWeight = 50.0
+    private static let layerWeight = 5.0
+
     static func rank(_ piece: RecognizedPiece, items: [WardrobeItem], rawColor: String = "", preset: Bool = true) -> [Entry] {
+        if preset { return presetRank(piece, items: items, rawColor: rawColor) }
         let original = Set(EngineLayers.normalize(piece.layers))
         let layers = original.isDisjoint(with: upper) ? original : original.union(upper)
         let style = piece.styleType.trimmingCharacters(in: .whitespacesAndNewlines)
-        let kind = family(style, preset: preset)
+        let kind = family(style)
         let group = category(kind)
         let onePiece = group == "dress" || group == "jumpsuit"
         guard !layers.isEmpty || onePiece, let domain = domain(kind, piece.layers) else { return [] }
         let name = piece.colorName.isEmpty ? rawColor : piece.colorName
-        // 清单的自定义色可能只有色名，补出的色值不能作为实测色差证据。
-        let hex = preset && !rawColor.isEmpty && ColorEngine.palette[name] == nil ? "" : piece.colorHex
+        let hex = piece.colorHex
         let colors = colorGroups(name, hex: hex)
-        let outerwear = kind == "jacket" || kind == "coat"
         guard !style.isEmpty || !colors.isEmpty else { return [] }
         var result = [Entry]()
         for item in items {
-            let other = family(item.styleType, preset: preset)
+            let other = family(item.styleType)
             let sameKind = kind != nil && kind == other
-            let relatedCoat = outerwear && (other == "jacket" || other == "coat")
             guard Self.domain(other,item.layers) == domain else { continue }
             let sameLayer = !original.isDisjoint(with: item.layers)
             let relation = PhotoDeleteMatcher.styleRelation(style, item.styleType)
@@ -97,8 +244,6 @@ enum PhotoCandidateRanking {
             if domain == "accessory" && MatcherEngine.accessoryGroup(style) != MatcherEngine.accessoryGroup(item.styleType) {
                 adjusted -= 60
             }
-            // 跨外衣子类时，「外套」两字和同类证据只取一次。
-            if relatedCoat && !sameKind && relation == .none { adjusted += familyBonus }
             if sameKind {
                 // 近称应排在只有同色、同层的候选之前。保留原同名和相似度优势。
                 adjusted += familyBonus
@@ -109,11 +254,9 @@ enum PhotoCandidateRanking {
                 let distance = ColorEngine.ciede2000(hex,item.colorHex)
                 adjusted += Int(max(-8, min(colorBonus, colorBonus - distance / 2)))
             }
-            result.append(Entry(item: item, score: adjusted, nameSimilarity: similarity(style, item.styleType),
-                                exactOuterwear: preset && outerwear && relation == .exact))
+            result.append(Entry(item: item, score: adjusted, nameSimilarity: similarity(style, item.styleType)))
         }
         return result.sorted { a, b in
-            if a.exactOuterwear != b.exactOuterwear { return a.exactOuterwear }
             if a.score != b.score { return a.score > b.score }
             if a.nameSimilarity != b.nameSimilarity { return a.nameSimilarity > b.nameSimilarity }
             return a.item.createdAt > b.item.createdAt

@@ -115,7 +115,9 @@ final class WardrobeReview {
                     guard let item = await single.value, let category = WardrobeCount.category(item),
                           !answer.categories.isEmpty, !answer.categories.contains(category) else { return answer.number }
                     guard !Task.isCancelled else { return nil }
-                    return await counter.wardrobeCount(data, thinking:true)?.number
+                    guard let tie = await counter.wardrobeCount(data, thinking:true) else { return nil }
+                    // 定夺为一件但也不支持单件的品类，仍存单件，按未复核保留漏件提示。
+                    return tie.number == 1 && !tie.categories.contains(category) ? nil : tie.number
                 }
                 return nil
             }

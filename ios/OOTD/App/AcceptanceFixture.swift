@@ -326,12 +326,14 @@ private actor FixtureVision: VisionService {
         guard !imageData.isEmpty else { return nil }
         if ProcessInfo.processInfo.environment["OOTD_WALKTHROUGH"] == "1" { try? await Task.sleep(for:.seconds(6)) }
         if ProcessInfo.processInfo.environment["OOTD_WALK_SCENARIO"] == "split-jumpsuit" {
-            return [
+            let pieces = [
                 RecognizedPiece(layers: ["inner"], styleType: "背心", fit: "常规", colorName: "蓝色",
                                 colorHex: "#3266cc", bbox: [0.29, 0.08, 0.42, 0.33]),
                 RecognizedPiece(layers: ["bottom"], styleType: "长裤", fit: "常规", colorName: "蓝色",
                                 colorHex: "#3266cc", bbox: [0.31, 0.42, 0.38, 0.47]),
             ]
+            // 移除背心后只重认剩下的长裤，结果按框的次序回填。
+            return splits == 1 ? pieces : [pieces[1]]
         }
         if ["split-retry","batch-upload"].contains(scenario), splits == 1 { return nil }
         switch scenario {

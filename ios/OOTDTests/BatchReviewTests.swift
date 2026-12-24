@@ -30,6 +30,16 @@ final class BatchReviewTests: XCTestCase {
         XCTAssertFalse(position.pending)
     }
 
+    func testMissingScrollShowsResultsAfterShortWait() {
+        var wait = BatchWait()
+        let start = ContinuousClock.now
+        XCTAssertFalse(wait.expired(missing:true,at:start))
+        XCTAssertFalse(wait.expired(missing:true,at:start + .milliseconds(400)))
+        XCTAssertFalse(wait.expired(missing:false,at:start + .milliseconds(450)))
+        XCTAssertFalse(wait.expired(missing:true,at:start + .milliseconds(600)))
+        XCTAssertTrue(wait.expired(missing:true,at:start + .milliseconds(1100)))
+    }
+
     func testStackOrderAndTapCycle() {
         let boxes = [CGRect(x:20,y:20,width:40,height:40), CGRect(x:0,y:0,width:100,height:100),
                      CGRect(x:10,y:10,width:70,height:70)]

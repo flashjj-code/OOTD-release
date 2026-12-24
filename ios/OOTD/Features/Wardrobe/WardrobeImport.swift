@@ -155,6 +155,8 @@ final class WardrobeImport {
         let loaded = await readPreview(photo.source.previewURL)
         guard token == revision, !Task.isCancelled else { return }
         guard let data = loaded else { photo.phase = .failed; return }
+        // 数件数前就显示缩略图，不等本机检测完。
+        photo.image = UIImage(data:data)
         let review: WardrobeReview
         #if DEBUG && targetEnvironment(simulator)
         if ["batch-upload","batch-bounds"].contains(AcceptanceFixture.scenario ?? "") {
@@ -162,7 +164,13 @@ final class WardrobeImport {
             let bounds = AcceptanceFixture.scenario == "batch-bounds"
             let count = bounds ? (index == 0 ? 1 : 13) : (index == 0 ? 0 : 1)
             let mock = Array(repeating:CGRect(x:0.1,y:0.1,width:0.8,height:0.8), count:count)
-            review = WardrobeReview(image:data,service:service,detect:{ _ in mock },delay:.zero,recount:{ _ in bounds ? 3 : nil })
+            review = WardrobeReview(image:data,service:service,detect:{ _ in
+                // 只供走查停在首张的数件数状态。
+                if index == 0, ProcessInfo.processInfo.environment["OOTD_WALK_COUNT_DELAY"] == "1" {
+                    try await Task.sleep(for:.seconds(6))
+                }
+                return mock
+            },delay:.zero,recount:{ _ in bounds ? 3 : nil })
         } else {
             review = WardrobeReview(image:data,service:service)
         }
@@ -177,7 +185,6 @@ final class WardrobeImport {
             return
         }
         photo.review = review
-        photo.image = UIImage(data:data)
         if photo.boxes.isEmpty { photo.boxes = detected.map { ImportPhoto.piece(box:$0) } }
         photo.initialBoxCount = detected.count
         photo.expected = detected.count

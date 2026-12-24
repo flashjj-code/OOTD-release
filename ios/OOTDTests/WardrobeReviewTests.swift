@@ -34,8 +34,62 @@ private actor ReviewFixture: VisionService {
     }
 }
 
+private final class TieReplies: URLProtocol {
+    nonisolated(unsafe) static var tie = "腰带"
+    nonisolated(unsafe) static var calls = 0
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        var body = request.httpBody ?? Data()
+        if let stream = request.httpBodyStream {
+            stream.open()
+            var buffer = [UInt8](repeating:0,count:4096)
+            while true {
+                let n = stream.read(&buffer,maxLength:buffer.count)
+                if n <= 0 { break }
+                body.append(contentsOf:buffer.prefix(n))
+            }
+            stream.close()
+        }
+        let text = String(decoding:body,as:UTF8.self)
+        let styles = text.contains("glm-4.1v-thinking-flash") ? [Self.tie] :
+            text.contains("只数实际") ? ["牛仔裤","皮鞋"] : ["腰带"]
+        Self.calls += 1
+        let rows = styles.map { ["style_type":$0,"color_name":"黑色",
+                                 "layers":[$0 == "牛仔裤" ? "bottom" : $0 == "皮鞋" ? "shoes" : "accessory"]] as [String:Any] }
+        let content = String(decoding:try! JSONSerialization.data(withJSONObject:["pieces":rows]),as:UTF8.self)
+        let reply = try! JSONSerialization.data(withJSONObject:["choices":[["message":["content":content]]]])
+        client?.urlProtocol(self,didReceive:HTTPURLResponse(url:request.url!,statusCode:200,httpVersion:nil,headerFields:nil)!,
+                            cacheStoragePolicy:.notAllowed)
+        client?.urlProtocol(self,didLoad:reply)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
 @MainActor
 final class WardrobeReviewTests: XCTestCase {
+    func testThreeWayDisagreementKeepsSingleWithWarning() async {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [TieReplies.self]
+        let preset = VisionProviderPreset.zhipu
+        let client = CloudVisionClient(config:VisionConfig(enabled:true,provider:preset.id,baseURL:preset.baseURL,
+                                                           model:preset.model,apiKey:"test"),
+                                       session:URLSession(configuration:configuration))
+        for (tie, warning) in [("腰带",false),("帽子",true),("牛仔裤",true)] {
+            TieReplies.tie = tie
+            TieReplies.calls = 0
+            let review = WardrobeReview(image:Data([1]),service:client,
+                                        detect:{ _ in [CGRect(x:0,y:0,width:1,height:1)] },
+                                        delay:.zero,counter:client,recount:nil)
+            await review.recognize()
+            guard case .single(let item) = review.state else { return XCTFail("\(tie) 未按单件保存") }
+            XCTAssertEqual(item.styleType,"腰带")
+            XCTAssertEqual(review.checkCount,warning,tie)
+            XCTAssertEqual(TieReplies.calls,3)
+        }
+    }
+
     func testLocalMultipleBlocksUploadUntilConfirmation() async {
         let service = ReviewFixture()
         let boxes = [CGRect(x:0,y:0,width:0.5,height:1), CGRect(x:0.5,y:0,width:0.5,height:1)]
@@ -418,6 +472,130 @@ final class WardrobeReviewTests: XCTestCase {
         let piece = RecognizedPiece(layers:["outer"],styleType:"连帽外套",fit:"",colorName:"黑色",colorHex:"#000000",bbox:[])
         let order = PhotoCandidateRanking.rank(piece,items:["连帽卫衣","雨衣","连帽外套"].map(item))
         XCTAssertEqual(order.map { $0.item.id },["连帽外套","雨衣","连帽卫衣"])
+    }
+
+    private func rankedNames(_ style:String,_ color:String = "黑色",_ hex:String = "#26262a",layers:[String] = ["outer"],
+                             closet:[(style:String,color:String,hex:String,layer:String)]) -> [String] {
+        let items = closet.enumerated().map { i, x in
+            WardrobeItem(id:"\(i)",styleType:x.style,colorName:x.color,colorHex:x.hex,mappedPresetColor:nil,fit:"",
+                layers:[x.layer],originalImagePath:"",previewImagePath:"",thumbImagePath:"",cutoutStatus:"",
+                createdAt:.distantPast,updatedAt:.distantPast)
+        }
+        let piece = RecognizedPiece(layers:layers,styleType:style,fit:"",colorName:color,colorHex:hex,bbox:[],rawColorName:color)
+        return PhotoCandidateRanking.rank(piece,items:items,rawColor:color).prefix(15).map { $0.item.styleType }
+    }
+
+    func testLeatherJacketNamesShareOneKind() {
+        for (query,target) in [("皮衣","皮夹克"),("皮衣","机车夹克"),("机车皮衣","皮夹克"),("机车皮衣","机车夹克"),("牛仔夹克","牛仔外套")] {
+            let others = (0..<18).map { (style:["风衣","雨衣","西装外套"][$0 % 3],color:"黑色",hex:"#26262a",layer:"outer") }
+            let order = rankedNames(query,closet:others + [(target,"深棕色","#5c4031","outer")])
+            XCTAssertEqual(order.first,target,query)
+        }
+    }
+
+    func testNearbyNamesAndColorsReachFirstFifteen() {
+        func many(_ names:[String],_ layer:String) -> [(style:String,color:String,hex:String,layer:String)] {
+            (0..<24).map { (names[$0 % names.count],"黑色","#26262a",layer) }
+        }
+        let black = ("黑色","#26262a")
+        for (query,target,layer,others) in [("连帽外套","雨衣","outer",many(["连帽卫衣","开衫","毛衣"],"mid")),
+                                           ("无袖开衫","马甲","mid",many(["开衫","针织开衫","毛衣"],"mid")),
+                                           ("马球衫","POLO衫","inner",many(["T恤","衬衫","打底衫"],"inner")),
+                                           ("马球衫","Polo衫","inner",many(["T恤","衬衫","针织衫"],"inner"))] {
+            XCTAssertTrue(rankedNames(query,black.0,black.1,layers:[layer],closet:others + [(target,black.0,black.1,layer)]).contains(target),query)
+        }
+        for (color,hex,other,otherHex) in [("浅蓝色","#b4cbe2","青色","#00bcbc"),("青色","#00bcbc","浅蓝色","#b4cbe2")] {
+            let closet = (0..<20).map { _ in (style:"长袖衬衫",color:"酒红色",hex:"#762f39",layer:"inner") }
+            XCTAssertEqual(rankedNames("衬衫",color,hex,layers:["inner"],closet:closet + [("格纹衬衫",other,otherHex,"inner")]).first,"格纹衬衫")
+        }
+    }
+
+    func testSameKindPrecedesOthersAndExactNameStaysFirst() {
+        let wrongColor = (0..<10).map { _ in (style:"长款大衣",color:"白色",hex:"#fbfaf7",layer:"outer") }
+        let hoodies = (0..<10).map { _ in (style:"连帽卫衣",color:"黑色",hex:"#26262a",layer:"mid") }
+        let order = rankedNames("大衣",closet:hoodies + wrongColor + [("大衣","白色","#fbfaf7","outer")])
+        XCTAssertEqual(order.first,"大衣")
+        XCTAssertEqual(Array(order[1...10]),Array(repeating:"长款大衣",count:10))
+    }
+
+    func testBodysuitWithoutLayerStillHasCandidates() {
+        let closet = [(style:"连体裤",color:"黑色",hex:"#26262a",layer:"bottom"),("长裤","黑色","#26262a","bottom")]
+        XCTAssertEqual(rankedNames("连体衣",layers:[],closet:closet).first,"连体裤")
+        XCTAssertEqual(sanitizeGarment(["style":"马球衫","color":"白色"])?.layers,["inner"])
+    }
+
+    func testWorkwearJumpsuitsRankAsJumpsuits() {
+        for name in ["连体工装","连身工装","背带工装"] {
+            let trousers = (0..<18).map { _ in (style:"工装裤",color:"黑色",hex:"#26262a",layer:"bottom") }
+            let order = rankedNames("连体裤",layers:["bottom"],closet:trousers + [(name,"藏青色","#2a3854","bottom")])
+            XCTAssertEqual(order.first,name)
+            XCTAssertEqual(rankedNames(name,layers:[],closet:[("连体裤","黑色","#26262a","bottom")]),["连体裤"])
+        }
+    }
+
+    func testSecondAnswerIsUsedWhenOneBoxIsMissing() throws {
+        func row(_ style:String,_ layer:String,_ color:String,_ box:[Int]?) -> [String:Any] {
+            var value:[String:Any] = ["style":style,"layer":layer,"color":color]
+            if let box { value["bbox_2d"] = box }
+            return value
+        }
+        let skirt = row("牛仔裙","bottom","藏青色",[300,470,690,700])
+        let shoes = row("运动鞋","shoes","白色",[400,850,600,950])
+        let shirt = row("衬衫","inner","白色",[250,120,710,460])
+        for bad in [nil,[900,100,200,50]] as [[Int]?] {
+            var draft = try XCTUnwrap(OutfitDraft(["slots":[row("衬衫","inner","白色",bad),skirt]]))
+            draft.appendMissing(try XCTUnwrap(OutfitDraft(["slots":[shirt,skirt,shoes]])))
+            XCTAssertEqual(draft.look.slots.map(\.styleType),["衬衫","牛仔裙","运动鞋"])
+            XCTAssertEqual(draft.boxes.count,3)
+            XCTAssertEqual(draft.look.sourceCount,3)
+        }
+        // 第二答中有两件同款时，只认领一件，另一件照常补上。
+        var twins = try XCTUnwrap(OutfitDraft(["slots":[row("衬衫","inner","白色",nil),skirt]]))
+        twins.appendMissing(try XCTUnwrap(OutfitDraft(["slots":[shirt,row("衬衫","inner","白色",[720,120,990,460]),skirt]])))
+        XCTAssertEqual(twins.look.slots.filter { $0.styleType == "衬衫" }.count,2)
+        // 同为配饰、只有颜色相同，不能当成同一件。
+        var hat = try XCTUnwrap(OutfitDraft(["slots":[row("帽子","accessory","黑色",nil),skirt]]))
+        hat.appendMissing(try XCTUnwrap(OutfitDraft(["slots":[row("腰带","accessory","黑色",[300,450,690,480])]])))
+        XCTAssertEqual(hat.look.slots.last?.styleType,"腰带")
+    }
+
+    func testOutfitSummaryRowsAreDropped() throws {
+        let shirt = ["style":"衬衫","layer":"inner","color":"白色"]
+        for name in ["套装","整套搭配","整套","全身穿搭"] {
+            let raw:[String:Any] = ["slots":[["style":name,"color":"组合"],shirt]]
+            let draft = try XCTUnwrap(OutfitDraft(raw))
+            XCTAssertEqual(draft.look.slots.map(\.styleType),["衬衫"],name)
+            XCTAssertTrue(draft.missing.isEmpty)
+            XCTAssertEqual(draft.boxes.count,1)
+            XCTAssertEqual(draft.colors,["白色"])
+            XCTAssertEqual(draft.look.sourceCount,1)
+            XCTAssertNil(OutfitDraft(["slots":[["style":name,"color":"组合"]]]))
+        }
+        // 有分层或带具体修饰词的可能是实物，仍然保留。
+        XCTAssertEqual(sanitizeLook(["slots":[["style":"套装","layer":"outer","color":"黑色"],shirt]])?.slots.count,2)
+        XCTAssertEqual(sanitizeLook(["slots":[["style":"西装套装","color":"黑色"],shirt]])?.slots.count,2)
+    }
+
+    func testUncertainCountRowsAreIgnored() throws {
+        let shirt:[String:Any] = ["style":"衬衫","layer":"inner","color":"白色"]
+        let unsure:[String:Any] = ["style":"无法确定","layer":"accessory","color":"黑色"]
+        for rows in [[shirt,unsure],[unsure,shirt]] {
+            guard case .single(let item) = WardrobeCount.parse(["pieces":rows,visionSourceHint:2]) else { XCTFail(); return }
+            XCTAssertEqual(item.styleType,"衬衫")
+        }
+        XCTAssertEqual(WardrobeCount.parse(["pieces":[shirt,unsure,["style":"长裤","layer":"bottom","color":"黑色"]]]),.multiple(2))
+        XCTAssertNil(WardrobeCount.parse(["pieces":[unsure]]))
+    }
+
+    func testNewColorNamesHaveMatchingValues() throws {
+        for (name,near) in [("薄荷绿","#98d8b8"),("玫瑰金","#b76e79"),("橘色","#ff8c1a"),("玫红色","#d81b60"),("棕白条纹","#5c4031"),("棕白相间","#5c4031")] {
+            let item = try XCTUnwrap(sanitizeGarment(["style":"衬衫","layer":"inner","color":name]))
+            XCTAssertFalse(item.colorName.isEmpty,name)
+            XCTAssertTrue(ColorEngine.rgb(item.colorHex) != nil && ColorEngine.ciede2000(item.colorHex,near) < 12,name)
+        }
+        // 色值与名称里的每种颜色都不沾边时，以先出现的颜色为准。
+        let odd = try XCTUnwrap(sanitizeGarment(["style":"衬衫","layer":"inner","color":"棕白条纹","hex":"#0000ff"]))
+        XCTAssertTrue(ColorEngine.ciede2000(odd.colorHex,"#5c4031") < 12)
     }
 
     func testOnlyAdjacentMatchingPairsMerge() {

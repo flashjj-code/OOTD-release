@@ -336,8 +336,9 @@ struct BatchDeleteView: View {
         .task(id:search == nil && zoom == nil ? latest : nil) { @MainActor in
             guard search == nil, zoom == nil, latest != displayed else { return }
             // 只在发布前等交互结束。新结果取消旧任务，识别任务独立运行。
+            var wait = BatchWait()
             while !Task.isCancelled {
-                if motion.ready {
+                if motion.ready || wait.expired(missing:motion.missing,at:.now) {
                     if shown.sections != latest.sections { motion.capture(shown.sections) }
                     displayed = latest
                     return
@@ -700,6 +701,11 @@ private final class BatchMotion: UIGestureRecognizer {
     let parts = NSMapTable<NSString,UIView>.strongToWeakObjects()
     private var origin: (frames:[String:CGRect], sections:[BatchSection])?
 
+    weak var marker: UIView?
+
+    /// 被全屏页遮住时标记不在窗口内，不算找不到滚动视图。
+    var missing: Bool { marker?.window != nil && !(view is UIScrollView) }
+
     var ready: Bool {
         guard let scroll = view as? UIScrollView, scroll.window != nil,
               scroll.bounds.height > 0, !interacting else { return false }
@@ -882,6 +888,7 @@ private struct BatchScrollProbe: UIViewRepresentable {
         motion.delaysTouchesEnded = false
         let marker = Marker()
         marker.motion = motion
+        motion.marker = marker
         marker.isUserInteractionEnabled = false
         return marker
     }
