@@ -1020,6 +1020,13 @@ jobs:
                   query.allElementsBoundByIndex.prefix(limit).map { $0.label }.filter { !$0.isEmpty }
               }
 
+              private func existingLabels(_ labels: [String], in app: XCUIApplication) -> [String] {
+                  labels.filter { label in
+                      app.buttons.matching(NSPredicate(format: "label == %@", label)).firstMatch.exists
+                          || app.staticTexts.matching(NSPredicate(format: "label == %@", label)).firstMatch.exists
+                  }
+              }
+
               private func tapAnyButton(_ labels: [String], timeout: TimeInterval, _ action: String) -> String? {
                   let deadline = Date().addingTimeInterval(timeout)
                   repeat {
@@ -1140,7 +1147,7 @@ jobs:
                   runLoop(2.0)
                   let cells = photos.cells.allElementsBoundByIndex
                   let images = photos.images.allElementsBoundByIndex
-                  log("interaction|photos-app|count=\(count)|cells=\(cells.count)|images=\(images.count)|buttons=\(buttonLabels(photos.buttons, limit: 12))")
+                  log("interaction|photos-app|count=\(count)|cells=\(cells.count)|images=\(images.count)|buttons=\(photos.buttons.count)")
                   record(gridId, "相册图库 \(count) 件导出图", photos.state == .runningForeground)
                   let candidates = (cells.isEmpty ? images : cells).filter {
                       $0.exists && $0.isHittable && $0.frame.width >= 40 && $0.frame.height >= 40
@@ -1494,7 +1501,9 @@ jobs:
                   _ = revealBySwiping(export)
                   guard tap(export, "export-backup") else { return }
                   runLoop(1.5)
-                  log("interaction|backup-export-picker|buttons=\(buttonLabels(app.buttons))|navs=\(app.navigationBars.allElementsBoundByIndex.map { $0.identifier })")
+                  let pickerLabels = existingLabels(["存储", "保存", "Save", "移动", "完成", "Done", "取消", "Cancel",
+                                                      "我的 iPhone", "On My iPhone", "浏览", "Browse", "最近项目", "Recents"], in: app)
+                  log("interaction|backup-export-picker|labels=\(pickerLabels)|button_count=\(app.buttons.count)|nav_count=\(app.navigationBars.count)")
                   record("b19-backup-export-picker", "导出备份：系统文件存储页", true)
                   _ = tapAnyElement(["我的 iPhone", "On My iPhone"], timeout: 1, "backup-export-location-first")
                   var saveChosen = tapAnyButton(["存储", "保存", "Save", "移动", "完成", "Done"], timeout: 8, "backup-export-save")
@@ -1513,7 +1522,9 @@ jobs:
                   _ = revealBySwiping(importButton)
                   guard tap(importButton, "import-backup") else { return }
                   runLoop(1.5)
-                  log("interaction|backup-import-picker|buttons=\(buttonLabels(app.buttons))|navs=\(app.navigationBars.allElementsBoundByIndex.map { $0.identifier })")
+                  let importPickerLabels = existingLabels(["存储", "保存", "Save", "移动", "完成", "Done", "取消", "Cancel",
+                                                           "我的 iPhone", "On My iPhone", "浏览", "Browse", "最近项目", "Recents"], in: app)
+                  log("interaction|backup-import-picker|labels=\(importPickerLabels)|button_count=\(app.buttons.count)|nav_count=\(app.navigationBars.count)")
                   record("b21-backup-import-picker", "导入备份：系统文件选择页", true)
                   let filePredicate = NSPredicate(format: "label CONTAINS %@ OR label CONTAINS %@", "OOTD-备份", ".zip")
                   let fileCells = app.cells.matching(filePredicate)
@@ -1538,7 +1549,7 @@ jobs:
                           picked = true
                       }
                   }
-                  log("interaction|backup-import-picked|picked=\(picked)|buttons=\(buttonLabels(app.buttons, limit: 20))")
+                  log("interaction|backup-import-picked|picked=\(picked)|button_count=\(app.buttons.count)")
                   XCTAssertTrue(picked, "导入备份应能选中刚导出的 OOTD 备份 zip")
                   let alertShown = waitUntil(10) { self.app.alerts.count > 0 }
                   let alertLabels = alertShown ? buttonLabels(app.alerts.firstMatch.buttons, limit: 8) : []
