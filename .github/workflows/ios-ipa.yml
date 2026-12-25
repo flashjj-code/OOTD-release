@@ -562,6 +562,8 @@ jobs:
                             XCTAssertTrue(label("已拆成 2 件").exists)
                             record("a09", "拆分识别完，3 件可保存", readyShown)
                             guard tap(ready, "save three"), wait(item("add-photos-menu"), seconds: 15) else { return }
+                            _ = waitUntil(10) { !self.item("ingest-save").exists }
+                            runLoop(0.5)
                             record("a15", "保存后返回衣橱", !item("ingest-save").exists)
                         }
 
@@ -1164,45 +1166,49 @@ jobs:
                   let photos = XCUIApplication(bundleIdentifier: "com.apple.mobileslideshow")
                   photos.launch()
                   XCTAssertTrue(waitUntil(20) { photos.state == .runningForeground }, "系统相册未启动")
-                  // 新功能介绍页可能晚几秒才弹出，截图前后都要清。
-                  func dismissIntro() {
-                      for _ in 0..<3 {
-                          var moved = false
-                          for title in ["继续", "完成", "开始使用", "好", "Continue", "Get Started", "OK"] {
-                              let candidate = photos.buttons.matching(NSPredicate(format: "label == %@", title)).firstMatch
-                              if candidate.exists && candidate.isHittable {
-                                  candidate.tap()
-                                  moved = true
-                                  runLoop(0.5)
-                                  break
-                              }
-                          }
-                          if !moved { break }
+                  // 新功能介绍页和通知授权都可能晚几秒才弹出：连续 3 秒没有弹窗才算清完。
+                  func dismissPopups() -> Bool {
+                      let deny = springboard.alerts.buttons.matching(NSPredicate(format: "label IN %@", ["Don’t Allow", "Don't Allow", "不允许"])).firstMatch
+                      let intro = photos.buttons.matching(NSPredicate(format: "label IN %@",
+                                                                      ["继续", "完成", "开始使用", "好", "Continue", "Get Started", "OK"])).firstMatch
+                      for target in [deny, intro] where target.exists && target.isHittable {
+                          log("action|photos-popup|tap|\(target.label)")
+                          target.tap()
+                          return true
+                      }
+                      return false
+                  }
+                  func settle() {
+                      var quiet = Date()
+                      _ = waitUntil(20) {
+                          if dismissPopups() { quiet = Date() }
+                          return Date().timeIntervalSince(quiet) >= 3
                       }
                   }
-                  dismissIntro()
-                  runLoop(2.0)
-                  dismissIntro()
-                  let cells = photos.cells.allElementsBoundByIndex
+                  settle()
                   let images = photos.images.allElementsBoundByIndex
-                  log("interaction|photos-app|count=\(count)|cells=\(cells.count)|images=\(images.count)|buttons=\(photos.buttons.count)")
+                  log("interaction|photos-app|count=\(count)|images=\(images.count)|buttons=\(photos.buttons.count)")
                   record(gridId, "相册图库 \(count) 件导出图", photos.state == .runningForeground)
-                  dismissIntro()
-                  let candidates = (cells.isEmpty ? images : cells).filter {
-                      $0.exists && $0.isHittable && $0.frame.width >= 40 && $0.frame.height >= 40
-                  }
-                  if let newest = candidates.max(by: { $0.frame.maxY < $1.frame.maxY }) {
-                      log("interaction|photos-open|frame=\(newest.frame)|label=\(newest.label)")
-                      let window = photos.windows.firstMatch
-                      let bounds = window.frame
-                      if bounds.width > 0 && bounds.height > 0 {
-                          window.coordinate(withNormalizedOffset: CGVector(dx: (newest.frame.midX - bounds.minX) / bounds.width,
-                                                                           dy: (newest.frame.midY - bounds.minY) / bounds.height)).tap()
+                  // 缩略图不报告可点，按位置点：网格一行 5 张，最后一行最右边是刚存的导出图。
+                  let window = photos.windows.firstMatch
+                  let bounds = window.frame
+                  let side = bounds.width / 5
+                  let thumbs = images.map { $0.frame }.filter { abs($0.width - side) < 6 && abs($0.height - side) < 6 && $0.maxY < bounds.maxY }
+                  let select = photos.buttons.matching(NSPredicate(format: "label IN %@", ["Select", "选择"])).firstMatch
+                  var opened = false
+                  if let newest = thumbs.max(by: { ($0.maxY.rounded(), $0.maxX) < ($1.maxY.rounded(), $1.maxX) }) {
+                      for _ in 0..<3 where !opened {
+                          settle()
+                          log("interaction|photos-open|frame=\(newest)")
+                          window.coordinate(withNormalizedOffset: .zero)
+                              .withOffset(CGVector(dx: newest.midX - bounds.minX, dy: newest.midY - bounds.minY)).tap()
+                          runLoop(1.5)
+                          if !dismissPopups() { opened = !(select.exists && select.isHittable) }
                       }
-                      runLoop(1.5)
                   } else {
-                      log("uncovered|\(openId)|未找到可点的相册缩略图")
+                      log("interaction|photos-frames|\(images.map { $0.frame })")
                   }
+                  log(opened ? "interaction|photos-opened|\(openId)" : "uncovered|\(openId)|未点开相册大图")
                   record(openId, "相册中查看 \(count) 件导出图", photos.state == .runningForeground)
                   photos.terminate()
                   app.activate()
@@ -1560,23 +1566,20 @@ jobs:
                   log("interaction|backup-export-picker|labels=\(pickerLabels)|button_count=\(app.buttons.count)|nav_count=\(app.navigationBars.count)")
                   record("b19-backup-export-picker", "导出备份：系统文件存储页", true)
                   let storeButton = app.buttons.matching(NSPredicate(format: "label == %@", "存储")).firstMatch
-                  if !storeButton.exists { _ = tapMyIPhone(timeout: 1, "backup-export-location-first") }
-                  var saveChosen = tapAnyButton(["存储", "保存", "Save", "移动", "完成", "Done"], timeout: 8, "backup-export-save")
-                  if saveChosen == nil {
-                      if !storeButton.exists { _ = tapMyIPhone(timeout: 3, "backup-export-location") }
-                      runLoop(0.8)
-                      saveChosen = tapAnyButton(["存储", "保存", "Save", "移动", "完成", "Done"], timeout: 5, "backup-export-save-again")
-                  }
-                  log("interaction|backup-export-save|chosen=\(saveChosen ?? "<none>")")
-                  // 系统文件页加载慢时「存储」可能刚出现：在原有 20 秒内继续找，不另加等待。
-                  let backToSettings = waitUntil(20) {
-                      if saveChosen == nil, storeButton.exists, storeButton.isHittable, storeButton.isEnabled {
-                          self.log("action|backup-export-save-late|tap|存储|\(storeButton.frame)")
+                  // 系统文件页冷启动可能白屏近一分钟：「存储」最多等 90 秒，出现就点，超时算失败。
+                  let storeStart = Date()
+                  let stored = waitUntil(90) {
+                      if storeButton.exists, storeButton.isHittable, storeButton.isEnabled {
+                          self.log("action|backup-export-save|tap|存储|\(storeButton.frame)")
                           storeButton.tap()
-                          saveChosen = "存储"
+                          return true
                       }
-                      return export.exists && export.isHittable
+                      if !storeButton.exists { _ = self.tapMyIPhone(timeout: 0, "backup-export-location") }
+                      return false
                   }
+                  log("interaction|backup-export-save|stored=\(stored)|waited=\(Date().timeIntervalSince(storeStart))")
+                  XCTAssertTrue(stored, "90 秒内应出现并点到「存储」")
+                  let backToSettings = waitUntil(20) { export.exists && export.isHittable }
                   log("interaction|backup-exported|back=\(backToSettings)")
                   XCTAssertTrue(backToSettings, "导出备份保存文件后应回到设置页")
                   runLoop(0.3)
