@@ -1527,14 +1527,12 @@ jobs:
                   log("interaction|backup-import-picker|labels=\(importPickerLabels)|button_count=\(app.buttons.count)|nav_count=\(app.navigationBars.count)")
                   record("b21-backup-import-picker", "导入备份：系统文件选择页", true)
                   let filePredicate = NSPredicate(format: "label CONTAINS %@ OR label CONTAINS %@", "OOTD-备份", ".zip")
-                  let fileCells = app.cells.matching(filePredicate)
-                  let fileQuery = app.descendants(matching: .any).matching(filePredicate)
-                  func findFile() -> XCUIElement? {
-                      findHittable(fileCells) ?? findHittable(fileQuery)
-                  }
+                  let fileCell = app.cells.matching(filePredicate).firstMatch
+                  let fileAny = app.descendants(matching: .any).matching(filePredicate).firstMatch
                   var picked = false
-                  if waitUntil(4, { fileCells.count > 0 || fileQuery.count > 0 }), let hit = findFile() {
-                      log("interaction|backup-import-file|frame=\(hit.frame)|label=\(hit.label)")
+                  if waitUntil(4, { fileCell.exists || fileAny.exists }) {
+                      let hit = fileCell.exists ? fileCell : fileAny
+                      log("interaction|backup-import-file|exists=\(hit.exists)")
                       hit.tap()
                       picked = true
                   }
@@ -1543,8 +1541,9 @@ jobs:
                       runLoop(1.0)
                       _ = tapAnyElement(["我的 iPhone", "On My iPhone"], timeout: 2, "backup-import-location")
                       runLoop(1.0)
-                      if let hit = findFile() {
-                          log("interaction|backup-import-file|frame=\(hit.frame)|label=\(hit.label)")
+                      if waitUntil(4, { fileCell.exists || fileAny.exists }) {
+                          let hit = fileCell.exists ? fileCell : fileAny
+                          log("interaction|backup-import-file|exists=\(hit.exists)")
                           hit.tap()
                           picked = true
                       }
