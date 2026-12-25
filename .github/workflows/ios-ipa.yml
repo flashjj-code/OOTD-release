@@ -157,6 +157,10 @@ jobs:
             [[ "$test" =~ ^test[A-Za-z0-9]+$ ]]
             flags+=("-only-testing:OOTDUITests/AcceptanceTests/$test")
           done < build/expected-ui-cases.txt
+          if [[ "${{ inputs.scope }}" == "retryhold" ]]; then
+            xcrun simctl boot "$device" >/dev/null 2>&1 || true
+            xcrun simctl bootstatus "$device" -b
+          fi
           set +e
           xcodebuild test -project OOTD.xcodeproj -scheme OOTD -configuration Debug \
             "${flags[@]}" -parallel-testing-enabled NO \
