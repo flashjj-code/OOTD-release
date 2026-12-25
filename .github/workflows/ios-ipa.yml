@@ -1097,22 +1097,23 @@ jobs:
 
               private func requestPhotoAddPermission(count: Int) -> Bool {
                   for container in [springboard, app] {
+                      guard container.alerts.count > 0 else { continue }
                       let alert = container.alerts.firstMatch
-                      guard alert.exists else { continue }
                       let labels = buttonLabels(alert.buttons, limit: 12)
                       log("interaction|photo-permission|count=\(count)|alert=\(alert.label)|buttons=\(labels)")
-                      let allow = alert.buttons.matching(NSPredicate(format: "NOT (label CONTAINS %@) AND label CONTAINS %@",
-                                                                    "不允许", "允许")).firstMatch
-                      if allow.exists && allow.isHittable {
+                      let candidates = alert.buttons.allElementsBoundByIndex.filter { $0.exists && $0.isHittable }
+                      if let allow = candidates.first(where: { button in
+                          let label = button.label
+                          let low = label.lowercased()
+                          let deny = label.contains("不允许") || low.contains("don’t") || low.contains("don't")
+                              || low.contains("not allow") || low.contains("disallow")
+                          let ok = label.hasPrefix("允许") || low == "allow" || low.contains("allow all")
+                              || low.contains("allow full") || low.contains("allow access") || low == "ok" || label == "好"
+                          return ok && !deny
+                      }) {
+                          let chosen = allow.label
+                          log("action|photo-permission|allow|\(chosen)")
                           allow.tap()
-                          log("action|photo-permission|allow|\(allow.label)")
-                          return true
-                      }
-                      let english = alert.buttons.matching(NSPredicate(format: "NOT (label CONTAINS[c] %@) AND label CONTAINS[c] %@",
-                                                                        "don't", "allow")).firstMatch
-                      if english.exists && english.isHittable {
-                          english.tap()
-                          log("action|photo-permission|allow|\(english.label)")
                           return true
                       }
                   }
@@ -1521,7 +1522,7 @@ jobs:
                       findHittable(fileCells) ?? findHittable(fileQuery)
                   }
                   var picked = false
-                  if fileQuery.firstMatch.waitForExistence(timeout: 4), let hit = findFile() {
+                  if waitUntil(4, { fileCells.count > 0 || fileQuery.count > 0 }), let hit = findFile() {
                       log("interaction|backup-import-file|frame=\(hit.frame)|label=\(hit.label)")
                       hit.tap()
                       picked = true
@@ -1539,13 +1540,13 @@ jobs:
                   }
                   log("interaction|backup-import-picked|picked=\(picked)|buttons=\(buttonLabels(app.buttons, limit: 20))")
                   XCTAssertTrue(picked, "导入备份应能选中刚导出的 OOTD 备份 zip")
-                  let alertShown = app.alerts.firstMatch.waitForExistence(timeout: 10)
+                  let alertShown = waitUntil(10) { self.app.alerts.count > 0 }
                   let alertLabels = alertShown ? buttonLabels(app.alerts.firstMatch.buttons, limit: 8) : []
                   log("interaction|backup-import-alert|shown=\(alertShown)|buttons=\(alertLabels)")
                   XCTAssertTrue(alertShown, "选择备份后应弹出覆盖确认")
                   record("b22-backup-import-alert", "导入备份覆盖确认", alertShown)
                   var confirmed = false
-                  if alertShown {
+                  if alertShown && app.alerts.count > 0 {
                       let confirmImport = app.alerts.firstMatch.buttons.matching(NSPredicate(format: "label == %@", "确认导入")).firstMatch
                       if confirmImport.exists && confirmImport.isHittable {
                           confirmImport.tap()
@@ -1556,7 +1557,7 @@ jobs:
                       confirmed = tapAnyButton(["确认导入"], timeout: 5, "confirm-import") != nil
                   }
                   XCTAssertTrue(confirmed, "应点击确认导入")
-                  _ = waitUntil(5) { !self.app.alerts.firstMatch.exists }
+                  _ = waitUntil(5) { self.app.alerts.count == 0 }
                   let navSave = app.navigationBars.buttons.matching(NSPredicate(format: "label == %@", "保存")).firstMatch
                   if navSave.exists && navSave.isHittable {
                       navSave.tap()
