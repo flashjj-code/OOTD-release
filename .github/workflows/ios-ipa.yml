@@ -7,7 +7,7 @@ on:
         required: true
         type: choice
         default: all
-        options: [all, ipa, ui2, ui2a, ui2b, ui3, ui4, walk390, walk390a, walk390b, walk375, jumpsuit]
+        options: [all, ipa, ui2, ui2a, ui2b, ui3, ui4, walk390, walk390a, walk390b, walk375, jumpsuit, retryhold]
   push:
     tags: ['v*']
 
@@ -1741,5 +1741,68 @@ jobs:
             ios/build/walkthrough/bottom-summary.json
             ios/build/walkthrough/exports/
             ios/build/walkthrough/backup-files/
+          if-no-files-found: warn
+          retention-days: 7
+
+  retryhold:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.scope == 'retryhold' }}
+    name: RetryHold 383c913 x5
+    runs-on: macos-15
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: ios
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: 生成工程
+        run: |
+          command -v xcodegen >/dev/null || brew install xcodegen
+          xcodegen generate
+      - name: 选择并预启动 iPhone 16 模拟器
+        id: simulator
+        run: |
+          device=$(xcrun simctl list devices available -j | python3 -c '
+          import json,sys
+          rows=[(r,d) for r,ds in json.load(sys.stdin)["devices"].items() if ".iOS-" in r for d in ds if d["name"]=="iPhone 16"]
+          assert rows, "iPhone 16 simulator unavailable"
+          print(min(rows,key=lambda a:("iOS-18-5" not in a[0],a[0]))[1]["udid"])')
+          echo "device=$device" >> "$GITHUB_OUTPUT"
+          xcrun simctl boot "$device" || true
+          xcrun simctl bootstatus "$device" -b
+      - name: 单测连跑 5 次（仅 testRetryDuringCandidatePanAndStationaryHold）
+        env:
+          SIM_DEVICE: ${{ steps.simulator.outputs.device }}
+        run: |
+          mkdir -p build/retryhold
+          fail=0
+          for i in 1 2 3 4 5; do
+            set +e
+            xcodebuild test -project OOTD.xcodeproj -scheme OOTD -configuration Debug \
+              -only-testing:OOTDUITests/AcceptanceTests/testRetryDuringCandidatePanAndStationaryHold \
+              -parallel-testing-enabled NO \
+              -destination "platform=iOS Simulator,id=$SIM_DEVICE" \
+              -resultBundlePath build/retryhold/run-$i.xcresult \
+              2>&1 | tee build/retryhold/run-$i.log
+            status=${PIPESTATUS[0]}
+            set -e
+            echo "run-$i exit=$status" | tee -a build/retryhold/status.txt
+            if [[ "$status" -ne 0 ]]; then fail=1; fi
+          done
+          exit "$fail"
+      - name: 上传 5 次原始记录
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ootd-retryhold-383c913
+          path: |
+            ios/build/retryhold/run-1.log
+            ios/build/retryhold/run-2.log
+            ios/build/retryhold/run-3.log
+            ios/build/retryhold/run-4.log
+            ios/build/retryhold/run-5.log
+            ios/build/retryhold/status.txt
           if-no-files-found: warn
           retention-days: 7
