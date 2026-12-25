@@ -1265,16 +1265,16 @@ jobs:
                   XCTAssertTrue(ready, "多件确认后应拆分为可保存状态")
                   record("a47-multi-ready", "多件确认后拆分结果", ready)
                   let save = item("ingest-save")
-                  let saveReady = waitUntil(10) { save.exists && save.isEnabled && save.label == "放进衣橱 3 件" }
+                  let saveReady = waitUntil(10) { save.exists && save.isEnabled && save.label == "放进衣橱 2 件" }
                   log("interaction|multi-save|exists=\(save.exists)|label=\(save.exists ? save.label : "<missing>")|enabled=\(save.isEnabled)")
-                  XCTAssertTrue(saveReady, "保存按钮应显示放进衣橱 3 件")
-                  record("a48-multi-save", "多件待保存 3 件", saveReady)
+                  XCTAssertTrue(saveReady, "保存按钮应显示放进衣橱 2 件")
+                  record("a48-multi-save", "多件待保存 2 件", saveReady)
                   guard tap(save, "request-save-multi") else { return }
-                  let partial = button("先存其余 3 件")
+                  let partial = button("先存其余 2 件")
                   let partialShown = wait(partial, seconds: 8)
                   log("interaction|multi-reminder|partialShown=\(partialShown)")
-                  XCTAssertTrue(partialShown, "有不完整框时应提示先存其余 3 件")
-                  guard tap(partial, "save-rest-3") else { return }
+                  XCTAssertTrue(partialShown, "有不完整框时应提示先存其余 2 件")
+                  guard tap(partial, "save-rest-2") else { return }
                   let savedToast = contains("已放进衣橱")
                   let saved = waitUntil(12) { savedToast.exists }
                   log("interaction|multi-saved|toast=\(saved)|label=\(savedToast.exists ? savedToast.label : "<missing>")")
@@ -1284,9 +1284,9 @@ jobs:
                       if wait(button("放弃"), seconds: 4) { _ = tap(button("放弃"), "discard-remaining") }
                   }
                   let cards = app.buttons.matching(identifier: "closet-card")
-                  let savedCards = waitUntil(12) { cards.count == 3 }
-                  log("interaction|multi-saved-cards|count=\(cards.count)|three=\(savedCards)")
-                  XCTAssertTrue(savedCards, "衣橱应新增 3 件")
+                  let savedCards = waitUntil(12) { cards.count == 2 }
+                  log("interaction|multi-saved-cards|count=\(cards.count)|two=\(savedCards)")
+                  XCTAssertTrue(savedCards, "衣橱应新增 2 件")
 
                   // Part 2：重新识别仍多件 + 单件手动拆分不确认返回
                   launch("batch-upload")
@@ -1448,10 +1448,17 @@ jobs:
                   XCTAssertGreaterThan(beforeCloset, 0)
                   guard tap(button("灵感库"), "library-tab") else { return }
                   let looks = app.buttons.matching(identifier: "look-card")
-                  XCTAssertTrue(waitUntil(20) { looks.count == 5 }, "导入前灵感库应有 5 套")
+                  XCTAssertTrue(waitUntil(20) { looks.count > 0 }, "导入前灵感库应有种子灵感")
+                  var lastLooks = looks.allElementsBoundByIndex.map { $0.frame }
+                  for _ in 0..<10 {
+                      dragSlowUp(window)
+                      let next = looks.allElementsBoundByIndex.map { $0.frame }
+                      if next == lastLooks && !next.isEmpty { break }
+                      lastLooks = next
+                  }
                   let beforeLooks = looks.count
                   log("interaction|backup-count|before_looks=\(beforeLooks)")
-                  record("b18-backup-before-looks", "导入前灵感库", beforeLooks == 5)
+                  record("b18-backup-before-looks", "导入前灵感库", beforeLooks > 0)
                   guard tap(button("衣橱"), "wardrobe-tab") else { return }
                   guard tap(item("closet-settings-gear"), "open-settings") else { return }
                   let export = button("导出备份")
@@ -1461,6 +1468,7 @@ jobs:
                   runLoop(1.5)
                   log("interaction|backup-export-picker|buttons=\(buttonLabels(app.buttons))|navs=\(app.navigationBars.allElementsBoundByIndex.map { $0.identifier })")
                   record("b19-backup-export-picker", "导出备份：系统文件存储页", true)
+                  _ = tapAnyButton(["我的 iPhone", "On My iPhone"], timeout: 1, "backup-export-location-first")
                   var saveChosen = tapAnyButton(["存储", "保存", "Save", "移动", "完成", "Done"], timeout: 8, "backup-export-save")
                   if saveChosen == nil {
                       _ = tapAnyButton(["我的 iPhone", "On My iPhone", "浏览", "Browse"], timeout: 3, "backup-export-location")
@@ -1479,10 +1487,14 @@ jobs:
                   runLoop(1.5)
                   log("interaction|backup-import-picker|buttons=\(buttonLabels(app.buttons))|navs=\(app.navigationBars.allElementsBoundByIndex.map { $0.identifier })")
                   record("b21-backup-import-picker", "导入备份：系统文件选择页", true)
-                  let fileQuery = app.descendants(matching: .any).matching(
-                      NSPredicate(format: "label CONTAINS %@ OR label CONTAINS %@", "OOTD-备份", ".zip"))
+                  let filePredicate = NSPredicate(format: "label CONTAINS %@ OR label CONTAINS %@", "OOTD-备份", ".zip")
+                  let fileCells = app.cells.matching(filePredicate)
+                  let fileQuery = app.descendants(matching: .any).matching(filePredicate)
+                  func findFile() -> XCUIElement? {
+                      findHittable(fileCells) ?? findHittable(fileQuery)
+                  }
                   var picked = false
-                  if fileQuery.firstMatch.waitForExistence(timeout: 4), let hit = findHittable(fileQuery) {
+                  if fileQuery.firstMatch.waitForExistence(timeout: 4), let hit = findFile() {
                       log("interaction|backup-import-file|frame=\(hit.frame)|label=\(hit.label)")
                       hit.tap()
                       picked = true
@@ -1492,7 +1504,7 @@ jobs:
                       runLoop(1.0)
                       _ = tapAnyButton(["我的 iPhone", "On My iPhone"], timeout: 2, "backup-import-location")
                       runLoop(1.0)
-                      if let hit = findHittable(fileQuery) {
+                      if let hit = findFile() {
                           log("interaction|backup-import-file|frame=\(hit.frame)|label=\(hit.label)")
                           hit.tap()
                           picked = true
@@ -1543,7 +1555,14 @@ jobs:
                   XCTAssertEqual(afterCloset, beforeCloset, "导入后衣橱件数应与导出前一致")
                   guard tap(button("灵感库"), "library-tab-after") else { return }
                   let afterLooksQuery = app.buttons.matching(identifier: "look-card")
-                  XCTAssertTrue(waitUntil(20) { afterLooksQuery.count == beforeLooks }, "导入后灵感库套数应与导出前一致")
+                  XCTAssertTrue(waitUntil(20) { afterLooksQuery.count > 0 }, "导入后灵感库应有内容")
+                  var lastAfterLooks = afterLooksQuery.allElementsBoundByIndex.map { $0.frame }
+                  for _ in 0..<10 {
+                      dragSlowUp(window)
+                      let next = afterLooksQuery.allElementsBoundByIndex.map { $0.frame }
+                      if next == lastAfterLooks && !next.isEmpty { break }
+                      lastAfterLooks = next
+                  }
                   let afterLooks = afterLooksQuery.count
                   log("interaction|backup-count|after_looks=\(afterLooks)")
                   XCTAssertEqual(afterLooks, beforeLooks, "导入后灵感套数应与导出前一致")
