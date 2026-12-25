@@ -1026,6 +1026,27 @@ jobs:
                       for name in labels {
                           for target in [app.buttons.matching(NSPredicate(format: "label == %@", name)).firstMatch,
                                          springboard.buttons.matching(NSPredicate(format: "label == %@", name)).firstMatch] {
+                              if target.exists && target.isHittable && target.isEnabled {
+                                  log("action|\(action)|tap|\(name)|\(target.frame)")
+                                  target.tap()
+                                  return name
+                              }
+                          }
+                      }
+                      runLoop(0.2)
+                  } while Date() < deadline
+                  return nil
+              }
+
+              private func tapAnyElement(_ labels: [String], timeout: TimeInterval, _ action: String) -> String? {
+                  let deadline = Date().addingTimeInterval(timeout)
+                  repeat {
+                      for name in labels {
+                          let predicate = NSPredicate(format: "label == %@", name)
+                          let targets = [app.buttons.matching(predicate).firstMatch,
+                                         app.cells.matching(predicate).firstMatch,
+                                         app.staticTexts.matching(predicate).firstMatch]
+                          for target in targets {
                               if target.exists && target.isHittable {
                                   log("action|\(action)|tap|\(name)|\(target.frame)")
                                   target.tap()
@@ -1125,7 +1146,12 @@ jobs:
                   }
                   if let newest = candidates.max(by: { $0.frame.maxY < $1.frame.maxY }) {
                       log("interaction|photos-open|frame=\(newest.frame)|label=\(newest.label)")
-                      newest.tap()
+                      let window = photos.windows.firstMatch
+                      let bounds = window.frame
+                      if bounds.width > 0 && bounds.height > 0 {
+                          window.coordinate(withNormalizedOffset: CGVector(dx: (newest.frame.midX - bounds.minX) / bounds.width,
+                                                                           dy: (newest.frame.midY - bounds.minY) / bounds.height)).tap()
+                      }
                       runLoop(1.5)
                   } else {
                       log("uncovered|\(openId)|未找到可点的相册缩略图")
@@ -1298,6 +1324,7 @@ jobs:
                   }
                   log("interaction|single-ready|ready=\(singleReady)|split=\(singleSplit.exists ? singleSplit.label : "<missing>")|edit=\(singleEdit.exists ? singleEdit.label : "<missing>")")
                   XCTAssertTrue(singleReady, "第二张单件识别成功应显示手动拆分")
+                  runLoop(0.3)
                   if !singleSplit.isHittable { _ = revealBySwiping(singleSplit) }
                   let beforeLabel = singleEdit.label
                   let beforeFrame = singleEdit.frame
@@ -1468,7 +1495,7 @@ jobs:
                   runLoop(1.5)
                   log("interaction|backup-export-picker|buttons=\(buttonLabels(app.buttons))|navs=\(app.navigationBars.allElementsBoundByIndex.map { $0.identifier })")
                   record("b19-backup-export-picker", "导出备份：系统文件存储页", true)
-                  _ = tapAnyButton(["我的 iPhone", "On My iPhone"], timeout: 1, "backup-export-location-first")
+                  _ = tapAnyElement(["我的 iPhone", "On My iPhone"], timeout: 1, "backup-export-location-first")
                   var saveChosen = tapAnyButton(["存储", "保存", "Save", "移动", "完成", "Done"], timeout: 8, "backup-export-save")
                   if saveChosen == nil {
                       _ = tapAnyButton(["我的 iPhone", "On My iPhone", "浏览", "Browse"], timeout: 3, "backup-export-location")
@@ -1500,9 +1527,9 @@ jobs:
                       picked = true
                   }
                   if !picked {
-                      _ = tapAnyButton(["浏览", "Browse", "我的 iPhone", "On My iPhone"], timeout: 3, "backup-import-browse")
+                      _ = tapAnyElement(["浏览", "Browse", "我的 iPhone", "On My iPhone"], timeout: 3, "backup-import-browse")
                       runLoop(1.0)
-                      _ = tapAnyButton(["我的 iPhone", "On My iPhone"], timeout: 2, "backup-import-location")
+                      _ = tapAnyElement(["我的 iPhone", "On My iPhone"], timeout: 2, "backup-import-location")
                       runLoop(1.0)
                       if let hit = findFile() {
                           log("interaction|backup-import-file|frame=\(hit.frame)|label=\(hit.label)")
