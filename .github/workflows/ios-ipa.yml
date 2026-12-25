@@ -7,7 +7,7 @@ on:
         required: true
         type: choice
         default: all
-        options: [all, ipa, ui1, ui2, ui2a, ui2b, ui3, ui4, walk390, walk390a, walk390b, walk375, jumpsuit]
+        options: [all, ipa, ui1, ui2, ui2a, ui2b, ui3, ui4, walk390, walk390a, walk390b, walk375, jumpsuit, retryhold]
   push:
     tags: ['v*']
 
@@ -1080,6 +1080,19 @@ jobs:
                   runLoop(0.3)
               }
 
+              private func topRowY(_ rows: XCUIElementQuery) -> CGFloat {
+                  rows.allElementsBoundByIndex.map { $0.frame.minY }.min() ?? -.greatestFiniteMagnitude
+              }
+
+              /// 懒加载网格只渲染看过的卡片：计数前先回到顶部，再从头滚到底。
+              private func scrollToTop(_ rows: XCUIElementQuery, topY: CGFloat, name: String) {
+                  let window = app.windows.firstMatch
+                  for _ in 0..<14 where topRowY(rows) < topY - 1 { dragSlowDown(window) }
+                  let atTop = waitUntil(5) { abs(self.topRowY(rows) - topY) <= 1 }
+                  log("interaction|scroll-top|\(name)|expected=\(topY)|actual=\(topRowY(rows))|ok=\(atTop)")
+                  XCTAssertTrue(atTop, "\(name) 计数前应回到列表顶部")
+              }
+
               private func assertRowsEnd(_ rows: XCUIElementQuery, bar: CGFloat, state: String,
                                          detail: String, scrolls: Bool = true) {
                   func frames() -> [CGRect] { rows.allElementsBoundByIndex.map { $0.frame } }
@@ -1471,6 +1484,7 @@ jobs:
                   XCTAssertTrue(waitUntil(20) { cards.count > 0 }, "导入前衣橱应有种子单品")
                   let window = app.windows.firstMatch
                   record("b17-backup-before-closet", "导入前衣橱", true)
+                  let closetTopY = topRowY(cards)
                   var last = cards.allElementsBoundByIndex.map { $0.frame }
                   for _ in 0..<14 {
                       dragSlowUp(window)
@@ -1484,6 +1498,7 @@ jobs:
                   guard tap(button("灵感库"), "library-tab") else { return }
                   let looks = app.buttons.matching(identifier: "look-card")
                   XCTAssertTrue(waitUntil(20) { looks.count > 0 }, "导入前灵感库应有种子灵感")
+                  let looksTopY = topRowY(looks)
                   var lastLooks = looks.allElementsBoundByIndex.map { $0.frame }
                   for _ in 0..<10 {
                       dragSlowUp(window)
@@ -1493,7 +1508,8 @@ jobs:
                   }
                   let beforeLooks = looks.count
                   log("interaction|backup-count|before_looks=\(beforeLooks)")
-                  record("b18-backup-before-looks", "导入前灵感库", beforeLooks > 0)
+                  XCTAssertEqual(beforeLooks, 5, "导入前灵感库应有 5 套")
+                  record("b18-backup-before-looks", "导入前灵感库", beforeLooks == 5)
                   guard tap(button("衣橱"), "wardrobe-tab") else { return }
                   guard tap(item("closet-settings-gear"), "open-settings") else { return }
                   let export = button("导出备份")
@@ -1581,6 +1597,7 @@ jobs:
                   let afterCards = app.buttons.matching(identifier: "closet-card")
                   XCTAssertTrue(waitUntil(20) { afterCards.count > 0 }, "导入后应回到衣橱并显示单品")
                   record("b24-backup-after-closet", "导入后衣橱", true)
+                  scrollToTop(afterCards, topY: closetTopY, name: "closet-after")
                   var lastAfter = afterCards.allElementsBoundByIndex.map { $0.frame }
                   for _ in 0..<14 {
                       dragSlowUp(window)
@@ -1594,6 +1611,7 @@ jobs:
                   guard tap(button("灵感库"), "library-tab-after") else { return }
                   let afterLooksQuery = app.buttons.matching(identifier: "look-card")
                   XCTAssertTrue(waitUntil(20) { afterLooksQuery.count > 0 }, "导入后灵感库应有内容")
+                  scrollToTop(afterLooksQuery, topY: looksTopY, name: "looks-after")
                   var lastAfterLooks = afterLooksQuery.allElementsBoundByIndex.map { $0.frame }
                   for _ in 0..<10 {
                       dragSlowUp(window)
@@ -1752,5 +1770,69 @@ jobs:
             ios/build/walkthrough/bottom-summary.json
             ios/build/walkthrough/exports/
             ios/build/walkthrough/backup-files/
+          if-no-files-found: warn
+          retention-days: 7
+
+  retryhold:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.scope == 'retryhold' }}
+    name: RetryHold x5
+    runs-on: macos-15
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: ios
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: 生成工程
+        run: |
+          command -v xcodegen >/dev/null || brew install xcodegen
+          xcodegen generate
+      - name: 选择并预启动 iPhone 16 模拟器
+        id: simulator
+        run: |
+          device=$(xcrun simctl list devices available -j | python3 -c '
+          import json,sys
+          rows=[(r,d) for r,ds in json.load(sys.stdin)["devices"].items() if ".iOS-" in r for d in ds if d["name"]=="iPhone 16"]
+          assert rows, "iPhone 16 simulator unavailable"
+          print(min(rows,key=lambda a:("iOS-18-5" not in a[0],a[0]))[1]["udid"])')
+          echo "device=$device" >> "$GITHUB_OUTPUT"
+          xcrun simctl boot "$device" || true
+          xcrun simctl bootstatus "$device" -b
+      - name: 单测连跑 5 次（仅 testRetryDuringCandidatePanAndStationaryHold）
+        env:
+          SIM_DEVICE: ${{ steps.simulator.outputs.device }}
+        run: |
+          mkdir -p build/retryhold
+          fail=0
+          for i in 1 2 3 4 5; do
+            set +e
+            xcodebuild test -project OOTD.xcodeproj -scheme OOTD -configuration Debug \
+              -only-testing:OOTDUITests/AcceptanceTests/testRetryDuringCandidatePanAndStationaryHold \
+              -parallel-testing-enabled NO \
+              -destination "platform=iOS Simulator,id=$SIM_DEVICE" \
+              -resultBundlePath build/retryhold/run-$i.xcresult \
+              2>&1 | tee build/retryhold/run-$i.log
+            status=${PIPESTATUS[0]}
+            set -e
+            echo "run-$i exit=$status" | tee -a build/retryhold/status.txt
+            if [[ "$status" -ne 0 ]]; then fail=1; fi
+          done
+          exit "$fail"
+      - name: 上传 5 次原始记录
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ootd-retryhold
+          path: |
+            ios/build/retryhold/run-1.log
+            ios/build/retryhold/run-2.log
+            ios/build/retryhold/run-3.log
+            ios/build/retryhold/run-4.log
+            ios/build/retryhold/run-5.log
+            ios/build/retryhold/status.txt
+            ios/build/retryhold/run-*.xcresult/
           if-no-files-found: warn
           retention-days: 7

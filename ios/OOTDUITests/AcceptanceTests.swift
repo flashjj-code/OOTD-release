@@ -3300,7 +3300,15 @@ final class AcceptanceTests: XCTestCase {
             !self.hasDialogOption(["重新识别", "放弃识别"]) && self.button("内搭").exists
         }, "放弃识别后手动单品表单应可操作")
         tap(button("内搭"), "manual-item-layer")
-        XCTAssertTrue(button("内搭").isSelected)
+        // 先按原时机取值再截图，避免截图耗时掩盖选中慢；断言仍只认点击后立刻取到的值。
+        let selectedAfterTap = button("内搭").isSelected
+        captureEvidence("manual-item-layer-after-tap")
+        if !selectedAfterTap {
+            let later = waitUntil(2) { self.button("内搭").isSelected }
+            print("[U2-LAYER] immediate=false within2s=\(later) frame=\(button("内搭").frame)")
+            captureEvidence("manual-item-layer-after-2s")
+        }
+        XCTAssertTrue(selectedAfterTap)
         chooseStyle("衬衫", alongside: "T恤", step: "manual-item-style")
         scrollSheetUp()
         tap(button("白色"), "manual-item-color")
