@@ -1045,6 +1045,26 @@ jobs:
                   return nil
               }
 
+              /// 系统文件页的「我的 iPhone」行：中间的空白字符随系统排版变化，不按固定空格匹配；跳过导航栏标题。
+              private func tapMyIPhone(timeout: TimeInterval, _ action: String) -> String? {
+                  let predicate = NSPredicate(format: "label MATCHES %@ OR label == %@",
+                                              "我的[^A-Za-z]{0,3}iPhone", "On My iPhone")
+                  let deadline = Date().addingTimeInterval(timeout)
+                  repeat {
+                      for target in [app.cells.matching(predicate).firstMatch,
+                                     app.buttons.matching(predicate).firstMatch,
+                                     app.staticTexts.matching(predicate).firstMatch] {
+                          if target.exists && target.isHittable && target.frame.minY > 120 {
+                              log("action|\(action)|tap|\(target.label)|\(target.frame)")
+                              target.tap()
+                              return target.label
+                          }
+                      }
+                      runLoop(0.2)
+                  } while Date() < deadline
+                  return nil
+              }
+
               private func tapAnyElement(_ labels: [String], timeout: TimeInterval, _ action: String) -> String? {
                   let deadline = Date().addingTimeInterval(timeout)
                   repeat {
@@ -1521,15 +1541,24 @@ jobs:
                                                       "我的 iPhone", "On My iPhone", "浏览", "Browse", "最近项目", "Recents"], in: app)
                   log("interaction|backup-export-picker|labels=\(pickerLabels)|button_count=\(app.buttons.count)|nav_count=\(app.navigationBars.count)")
                   record("b19-backup-export-picker", "导出备份：系统文件存储页", true)
-                  _ = tapAnyElement(["我的 iPhone", "On My iPhone"], timeout: 1, "backup-export-location-first")
+                  let storeButton = app.buttons.matching(NSPredicate(format: "label == %@", "存储")).firstMatch
+                  if !storeButton.exists { _ = tapMyIPhone(timeout: 1, "backup-export-location-first") }
                   var saveChosen = tapAnyButton(["存储", "保存", "Save", "移动", "完成", "Done"], timeout: 8, "backup-export-save")
                   if saveChosen == nil {
-                      _ = tapAnyButton(["我的 iPhone", "On My iPhone", "浏览", "Browse"], timeout: 3, "backup-export-location")
+                      if !storeButton.exists { _ = tapMyIPhone(timeout: 3, "backup-export-location") }
                       runLoop(0.8)
                       saveChosen = tapAnyButton(["存储", "保存", "Save", "移动", "完成", "Done"], timeout: 5, "backup-export-save-again")
                   }
                   log("interaction|backup-export-save|chosen=\(saveChosen ?? "<none>")")
-                  let backToSettings = waitUntil(20) { export.exists && export.isHittable }
+                  // 系统文件页加载慢时「存储」可能刚出现：在原有 20 秒内继续找，不另加等待。
+                  let backToSettings = waitUntil(20) {
+                      if saveChosen == nil, storeButton.exists, storeButton.isHittable, storeButton.isEnabled {
+                          self.log("action|backup-export-save-late|tap|存储|\(storeButton.frame)")
+                          storeButton.tap()
+                          saveChosen = "存储"
+                      }
+                      return export.exists && export.isHittable
+                  }
                   log("interaction|backup-exported|back=\(backToSettings)")
                   XCTAssertTrue(backToSettings, "导出备份保存文件后应回到设置页")
                   runLoop(0.3)
@@ -1555,7 +1584,7 @@ jobs:
                   if !picked {
                       _ = tapAnyElement(["浏览", "Browse", "我的 iPhone", "On My iPhone"], timeout: 3, "backup-import-browse")
                       runLoop(1.0)
-                      _ = tapAnyElement(["我的 iPhone", "On My iPhone"], timeout: 2, "backup-import-location")
+                      _ = tapMyIPhone(timeout: 2, "backup-import-location")
                       runLoop(1.0)
                       if waitUntil(4, { fileCell.exists || fileAny.exists }) {
                           let hit = fileCell.exists ? fileCell : fileAny
@@ -1608,6 +1637,21 @@ jobs:
                   let afterCloset = afterCards.count
                   log("interaction|backup-count|after_closet=\(afterCloset)")
                   XCTAssertEqual(afterCloset, beforeCloset, "导入后衣橱件数应与导出前一致")
+                  // 小屏懒加载网格会回收顶部几行，全部列表数不全 9 件：再按互不重叠的四类逐一精确核对。
+                  var closetTotal = 0
+                  for (name, expected) in [("上装", 2), ("外套", 3), ("下装", 2), ("鞋包配饰", 2)] {
+                      guard tap(button(name), "filter-after-\(name)") else {
+                          XCTFail("导入后应能切到\(name)")
+                          return
+                      }
+                      let matched = waitUntil(5) { afterCards.count == expected }
+                      let count = afterCards.count
+                      log("interaction|backup-category|\(name)|expected=\(expected)|count=\(count)")
+                      XCTAssertTrue(matched, "导入后\(name)应有 \(expected) 件，实际 \(count)")
+                      closetTotal += count
+                  }
+                  log("interaction|backup-count|after_closet_total=\(closetTotal)")
+                  XCTAssertEqual(closetTotal, 9, "导入后衣橱应有 9 件")
                   guard tap(button("灵感库"), "library-tab-after") else { return }
                   let afterLooksQuery = app.buttons.matching(identifier: "look-card")
                   XCTAssertTrue(waitUntil(20) { afterLooksQuery.count > 0 }, "导入后灵感库应有内容")
