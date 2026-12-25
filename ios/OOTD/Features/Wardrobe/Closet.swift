@@ -207,7 +207,7 @@ struct Closet: View {
                             .accessibilityIdentifier("closet-card")
                     }
                 }
-            }
+            }.clearsTabBar()
         }.refreshable { await book.refreshWardrobe() }
     }
 

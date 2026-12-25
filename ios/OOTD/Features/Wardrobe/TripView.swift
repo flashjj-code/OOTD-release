@@ -236,7 +236,7 @@ struct TripView: View {
                         }
                     }
                 }
-            }.padding(.bottom, 4)
+            }.padding(.bottom, 4).clearsTabBar()
         }
     }
 
@@ -560,6 +560,7 @@ private struct TripPickSheet: View {
                     Text("按选择重算").font(Magazine.sans(12)).tracking(2.0).foregroundStyle(Color.paper)
                         .padding(.horizontal, 22).padding(.vertical, 12)
                         .background(Color.ink)
+                        .target()
                 }
                 .disabled(!canSubmit)
                 .opacity(canSubmit ? 1 : 0.35)
@@ -610,12 +611,13 @@ private struct TripBoard: View {
                         .font(Magazine.sans(10)).tracking(1.4).foregroundStyle(Color.ink)
                         .padding(.horizontal, 12).padding(.vertical, 6)
                         .lineBox()
-                        .contentShape(Rectangle())
+                        // 细线框仍高 26.5，上下多出的只扩大点击范围。
+                        .target()
                 }.disabled(busy)
             }.padding(.horizontal, 14).frame(height: 40)
         }
         .background(Color.card)
-        .hairlineFrame()
+        .overlay { Rectangle().strokeBorder(Color.hairline).allowsHitTesting(false) }
         .task {
             await load()
             busy = false

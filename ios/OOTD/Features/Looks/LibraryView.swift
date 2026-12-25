@@ -13,6 +13,15 @@ extension View {
             .background(Color.paper.ignoresSafeArea())
     }
     func note() -> some View { font(.caption).foregroundStyle(Color.captionInk) }
+    /// 首层页面的滚动内容末尾让出底栏高度。多选操作栏自带留白，出现时不再补。
+    func clearsTabBar() -> some View { modifier(TabBarClearance()) }
+}
+
+private struct TabBarClearance: ViewModifier {
+    @EnvironmentObject var book: Catalog
+    func body(content: Content) -> some View {
+        content.padding(.bottom, book.hasBatchBar ? 0 : Album.barHeight)
+    }
 }
 
 struct Retry: View {
@@ -181,7 +190,7 @@ struct LibraryView: View {
                             }
                         }.frame(maxWidth: .infinity)
                     }
-                }
+                }.clearsTabBar()
             }
             .refreshable {
                 await book.refreshLooks()
@@ -273,34 +282,35 @@ struct Shopping: View {
             SeasonBar()
             if let rows = book.needs {
                 ScrollView {
-                    if rows.isEmpty { EmptyView() }
-                    ForEach(rows.indices, id: \.self) { index in
-                        let row = rows[index]
-                        Button {
-                            expanded = expanded == index ? nil : index
-                        } label: {
-                            HStack(alignment: .top, spacing: 12) {
-                                Sketch(style: row.style_type, layer: row.layer).frame(width: 64, height: 72)
-                                VStack(alignment: .leading, spacing: 6) {
-                                    Text(row.color_name + row.style_type)
-                                        .font(Magazine.serif(13)).foregroundStyle(Color.ink)
-                                    Text("\(labelFor(row.layer)) @ \(row.lookCount)套灵感")
-                                        .font(Magazine.sans(10)).tracking(0.8).foregroundStyle(Color.captionInk)
-                                    GeometryReader { geo in
-                                        ZStack(alignment: .leading) {
-                                            Rectangle().fill(Color.hairline)
-                                            Rectangle().fill(Color.ink)
-                                                .frame(width: geo.size.width * barWidth(row.lookCount, rows[0].lookCount))
-                                        }
-                                    }.frame(height: 1.5)
+                    VStack {
+                        ForEach(rows.indices, id: \.self) { index in
+                            let row = rows[index]
+                            Button {
+                                expanded = expanded == index ? nil : index
+                            } label: {
+                                HStack(alignment: .top, spacing: 12) {
+                                    Sketch(style: row.style_type, layer: row.layer).frame(width: 64, height: 72)
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        Text(row.color_name + row.style_type)
+                                            .font(Magazine.serif(13)).foregroundStyle(Color.ink)
+                                        Text("\(labelFor(row.layer)) @ \(row.lookCount)套灵感")
+                                            .font(Magazine.sans(10)).tracking(0.8).foregroundStyle(Color.captionInk)
+                                        GeometryReader { geo in
+                                            ZStack(alignment: .leading) {
+                                                Rectangle().fill(Color.hairline)
+                                                Rectangle().fill(Color.ink)
+                                                    .frame(width: geo.size.width * barWidth(row.lookCount, rows[0].lookCount))
+                                            }
+                                        }.frame(height: 1.5)
+                                    }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
                                 }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                            .contentShape(Rectangle())
-                        }.buttonStyle(.plain)
-                        if expanded == index { Covers(ids: row.lookIds).padding(.vertical, 10) }
-                        Hairline()
-                    }
+                                .contentShape(Rectangle())
+                            }.buttonStyle(.plain)
+                            if expanded == index { Covers(ids: row.lookIds).padding(.vertical, 10) }
+                            Hairline()
+                        }
+                    }.clearsTabBar()
                 }.id(book.revision)
             } else {
                 Spacer()

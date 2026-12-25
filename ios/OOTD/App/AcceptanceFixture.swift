@@ -1,6 +1,7 @@
 import SwiftUI
 
 #if DEBUG && targetEnvironment(simulator)
+import SwiftData
 import UIKit
 
 @MainActor
@@ -11,6 +12,9 @@ enum AcceptanceFixture {
               arguments.indices.contains(flag + 1) else { return nil }
         return arguments[flag + 1]
     }
+
+    /// 手指按住满一秒后由逐帧采样置真，重试结果此时才返回。
+    static var retryHeld = false
 
     static func catalog(_ scenario: String) -> Catalog {
         let media = MediaStore(root: FileManager.default.temporaryDirectory
@@ -90,6 +94,15 @@ enum AcceptanceFixture {
             try seedLooks(store, media: media)
             try seedTrash(store, media: media)
         case "trip-seed":
+            if let count = ProcessInfo.processInfo.environment["OOTD_WALK_TRIP_ITEMS"] {
+                guard let count = Int(count), (1...boardPieces.count).contains(count) else {
+                    preconditionFailure("OOTD_WALK_TRIP_ITEMS 只能是 1 到 \(boardPieces.count)")
+                }
+                return try seedBoard(store, media: media, count: count)
+            }
+            if ProcessInfo.processInfo.environment["OOTD_WALK_LONG_LISTS"] == "1" {
+                return try seedLongLists(store, media: media)
+            }
             try seedTripWardrobe(store, media: media)
             try seedTripLooks(store, media: media)
         default:
@@ -215,6 +228,106 @@ enum AcceptanceFixture {
             seedSlot("seed_look_winter_inner", "inner", "针织衫", "深灰色"),
             seedSlot("seed_look_winter_bottom", "bottom", "休闲裤", "黑色"),
         ])
+    }
+
+    // MARK: - 平铺图走查（透明底，图形全部由程序画出）
+
+    /// 每五件凑一套，同一分层的颜色互不相近，打包后件数正好等于要求的数量。
+    private static let boardPieces: [(style: String, layer: String, color: String)] = [
+        ("大衣", "outer", "黑色"), ("衬衫", "inner", "白色"), ("牛仔裤", "bottom", "牛仔蓝"),
+        ("短靴", "shoes", "黑色"), ("托特包", "bag", "驼色"),
+        ("风衣", "outer", "驼色"), ("针织衫", "inner", "酒红色"), ("半身裙", "bottom", "黑色"),
+        ("运动鞋", "shoes", "白色"), ("手提包", "bag", "黑色"),
+        ("夹克", "outer", "军绿色"), ("T恤", "inner", "藏青色"), ("休闲裤", "bottom", "驼色"),
+        ("短靴", "shoes", "深棕色"), ("斜挎包", "bag", "酒红色"),
+        ("西装", "outer", "藏青色"), ("卫衣", "inner", "浅灰色"), ("短裤", "bottom", "军绿色"),
+        ("乐福鞋", "shoes", "酒红色"), ("双肩包", "bag", "军绿色"),
+    ]
+
+    private static func seedBoard(_ store: LocalStore, media: MediaStore, count: Int) throws {
+        var slots = [SlotDraft]()
+        for (index, piece) in boardPieces.prefix(count).enumerated() {
+            let id = String(format: "seed_board_%02d", index)
+            let hex = ColorEngine.palette[piece.color] ?? ""
+            try insertItem(store, media: media, data: boardImage(piece.style, hex, clear: false), id: id,
+                           styleType: piece.style, layers: [piece.layer], colorName: piece.color)
+            let cutout = try media.saveCutout(id: id, png: boardImage(piece.style, hex, clear: true))
+            try store.setCutout(id: id, cutoutImagePath: cutout, status: CutoutQueue.Status.done)
+            slots.append(seedSlot(id + "_slot", piece.layer, piece.style, piece.color, override: .manual(id)))
+            if slots.count == 5 || index == count - 1 {
+                try insertLook(store, media: media, data: seedJPEG(), id: "seed_board_look_\(index / 5)",
+                               season: "spring_autumn", slots: slots)
+                slots.removeAll()
+            }
+        }
+    }
+
+    /// 灵感库、衣橱「全部」「暂缺」「断舍离」都长到要滚动：八套各缺一件，十件衣服入库满三十天且没有一套用到。
+    private static func seedLongLists(_ store: LocalStore, media: MediaStore) throws {
+        for (index, piece) in boardPieces.prefix(10).enumerated() {
+            try insertItem(store, media: media, data: seedJPEG(), id: "seed_long_\(index)",
+                           styleType: piece.style, layers: [piece.layer], colorName: piece.color)
+        }
+        for item in try store.context.fetch(FetchDescriptor<WardrobeItemEntity>()) {
+            item.createdAt = Date().addingTimeInterval(-30 * 86400)
+        }
+        try store.context.save()
+        for (index, piece) in boardPieces.prefix(8).enumerated() {
+            let id = "seed_long_look_\(index)"
+            try insertLook(store, media: media, data: seedJPEG(), id: id, season: "spring_autumn",
+                           slots: [seedSlot(id + "_slot", piece.layer, piece.style, piece.color, override: .missing)])
+        }
+    }
+
+    /// 坐标按 600×800 画布的百分比，四周留出透明边。
+    private static func boardShapes(_ style: String) -> [[(CGFloat, CGFloat)]] {
+        func top(_ hem: CGFloat, _ cuff: CGFloat) -> [(CGFloat, CGFloat)] {
+            [(30, 12), (42, 9), (50, 14), (58, 9), (70, 12), (92, cuff - 5), (80, cuff), (72, 32),
+             (72, hem), (28, hem), (28, 32), (20, cuff), (8, cuff - 5)]
+        }
+        func pair(_ shoe: [(CGFloat, CGFloat)]) -> [[(CGFloat, CGFloat)]] { [shoe, shoe.map { ($0.0 + 42, $0.1) }] }
+        switch style {
+        case "大衣", "风衣": return [top(92, 58)]
+        case "T恤": return [top(66, 32)]
+        case "牛仔裤", "休闲裤": return [[(32, 6), (68, 6), (74, 94), (56, 94), (50, 36), (44, 94), (26, 94)]]
+        case "短裤": return [[(28, 25), (72, 25), (80, 62), (54, 62), (50, 44), (46, 62), (20, 62)]]
+        case "半身裙": return [[(36, 20), (64, 20), (82, 78), (18, 78)]]
+        case "短靴": return pair([(12, 28), (30, 28), (31, 54), (46, 60), (47, 68), (12, 68)])
+        case "运动鞋", "乐福鞋": return pair([(10, 52), (24, 50), (32, 57), (46, 61), (47, 68), (10, 68)])
+        case "托特包", "手提包", "斜挎包", "双肩包":
+            return [[(34, 42), (34, 24), (66, 24), (66, 42), (61, 42), (61, 28), (39, 28), (39, 42)],
+                    [(22, 42), (78, 42), (84, 78), (16, 78)]]
+        default: return [top(70, 58)]
+        }
+    }
+
+    private static func boardImage(_ style: String, _ hex: String, clear: Bool) -> Data {
+        let size = CGSize(width: 600, height: 800)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = !clear
+        let renderer = UIGraphicsImageRenderer(size: size, format: format)
+        let draw: (UIGraphicsImageRendererContext) -> Void = { context in
+            if !clear {
+                UIColor.white.setFill()
+                context.fill(CGRect(origin: .zero, size: size))
+            }
+            for shape in boardShapes(style) {
+                let path = UIBezierPath()
+                for (index, point) in shape.enumerated() {
+                    let point = CGPoint(x: point.0 * size.width / 100, y: point.1 * size.height / 100)
+                    if index == 0 { path.move(to: point) } else { path.addLine(to: point) }
+                }
+                path.close()
+                path.lineWidth = 6
+                path.lineJoinStyle = .round
+                UIColor(Color(hex: hex)).setFill()
+                UIColor.gray.setStroke()
+                path.fill()
+                path.stroke()
+            }
+        }
+        return clear ? renderer.pngData(actions: draw) : renderer.jpegData(withCompressionQuality: 0.9, actions: draw)
     }
 
     // MARK: - 种子工具
@@ -354,7 +467,14 @@ private actor FixtureVision: VisionService {
         case "multi-delete", "batch-delete", "batch-anchor", "batch-more-anchor", "batch-scroll":
             if ["batch-delete","batch-anchor","batch-more-anchor"].contains(scenario) && splits == 1 { return nil }
             let anchorRetry = ["batch-anchor","batch-more-anchor"].contains(scenario) && splits == 3
-            if anchorRetry {
+            if anchorRetry, ProcessInfo.processInfo.environment["OOTD_WALK_RETRY_ON_HOLD"] == "1" {
+                // 机器快慢不一，不靠固定秒数猜手指何时按下。等不到就照常返回，由用例判失败。
+                let start = ContinuousClock.now
+                while !(await AcceptanceFixture.retryHeld), !Task.isCancelled,
+                      ContinuousClock.now - start < .seconds(30) {
+                    try? await Task.sleep(for:.milliseconds(50))
+                }
+            } else if anchorRetry {
                 try? await Task.sleep(for:.seconds(scenario == "batch-more-anchor" ? 18 : 6))
             }
             // 对应 group/delete_01：黑大衣（立领双排扣）/ 酒红上装 / 驼色下装，bbox 固定。

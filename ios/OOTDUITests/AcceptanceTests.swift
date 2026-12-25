@@ -1019,19 +1019,21 @@ final class AcceptanceTests: XCTestCase {
         XCTAssertTrue(waitUntil(Wait.cards) { self.cards.count == 1 })
     }
 
-    private func assertRetryFrames(file: StaticString = #filePath, line: UInt = #line) {
+    private func assertRetryFrames(held: Bool = false, file: StaticString = #filePath, line: UInt = #line) {
         let report = element("batch-submit").value as? String ?? ""
         print("[BATCH-SUBMIT-RAW] \(name) | \(report)")
         let fields = report.split(separator:"|")
-        guard fields.count == 5, fields[0] == "row-1-1",
+        guard fields.count == 6, fields[0] == "row-1-1",
               let before = Int(fields[1]), let after = Int(fields[2]),
-              let maximum = Double(fields[3]), let movingUpdates = Int(fields[4]) else {
+              let maximum = Double(fields[3]), let movingUpdates = Int(fields[4]),
+              let heldFrames = Int(fields[5]) else {
             return XCTFail("缺少逐帧记录 \(report)", file:file, line:line)
         }
         XCTAssertGreaterThanOrEqual(before, 2, report, file:file, line:line)
         XCTAssertGreaterThanOrEqual(after, 2, report, file:file, line:line)
         XCTAssertLessThanOrEqual(maximum, 2, report, file:file, line:line)
         XCTAssertEqual(movingUpdates, 0, report, file:file, line:line)
+        if held { XCTAssertGreaterThan(heldFrames, 0, "结果没有在按住期间返回 \(report)", file:file, line:line) }
     }
 
     func testBatchRetryKeepsVisiblePhotoTwoRow() {
@@ -1206,6 +1208,8 @@ final class AcceptanceTests: XCTestCase {
     }
 
     func testRetryDuringCandidatePanAndStationaryHold() {
+        app.launchEnvironment["OOTD_WALK_RETRY_ON_HOLD"] = "1"
+        defer { app.launchEnvironment.removeValue(forKey:"OOTD_WALK_RETRY_ON_HOLD") }
         for horizontal in [true,false] {
             launch(horizontal ? "BatchPan" : "BatchHold","batch-anchor")
             tap(button("衣橱"),"wardrobe")
@@ -1234,7 +1238,7 @@ final class AcceptanceTests: XCTestCase {
             }
             XCTAssertTrue(waitUntil(3) { self.text("点选要移出衣橱的").exists && self.isPlacedAndHittable(row, in:viewport) && abs(row.frame.minY-y) <= 2 })
             XCTAssertEqual(row.frame.minY,y,accuracy:2)
-            assertRetryFrames()
+            assertRetryFrames(held:true)
             app.terminate()
         }
     }
@@ -1559,6 +1563,104 @@ final class AcceptanceTests: XCTestCase {
         tap(button("打包"), "pack-empty")
         assertLabel("trip-stats", "0 件 / 0 套", "empty-stats")
         visible(text("本季暂无可搭灵感"), "empty-trip")
+    }
+
+    /// 透明底衣服打包 5、12、20 件：件数准确，「存入相册」可点高度不小于 44 且能滚到底栏上方，滚到底时末行不被底栏盖住。
+    func testTripBoardSaveClearsBottomBar() {
+        defer { app.launchEnvironment.removeValue(forKey: "OOTD_WALK_TRIP_ITEMS") }
+        for (count, looks) in [(5, 1), (12, 3), (20, 4)] {
+            app.launchEnvironment["OOTD_WALK_TRIP_ITEMS"] = String(count)
+            launch("TripBoard\(count)", "trip-seed", lookCards: looks)
+            tap(button("衣橱"), "wardrobe")
+            tap(button("出游"), "trip-segment")
+            tap(button("打包"), "pack")
+            assertLabel("trip-stats", "\(count) 件 / \(looks) 套", "stats")
+            let bar = button("灵感库").frame.minY - 10
+            let save = button("存入相册")
+            XCTAssertTrue(waitUntil(Wait.cards) { save.exists && save.isEnabled })
+            XCTAssertGreaterThanOrEqual(save.frame.height, 44)
+            for _ in 0..<12 where save.frame.maxY > bar { dragPageUp() }
+            XCTAssertLessThanOrEqual(save.frame.maxY, bar)
+            XCTAssertTrue(save.isHittable)
+            captureEvidence("save-above-bar")
+            // 清单行的名字以「1 套」结尾，最后一行就是滚动内容的末尾。
+            let rows = app.buttons.matching(NSPredicate(format: "label ENDSWITH %@", "1 套"))
+            XCTAssertEqual(rows.count, count)
+            let last = rows.element(boundBy: count - 1)
+            for _ in 0..<20 where last.frame.maxY > bar { dragPageUp() }
+            XCTAssertLessThanOrEqual(last.frame.maxY, bar)
+            captureEvidence("list-end")
+            app.terminate()
+        }
+    }
+
+    /// 灵感库、衣橱「全部」「暂缺」「断舍离」滚到底，末行都停在底栏上方。
+    /// 多选操作栏替下底栏时，末行紧挨操作栏，不留双份空白。375 和 390 通用。
+    func testListsEndAboveBottomBar() {
+        app.launchEnvironment["OOTD_WALK_LONG_LISTS"] = "1"
+        defer { app.launchEnvironment.removeValue(forKey: "OOTD_WALK_LONG_LISTS") }
+        launch("ListEnds", "trip-seed", lookCards: nil)
+        let looks = app.buttons.matching(identifier: "look-card")
+        XCTAssertTrue(waitUntil(Wait.cards) { looks.count > 0 })
+        // 底栏上沿比标签按钮高 10。
+        let bar = button("灵感库").frame.minY - 10
+        assertListEnds(looks, above: bar, "library-end")
+
+        let more = moreMenuButton("look-more-menu")
+        XCTAssertTrue(waitUntil(Wait.menu) { self.isOnScreen(more) })
+        tapWindowCenter(of: more)
+        guard let select = waitForChoice("选择", timeout: Wait.menu) else { return XCTFail("灵感库菜单缺少选择") }
+        tap(select, "select-looks")
+        XCTAssertTrue(element("look-batch-delete").waitForExistence(timeout: Wait.value))
+        assertListEnds(looks, above: element("look-batch-delete").frame.minY, "library-selecting-end")
+        tap(button("look-select-cancel"), "cancel-looks")
+
+        tap(button("衣橱"), "wardrobe")
+        XCTAssertTrue(waitUntil(Wait.cards) { self.cards.count > 0 })
+        assertListEnds(cards, above: bar, "all-end")
+        openClosetMenu("select-items-menu")
+        tapClosetMenuItem("选择", "select-items")
+        assertListEnds(cards, above: bar, "all-selecting-none-end", scrolls: false)
+        tap(button("closet-card"), "select-one")
+        XCTAssertTrue(button("删除所选单品").waitForExistence(timeout: Wait.value))
+        assertListEnds(cards, above: button("删除所选单品").frame.minY, "all-selecting-end", scrolls: false)
+        tap(element("closet-select-cancel"), "cancel-items")
+
+        tap(button("暂缺"), "needs-segment")
+        let needs = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "套灵感"))
+        XCTAssertTrue(waitUntil(Wait.cards) { needs.count == 8 })
+        assertListEnds(needs, above: bar, "needs-end")
+
+        tap(button("断舍离"), "declutter-segment")
+        let stale = app.buttons.matching(identifier: "declutter-card")
+        XCTAssertTrue(waitUntil(Wait.cards) { stale.count > 0 })
+        assertListEnds(stale, above: bar, "declutter-end")
+    }
+
+    /// 滚到位置不再变化，再核对末行下沿。空出超过 24 说明留白加重了。
+    private func assertListEnds(_ rows: XCUIElementQuery, above bar: CGFloat, _ step: String, scrolls: Bool = true,
+                                file: StaticString = #filePath, line: UInt = #line) {
+        func frames() -> [CGRect] { rows.allElementsBoundByIndex.map { $0.frame } }
+        let first = frames()
+        var last = first, settled = false
+        for _ in 0..<20 where !settled {
+            dragPageUp()
+            let next = frames()
+            settled = next == last
+            last = next
+        }
+        XCTAssertTrue(settled, "\(step) 没有滚到底", file: file, line: line)
+        if scrolls { XCTAssertNotEqual(first, last, "\(step) 内容不够长，没有滚动", file: file, line: line) }
+        let bottom = last.map { $0.maxY }.max() ?? .infinity
+        XCTAssertLessThanOrEqual(bottom, bar + 0.5, step, file: file, line: line)
+        XCTAssertGreaterThanOrEqual(bottom, bar - 24, step, file: file, line: line)
+        captureEvidence(step)
+    }
+
+    private func dragPageUp() {
+        let start = app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8))
+        start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -160)),
+                    withVelocity: .slow, thenHoldForDuration: 0.3)
     }
 
     /// U9 放大单击关闭（B7）：中心/四角/缩放后单击均关闭；双击只复位不关闭；拖动捏合不误关；左上角关闭仍可用。

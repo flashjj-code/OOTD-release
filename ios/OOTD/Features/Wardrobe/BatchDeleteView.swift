@@ -794,8 +794,9 @@ private final class BatchMotion: UIGestureRecognizer {
     private var report: ((String) -> Void)?
     private var baseline: CGFloat?
     private var maximum: CGFloat = 0
-    private var before = 0, after = 0, movingUpdates = 0
-    private var completed = false
+    private var before = 0, after = 0, movingUpdates = 0, held = 0
+    private var heldSince: CFTimeInterval?
+    private var completed = false, wasInteracting = false
 
     func record(_ submit: @escaping (String) -> Void) {
         link?.invalidate()
@@ -804,25 +805,33 @@ private final class BatchMotion: UIGestureRecognizer {
         before = 0
         after = 0
         movingUpdates = 0
+        held = 0
+        heldSince = nil
         completed = false
+        wasInteracting = false
+        AcceptanceFixture.retryHeld = false
         report = submit
-        let display = CADisplayLink(target:self, selector:#selector(sample))
+        let display = CADisplayLink(target:self, selector:#selector(sample(_:)))
         display.add(to:.main,forMode:.common)
         link = display
     }
 
-    @objc private func sample() {
+    @objc private func sample(_ display: CADisplayLink) {
         guard let scroll = view as? UIScrollView, let window = scroll.window else { return }
+        let moving = interacting
+        defer { wasInteracting = moving }
         // 第六行实际挂入显示树才算完成，独立于保位算法。
         if !completed, let last = parts.object(forKey:"row-0-5"), last.window === window,
            last.layer.presentation() != nil {
             completed = true
-            if interacting { movingUpdates += 1 }
+            // 上一帧就按着才算。手指可能在结果放出之后、这次采样之前才落下。
+            if moving && wasInteracting { movingUpdates += 1 }
         }
         if !completed && (scroll.isDragging || scroll.isDecelerating) {
             baseline = nil
             before = 0
             maximum = 0
+            heldSince = nil
             return
         }
         // 从显示树读取整行的窗口坐标，越出视窗仍取样，不使用校正量。
@@ -836,8 +845,15 @@ private final class BatchMotion: UIGestureRecognizer {
         guard let baseline else { return }
         maximum = max(maximum,abs(y - baseline))
         if completed { after += 1 } else { before += 1 }
+        if !completed {
+            // 按满一秒才放出结果，held 只数结果放出后仍按着的帧。
+            if !moving { heldSince = nil }
+            else if AcceptanceFixture.retryHeld { held += 1 }
+            else if let heldSince { AcceptanceFixture.retryHeld = display.timestamp - heldSince >= 1 }
+            else { heldSince = display.timestamp }
+        }
         if after == 2 || after == 8 || (after > 2 && maximum > 2) {
-            report?("row-1-1|\(before)|\(after)|\(Double(maximum))|\(movingUpdates)")
+            report?("row-1-1|\(before)|\(after)|\(Double(maximum))|\(movingUpdates)|\(held)")
         }
         if after >= 8 {
             link?.invalidate()

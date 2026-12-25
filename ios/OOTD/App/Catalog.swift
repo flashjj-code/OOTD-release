@@ -48,6 +48,8 @@ final class Catalog: ObservableObject {
     var isBatchEditing: Bool { closetSelecting && !closetSelection.isEmpty }
     /// 灵感库选择态（含 N=0）：全局 Tab 底栏一律收起，把底部让给选择态「删除」底栏。
     var isLookBatchEditing: Bool { lookSelecting }
+    /// 任一多选操作栏已替下全局底栏。
+    var hasBatchBar: Bool { isBatchEditing || isLookBatchEditing }
 
     init(store: LocalStore, media: MediaStore) {
         self.store = store
@@ -627,6 +629,9 @@ final class Catalog: ObservableObject {
 
 @MainActor
 struct Album: View {
+    /// 底栏高度：上留白 10、内容 44、下留白 4。底栏加在 NavigationStack 外面，页内滚动区收不到这段留白，由 `clearsTabBar` 补。
+    static let barHeight: CGFloat = 58
+
     @StateObject var book: Catalog
     @Binding var settings: Bool
     @Environment(\.scenePhase) private var phase
@@ -663,7 +668,7 @@ struct Album: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             // 二级推送页（灵感详情）按剧本隐藏全局底栏；
             // 衣橱多选操作态（≥1 件选中）也隐藏，把底部安全区整条让给多选操作栏。
-            if book.route.isEmpty && book.closetRoute.isEmpty && !book.isBatchEditing && !book.isLookBatchEditing {
+            if book.route.isEmpty && book.closetRoute.isEmpty && !book.hasBatchBar {
                 HStack(alignment: .top, spacing: 0) {
                     tab("灵感库", 0)
                         .acceptanceTemporaryFiles(book.media)

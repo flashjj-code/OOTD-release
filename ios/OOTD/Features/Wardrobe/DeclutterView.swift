@@ -22,8 +22,9 @@ struct DeclutterView: View {
                                     .frame(maxWidth: .infinity, alignment: .leading)
                             }.contentShape(Rectangle())
                         }.buttonStyle(.plain)
+                            .accessibilityIdentifier("declutter-card")
                     }
-                }
+                }.clearsTabBar()
             }
         }.overlay {
             if let result {
