@@ -1164,24 +1164,30 @@ jobs:
                   let photos = XCUIApplication(bundleIdentifier: "com.apple.mobileslideshow")
                   photos.launch()
                   XCTAssertTrue(waitUntil(20) { photos.state == .runningForeground }, "系统相册未启动")
-                  for _ in 0..<3 {
-                      var moved = false
-                      for title in ["继续", "完成", "开始使用", "好", "Continue", "Get Started", "OK"] {
-                          let candidate = photos.buttons.matching(NSPredicate(format: "label == %@", title)).firstMatch
-                          if candidate.exists && candidate.isHittable {
-                              candidate.tap()
-                              moved = true
-                              runLoop(0.5)
-                              break
+                  // 新功能介绍页可能晚几秒才弹出，截图前后都要清。
+                  func dismissIntro() {
+                      for _ in 0..<3 {
+                          var moved = false
+                          for title in ["继续", "完成", "开始使用", "好", "Continue", "Get Started", "OK"] {
+                              let candidate = photos.buttons.matching(NSPredicate(format: "label == %@", title)).firstMatch
+                              if candidate.exists && candidate.isHittable {
+                                  candidate.tap()
+                                  moved = true
+                                  runLoop(0.5)
+                                  break
+                              }
                           }
+                          if !moved { break }
                       }
-                      if !moved { break }
                   }
+                  dismissIntro()
                   runLoop(2.0)
+                  dismissIntro()
                   let cells = photos.cells.allElementsBoundByIndex
                   let images = photos.images.allElementsBoundByIndex
                   log("interaction|photos-app|count=\(count)|cells=\(cells.count)|images=\(images.count)|buttons=\(photos.buttons.count)")
                   record(gridId, "相册图库 \(count) 件导出图", photos.state == .runningForeground)
+                  dismissIntro()
                   let candidates = (cells.isEmpty ? images : cells).filter {
                       $0.exists && $0.isHittable && $0.frame.width >= 40 && $0.frame.height >= 40
                   }
@@ -1255,6 +1261,18 @@ jobs:
                       XCTAssertTrue(sawToast, "\(plan.count) 件保存后应出现已存入相册提示")
                       record(plan.ids[2], "\(plan.count) 件已存入相册", sawToast)
                       capturePhotosLibrary(count: plan.count, gridId: plan.ids[3], openId: plan.ids[4])
+                      if plan.count == 20 {
+                          // 长列表夹具的出游页没有可搭灵感，是空页；有内容的滚到底在这里拍。
+                          var lastY = save.frame.minY
+                          for _ in 0..<14 {
+                              dragSlowUp(window)
+                              let y = save.frame.minY
+                              if abs(y - lastY) < 0.5 { break }
+                              lastY = y
+                          }
+                          log("interaction|trip-end|count=20|save=\(save.frame)|bar=\(bar)")
+                          record("a41-trip-end-twenty", "20 件出游页滚到底", true)
+                      }
                   }
               }
 
