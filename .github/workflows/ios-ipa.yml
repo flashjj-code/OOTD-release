@@ -304,6 +304,7 @@ jobs:
       - name: 运行模拟数据走查
         env:
           WALK_CASES: ${{ matrix.cases }}
+          RUN_BOTTOM: ${{ matrix.part != 'b' && '1' || '0' }}
         run: |
           # Independent walkthrough source exists only on the disposable CI runner.
           cat > OOTDUITests/SimulatorWalkthrough.swift <<'SWIFT'
@@ -1578,7 +1579,7 @@ jobs:
           trap stop_recording EXIT
           flags=()
           for test in $WALK_CASES; do flags+=("-only-testing:OOTDUITests/SimulatorWalkthrough/$test"); done
-          if [[ "${{ matrix.part }}" != "b" ]]; then
+          if [[ "$RUN_BOTTOM" == "1" ]]; then
             flags+=("-only-testing:OOTDUITests/AcceptanceTests/testTripBoardSaveClearsBottomBar")
             flags+=("-only-testing:OOTDUITests/AcceptanceTests/testListsEndAboveBottomBar")
           fi
