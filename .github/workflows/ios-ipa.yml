@@ -7,7 +7,7 @@ on:
         required: true
         type: choice
         default: all
-        options: [all, ipa, ui1, ui2, ui2a, ui2b, ui3, ui4, walk390, walk390a, walk390b, walk375, jumpsuit, retryhold]
+        options: [all, ipa, ui1, ui2, ui2a, ui2b, ui3, ui4, walk390, walk390a, walk390b, walk375, jumpsuit, retryhold, u2layer]
   push:
     tags: ['v*']
 
@@ -1832,6 +1832,69 @@ jobs:
             ios/build/walkthrough/bottom-summary.json
             ios/build/walkthrough/exports/
             ios/build/walkthrough/backup-files/
+          if-no-files-found: warn
+          retention-days: 7
+
+  u2layer:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.scope == 'u2layer' }}
+    name: U2 layer repeat ${{ matrix.part }}
+    runs-on: macos-15
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        part: [1, 2, 3, 4]
+    defaults:
+      run:
+        working-directory: ios
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: 生成工程
+        run: |
+          command -v xcodegen >/dev/null || brew install xcodegen
+          xcodegen generate
+      - name: 连跑 5 次（仅 testU2WardrobeAddDestinationTrimAndFailure，失败不中断）
+        run: |
+          mkdir -p build/u2layer
+          device=$(xcrun simctl list devices available -j | python3 -c '
+          import json,sys
+          rows = [(r,d) for r, ds in json.load(sys.stdin)["devices"].items() if ".iOS-" in r for d in ds if d["name"]=="iPhone 16"]
+          assert rows, "iPhone 16 simulator unavailable"
+          print(min(rows,key=lambda a:("iOS-18-5" not in a[0],a[0]))[1]["udid"])')
+          fail=0
+          for i in 1 2 3 4 5; do
+            set +e
+            xcodebuild test -project OOTD.xcodeproj -scheme OOTD -configuration Debug \
+              -only-testing:OOTDUITests/AcceptanceTests/testU2WardrobeAddDestinationTrimAndFailure \
+              -parallel-testing-enabled NO \
+              -destination "platform=iOS Simulator,id=$device" \
+              -resultBundlePath build/u2layer/run-$i.xcresult \
+              2>&1 | tee build/u2layer/run-$i.log
+            status=${PIPESTATUS[0]}
+            set -e
+            tapped=$(grep -c 'Tap "内搭" Button' build/u2layer/run-$i.log || true)
+            echo "run-$i exit=$status layer-taps=$tapped" | tee -a build/u2layer/status.txt
+            grep -F '[U2-LAYER]' build/u2layer/run-$i.log | tee -a build/u2layer/status.txt || true
+            if [[ "$status" -ne 0 ]]; then fail=1; fi
+          done
+          exit "$fail"
+      - name: 导出截图
+        if: ${{ !cancelled() }}
+        run: |
+          for i in 1 2 3 4 5; do
+            [[ -d build/u2layer/run-$i.xcresult ]] || continue
+            xcrun xcresulttool export attachments --path build/u2layer/run-$i.xcresult --output-path build/u2layer/attachments-$i || true
+          done
+      - name: 上传原始记录
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ootd-u2layer-${{ matrix.part }}
+          path: ios/build/u2layer/
           if-no-files-found: warn
           retention-days: 7
 
