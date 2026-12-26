@@ -3,20 +3,25 @@ on:
   workflow_dispatch:
     inputs:
       scope:
-        description: "Run all jobs or only unit tests and unsigned package"
+        description: "Run full acceptance and package, or select a test scope"
         required: true
         type: choice
         default: all
-        options: [all, ipa, ui1, ui2, ui2a, ui2b, ui3, ui4, walk390, walk390a, walk390b, walk375, jumpsuit, retryhold, ui5, album, proof]
+        options: [all, unit, ipa, ui1, ui2, ui2a, ui2b, ui3, ui4, walk390, walk390a, walk390b, walk375, jumpsuit, retryhold, ui5, album, proof]
   push:
     tags: ['v*']
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.scope == 'ipa' && 'all' || inputs.scope || 'all' }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
 
 jobs:
-  ipa:
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.scope == 'all' || inputs.scope == 'ipa' }}
+  unit:
+    outputs:
+      skipped: ${{ steps.unit-counts.outputs.skipped }}
     runs-on: macos-15
     timeout-minutes: 45
     defaults:
@@ -41,15 +46,39 @@ jobs:
                      for d in rows if d["name"].startswith("iPhone")]
           print(next((d for d in devices if d["name"] == "iPhone 16"), devices[-1])["udid"])')
           echo "device=$device" >> "$GITHUB_OUTPUT"
+      - name: 构建共享模拟器测试产物
+        run: |
+          xcodebuild build-for-testing -project OOTD.xcodeproj -scheme OOTD -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath build/shared
+          xcodebuild -version > build/shared/Build/Products/xcode-version.txt
+          uname -m > build/shared/Build/Products/runner-arch.txt
       - name: 运行模拟器单元测试
         env:
           SIM_SHOTS_DIR: ${{ github.workspace }}/ios/build/sim-shots
           SIM_DEVICE: ${{ steps.simulator.outputs.device }}
         run: |
           mkdir -p build
-          xcodebuild test -project OOTD.xcodeproj -scheme OOTD -only-testing:OOTDTests \
+          configs=(build/shared/Build/Products/*.xctestrun)
+          [[ ${#configs[@]} == 1 && -f "${configs[0]}" ]]
+          xcodebuild test-without-building -xctestrun "${configs[0]}" -only-testing:OOTDTests \
             -destination "platform=iOS Simulator,id=$SIM_DEVICE" \
             -resultBundlePath build/unit.xcresult 2>&1 | tee build/unit.log
+      - name: 核对单测计数
+        id: unit-counts
+        run: |
+          xcrun xcresulttool get test-results summary --path build/unit.xcresult > build/unit-summary.json
+          python3 - <<'PY'
+          import json, os, pathlib, re
+          result = json.loads(pathlib.Path("build/unit-summary.json").read_text())
+          passed = result["passedTests"]
+          skipped = result["skippedTests"]
+          assert passed > 0 and result["failedTests"] == 0 and result["totalTestCount"] == passed + skipped, result
+          log = pathlib.Path("build/unit.log").read_text(errors="replace")
+          cases = re.findall(r"Test Case '-\[\S+ (\w+)\]' skipped \(", log)
+          assert len(cases) == skipped and set(cases) <= {"testCPrivateTestdataWhenAvailable"}, cases
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              print(f"skipped={skipped}", file=out)
+          PY
       - name: 校验 8 屏真图断言
         env:
           SIM_SHOTS_DIR: ${{ github.workspace }}/ios/build/sim-shots
@@ -80,65 +109,33 @@ jobs:
           path: ios/build/sim-shots/*.png
           if-no-files-found: error
           retention-days: 14
-      - name: 编译无签名真机版
+      - name: 打包共享测试产物
+        if: ${{ inputs.scope != 'unit' && inputs.scope != 'proof' && inputs.scope != 'retryhold' }}
         run: |
-          xcodebuild build -project OOTD.xcodeproj -scheme OOTD -configuration Release \
-            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
-            ARCHS=arm64 CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" 2>&1 | tee build/unsigned-build.log
-      - name: 打包并解包校验
-        run: |
-          mkdir Payload
-          ditto build/Build/Products/Release-iphoneos/OOTD.app Payload/OOTD.app
-          zip -qry OOTD-v2-unsigned.ipa Payload
-          unzip -t OOTD-v2-unsigned.ipa
-          unzip -q OOTD-v2-unsigned.ipa -d verify_ipa
-          app=verify_ipa/Payload/OOTD.app
-          plutil -lint "$app/Info.plist"
-          test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = com.jimmy.ootd
-          test "$(plutil -extract CFBundleExecutable raw "$app/Info.plist")" = OOTD
-          test "$(plutil -extract CFBundleShortVersionString raw "$app/Info.plist")" = "2.3.0"
-          test "$(plutil -extract CFBundleVersion raw "$app/Info.plist")" = "2"
-          test "$(plutil -extract NSPhotoLibraryAddUsageDescription raw "$app/Info.plist")" = "用于将搭配平铺图保存到系统相册"
-          test -f "$app/NotoSerifSC-Regular.otf"
-          test -x "$app/OOTD"
-          lipo -archs "$app/OOTD" | grep -qw arm64
-          test ! -d "$app/PlugIns"
-      - name: 核对走查开关没有进正式包
-        run: |
-          # 同一条查法先在调试包里查到，证明查法有效，再要求正式包为 0。
-          names=$(grep -rhoE 'OOTD_WALK_[A-Z_]+' OOTD | sort -u)
-          debug=$(ls -d ~/Library/Developer/Xcode/DerivedData/OOTD-*/Build/Products/Debug-iphonesimulator/OOTD.app | head -1)
-          release=verify_ipa/Payload/OOTD.app
-          {
-            shasum -a 256 OOTD-v2-unsigned.ipa "$release/OOTD"
-            for name in $names OOTD_WALK_ ootd-ui-acceptance; do
-              d=$({ grep -raoF -- "$name" "$debug" || true; } | wc -l | tr -d ' ')
-              r=$({ grep -raoF -- "$name" "$release" || true; } | wc -l | tr -d ' ')
-              echo "$name 调试包=$d 正式包=$r"
-            done
-          } | tee build/release-switch-check.txt
-          ! grep -E '调试包=0 |正式包=[1-9]' build/release-switch-check.txt
+          tar -czf build/shared-tests.tar.gz -C build/shared/Build Products
+          du -h build/shared-tests.tar.gz
       - uses: actions/upload-artifact@v4
+        if: ${{ inputs.scope != 'unit' && inputs.scope != 'proof' && inputs.scope != 'retryhold' }}
         with:
-          name: OOTD-v2-unsigned
-          path: ios/OOTD-v2-unsigned.ipa
+          name: ootd-shared-tests
+          path: ios/build/shared-tests.tar.gz
           if-no-files-found: error
-
-      - name: 保存单测结果与构建日志
+          retention-days: 3
+      - name: 保存单测结果与日志
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
-          name: ootd-unit-and-build
+          name: ootd-unit
           path: |
             ios/build/unit.xcresult/
             ios/build/unit.log
-            ios/build/unsigned-build.log
-            ios/build/release-switch-check.txt
+            ios/build/unit-summary.json
           if-no-files-found: warn
           retention-days: 7
 
   ui:
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.scope == 'all' || inputs.scope == 'ui2' || inputs.scope == 'ui2a' || inputs.scope == 'ui2b' || inputs.scope == 'ui1' || inputs.scope == 'ui3' || inputs.scope == 'ui4' || inputs.scope == 'ui5' || inputs.scope == 'proof' }}
+    needs: unit
+    if: ${{ github.event_name != 'workflow_dispatch' || contains(fromJSON('["all","ipa","ui1","ui2","ui2a","ui2b","ui3","ui4","ui5","proof"]'), inputs.scope) }}
     name: UI group ${{ matrix.shard }}
     runs-on: macos-15
     timeout-minutes: 55
@@ -153,7 +150,19 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: actions/download-artifact@v4
+        if: ${{ inputs.scope != 'proof' }}
+        with:
+          name: ootd-shared-tests
+          path: ios/build
+      - name: 解包并检查跨 runner 兼容性
+        if: ${{ inputs.scope != 'proof' }}
+        run: |
+          tar -xzf build/shared-tests.tar.gz -C build
+          diff -u build/Products/xcode-version.txt <(xcodebuild -version)
+          diff -u build/Products/runner-arch.txt <(uname -m)
       - name: 生成工程
+        if: ${{ inputs.scope == 'proof' }}
         run: |
           command -v xcodegen >/dev/null || brew install xcodegen
           xcodegen generate
@@ -176,6 +185,7 @@ jobs:
           git diff
       - name: 运行并核对本组 UI 用例
         env:
+          SCOPE: ${{ inputs.scope }}
           TEST_CASES: ${{ matrix.cases }}
           MODEL: ${{ matrix.model || 'iPhone 16' }}
         run: |
@@ -200,7 +210,14 @@ jobs:
             done ) &
           sizer=$!
           set +e
-          xcodebuild test -project OOTD.xcodeproj -scheme OOTD -configuration Debug \
+          if [[ "$SCOPE" != proof ]]; then
+            configs=(build/Products/*.xctestrun)
+            [[ ${#configs[@]} == 1 && -f "${configs[0]}" ]] || exit 1
+            invocation=(test-without-building -xctestrun "${configs[0]}")
+          else
+            invocation=(test -project OOTD.xcodeproj -scheme OOTD -configuration Debug)
+          fi
+          xcodebuild "${invocation[@]}" \
             "${flags[@]}" -parallel-testing-enabled NO \
             -destination "platform=iOS Simulator,id=$device" \
             -resultBundlePath build/acceptance-ui.xcresult 2>&1 | tee build/acceptance-ui.log
@@ -218,6 +235,7 @@ jobs:
           (root/"group-summary.json").write_text(json.dumps(result,indent=2))
           print(json.dumps(result))
           assert not result["missing"] and not result["unexpected"], "UI shard did not execute all assigned tests"
+          assert "skipped" not in cases.values(), "assigned UI tests were skipped"
           PY
           exit "$status"
       - name: 导出验收截图
@@ -242,7 +260,8 @@ jobs:
           retention-days: 7
 
   jumpsuit:
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.scope == 'all' || inputs.scope == 'jumpsuit' }}
+    needs: [unit, ui]
+    if: ${{ !cancelled() && needs.unit.result == 'success' && ((github.event_name != 'workflow_dispatch' || inputs.scope == 'all' || inputs.scope == 'ipa') || inputs.scope == 'jumpsuit') && (!(github.event_name != 'workflow_dispatch' || inputs.scope == 'all' || inputs.scope == 'ipa') || needs.ui.result == 'success' || needs.ui.result == 'failure') }}
     name: Jumpsuit UI walkthrough
     runs-on: macos-15
     timeout-minutes: 40
@@ -254,10 +273,17 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: ootd-shared-tests
+          path: ios/build
+      - name: 解包并检查跨 runner 兼容性
+        run: |
+          tar -xzf build/shared-tests.tar.gz -C build
+          diff -u build/Products/xcode-version.txt <(xcodebuild -version)
+          diff -u build/Products/runner-arch.txt <(uname -m)
       - name: 准备模拟器和工程
         run: |
-          command -v xcodegen >/dev/null || brew install xcodegen
-          xcodegen generate
           mkdir -p build/jumpsuit
           device=$(xcrun simctl list devices available -j | python3 -c '
           import json,sys
@@ -273,10 +299,22 @@ jobs:
           recorder=$!
           stop_recording() { kill -INT "$recorder" 2>/dev/null || true; wait "$recorder" || true; }
           trap stop_recording EXIT
-          xcodebuild test -project OOTD.xcodeproj -scheme OOTD -configuration Debug \
+          configs=(build/Products/*.xctestrun)
+          [[ ${#configs[@]} == 1 && -f "${configs[0]}" ]] || exit 1
+          xcodebuild test-without-building -xctestrun "${configs[0]}" \
             -only-testing:OOTDUITests/JumpsuitWalkthroughTests -parallel-testing-enabled NO \
             -destination "platform=iOS Simulator,id=$JUMPSUIT_DEVICE" \
             -resultBundlePath build/jumpsuit/walkthrough.xcresult 2>&1 | tee build/jumpsuit/walkthrough.log
+      - name: 核对两条连体衣场景均通过
+        run: |
+          python3 - <<'PY'
+          import collections, pathlib, re
+          log = pathlib.Path("build/jumpsuit/walkthrough.log").read_text(errors="replace")
+          cases = re.findall(r"Test Case '-\[OOTDUITests\.(\w+) (test\w+)\]' (passed|failed|skipped) \(", log)
+          expected = [("JumpsuitWalkthroughTests", name) for name in ("testLookJumpsuitRemoveVestAndReopen", "testMultiSplitRemoveResizeAndReopen")]
+          counts = collections.Counter((suite, name, result) for suite, name, result in cases)
+          assert counts == collections.Counter((suite, name, "passed") for suite, name in expected), counts
+          PY
       - name: 导出截图
         if: ${{ !cancelled() }}
         run: |
@@ -293,7 +331,8 @@ jobs:
           retention-days: 7
 
   walkthrough:
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.scope == 'all' || inputs.scope == 'walk390' || inputs.scope == 'walk390a' || inputs.scope == 'walk390b' || inputs.scope == 'walk375' || inputs.scope == 'album' }}
+    needs: [unit, ui]
+    if: ${{ !cancelled() && needs.unit.result == 'success' && ((github.event_name != 'workflow_dispatch' || inputs.scope == 'all' || inputs.scope == 'ipa') || inputs.scope == 'walk390' || inputs.scope == 'walk390a' || inputs.scope == 'walk390b' || inputs.scope == 'walk375' || inputs.scope == 'album') && (!(github.event_name != 'workflow_dispatch' || inputs.scope == 'all' || inputs.scope == 'ipa') || needs.ui.result == 'success' || needs.ui.result == 'failure') }}
     name: Walkthrough ${{ matrix.width }}pt ${{ matrix.part }}
     runs-on: macos-15
     timeout-minutes: 40
@@ -308,6 +347,15 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: ootd-shared-tests
+          path: ios/build
+      - name: 解包并检查跨 runner 兼容性
+        run: |
+          tar -xzf build/shared-tests.tar.gz -C build
+          diff -u build/Products/xcode-version.txt <(xcodebuild -version)
+          diff -u build/Products/runner-arch.txt <(uname -m)
       - name: 选择真实模拟器并记录实际分辨率
         env:
           MODEL: ${{ matrix.model }}
@@ -349,8 +397,6 @@ jobs:
           WALK_CASES: ${{ matrix.cases }}
           RUN_BOTTOM: ${{ matrix.bottom }}
         run: |
-          command -v xcodegen >/dev/null || brew install xcodegen
-          xcodegen generate
           python3 - <<'PY'
           import pathlib, struct, zlib
           root = pathlib.Path("build/walkthrough/album-fixtures")
@@ -381,10 +427,24 @@ jobs:
             flags+=("-only-testing:OOTDUITests/AcceptanceTests/testTripBoardSaveClearsBottomBar")
             flags+=("-only-testing:OOTDUITests/AcceptanceTests/testListsEndAboveBottomBar")
           fi
-          xcodebuild test -project OOTD.xcodeproj -scheme OOTD -configuration Debug \
+          configs=(build/Products/*.xctestrun)
+          [[ ${#configs[@]} == 1 && -f "${configs[0]}" ]] || exit 1
+          xcodebuild test-without-building -xctestrun "${configs[0]}" \
             "${flags[@]}" -parallel-testing-enabled NO \
             -destination "platform=iOS Simulator,id=$WALK_DEVICE" \
             -resultBundlePath build/walkthrough/walkthrough.xcresult 2>&1 | tee build/walkthrough/walkthrough.log
+      - name: 核对走查用例均通过
+        run: |
+          python3 - <<'PY'
+          import collections, pathlib, re
+          log = pathlib.Path("build/walkthrough/walkthrough.log").read_text(errors="replace")
+          cases = re.findall(r"Test Case '-\[OOTDUITests\.(\w+) (test\w+)\]' (passed|failed|skipped) \(", log)
+          expected = [("SimulatorWalkthrough", name) for name in "${{ matrix.cases }}".split()]
+          if "${{ matrix.bottom }}" == "1":
+              expected.extend(("AcceptanceTests", name) for name in ("testTripBoardSaveClearsBottomBar", "testListsEndAboveBottomBar"))
+          counts = collections.Counter((suite, name, result) for suite, name, result in cases)
+          assert counts == collections.Counter((suite, name, "passed") for suite, name in expected), counts
+          PY
       - name: 核对 375/390 底栏留白 UI 用例
         if: ${{ !cancelled() && matrix.bottom }}
         run: |
@@ -497,6 +557,7 @@ jobs:
           retention-days: 7
 
   retryhold:
+    needs: unit
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.scope == 'retryhold' }}
     name: RetryHold x5
     runs-on: macos-15
@@ -557,5 +618,93 @@ jobs:
             ios/build/retryhold/run-5.log
             ios/build/retryhold/status.txt
             ios/build/retryhold/run-*.xcresult/
+          if-no-files-found: warn
+          retention-days: 7
+  ipa:
+    needs: [unit, ui, jumpsuit, walkthrough]
+    if: ${{ success() && (github.event_name != 'workflow_dispatch' || inputs.scope == 'all' || inputs.scope == 'ipa') && needs.ui.result == 'success' && needs.jumpsuit.result == 'success' && needs.walkthrough.result == 'success' }}
+    runs-on: macos-15
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: ios
+        shell: bash
+    steps:
+      - name: 拦截有跳过的单测结果
+        env:
+          UNIT_SKIPPED: ${{ needs.unit.outputs.skipped }}
+        run: |
+          if [[ "$UNIT_SKIPPED" != 0 ]]; then
+            echo "::error::完整出包要求单测跳过数为 0，实际为 $UNIT_SKIPPED"
+            exit 1
+          fi
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: ootd-shared-tests
+          path: ios/build
+      - name: 解包并检查跨 runner 兼容性
+        run: |
+          tar -xzf build/shared-tests.tar.gz -C build
+          diff -u build/Products/xcode-version.txt <(xcodebuild -version)
+          diff -u build/Products/runner-arch.txt <(uname -m)
+      - name: 生成工程
+        run: |
+          command -v xcodegen >/dev/null || brew install xcodegen
+          xcodegen generate
+      - name: 编译无签名真机版
+        run: |
+          xcodebuild build -project OOTD.xcodeproj -scheme OOTD -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
+            ARCHS=arm64 CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" 2>&1 | tee build/unsigned-build.log
+      - name: 打包并解包校验
+        run: |
+          mkdir Payload
+          ditto build/Build/Products/Release-iphoneos/OOTD.app Payload/OOTD.app
+          zip -qry OOTD-v2-unsigned.ipa Payload
+          unzip -t OOTD-v2-unsigned.ipa
+          unzip -q OOTD-v2-unsigned.ipa -d verify_ipa
+          app=verify_ipa/Payload/OOTD.app
+          plutil -lint "$app/Info.plist"
+          test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = com.jimmy.ootd
+          test "$(plutil -extract CFBundleExecutable raw "$app/Info.plist")" = OOTD
+          test "$(plutil -extract CFBundleShortVersionString raw "$app/Info.plist")" = "2.3.0"
+          test "$(plutil -extract CFBundleVersion raw "$app/Info.plist")" = "2"
+          test "$(plutil -extract NSPhotoLibraryAddUsageDescription raw "$app/Info.plist")" = "用于将搭配平铺图保存到系统相册"
+          test -f "$app/NotoSerifSC-Regular.otf"
+          test -x "$app/OOTD"
+          lipo -archs "$app/OOTD" | grep -qw arm64
+          test ! -d "$app/PlugIns"
+      - name: 核对走查开关没有进正式包
+        run: |
+          # 同一条查法先在调试包里查到，证明查法有效，再要求正式包为 0。
+          names=$(grep -rhoE 'OOTD_WALK_[A-Z_]+' OOTD | sort -u)
+          debug=build/Products/Debug-iphonesimulator/OOTD.app
+          release=verify_ipa/Payload/OOTD.app
+          {
+            shasum -a 256 OOTD-v2-unsigned.ipa "$release/OOTD"
+            for name in $names OOTD_WALK_ ootd-ui-acceptance; do
+              d=$({ grep -raoF -- "$name" "$debug" || true; } | wc -l | tr -d ' ')
+              r=$({ grep -raoF -- "$name" "$release" || true; } | wc -l | tr -d ' ')
+              echo "$name 调试包=$d 正式包=$r"
+            done
+          } | tee build/release-switch-check.txt
+          ! grep -E '调试包=0 |正式包=[1-9]' build/release-switch-check.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OOTD-v2-unsigned
+          path: ios/OOTD-v2-unsigned.ipa
+          if-no-files-found: error
+
+      - name: 保存构建与检查日志
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ootd-build
+          path: |
+            ios/build/unsigned-build.log
+            ios/build/release-switch-check.txt
           if-no-files-found: warn
           retention-days: 7

@@ -266,11 +266,7 @@ struct BatchDeleteView: View {
         if let batch {
             let total = batch.busy ? batch.total : max(1, reloading.count)
             let current = batch.busy ? min(batch.completed + 1, total) : 1
-            let words = Text(busy ? "识别中 \(current)/\(total)" : "点选要移出衣橱的").note()
-            if large {
-                // 大字号页头随列表滚动，说明在一行和两行间变化会顶动下面的照片，始终按较长的一句占高。
-                Text("点选要移出衣橱的").note().hidden().overlay(alignment:.topLeading) { words }
-            } else { words }
+            Text(busy ? "识别中 \(current)/\(total)" : "点选要移出衣橱的").note()
         } else if loading { ProgressView() }
     }
 
@@ -369,7 +365,6 @@ struct BatchDeleteView: View {
     private func header(_ batch: PhotoDeleteBatch, _ index:Int, _ state:PhotoDeleteBatch.State) -> some View {
         let small = !large && collapsed.contains(index)
         let layout = large ? AnyLayout(VStackLayout(alignment:.leading,spacing:4)) : AnyLayout(HStackLayout(spacing:8))
-        let again = Button { retry(batch,index) } label: { Text("重试").boxTarget() }
         return layout {
             if small { BatchImage(image:photos[index]).frame(width:36,height:36).accessibilityHidden(true) }
             Text("照片 \(index+1) / \(photos.count)").font(large ? Magazine.sizedSerif(labelSize) : Magazine.serif(small ? labelSize*0.8 : labelSize))
@@ -381,10 +376,8 @@ struct BatchDeleteView: View {
             case .failed:
                 Text("识别失败").font(.caption).foregroundStyle(Color.removal)
                 if !large { Spacer() }
-                again.disabled(reloading.contains(index)).accessibilityIdentifier("batch-retry-\(index)")
+                Button { retry(batch,index) } label: { Text("重试").boxTarget() }.disabled(reloading.contains(index)).accessibilityIdentifier("batch-retry-\(index)")
             }
-            // 大字号「重试」独占一行。重试途中留住这行的高度，再次失败时下面的照片不移位。
-            if large, isWorking(state), batch.retried.contains(index) { again.hidden() }
             if !large && !isFailure(state) { Spacer(minLength:0) }
         }.frame(maxWidth:.infinity,minHeight:48,alignment:.leading)
             // 候选图横滑时一直铺到屏幕边，吸顶底色也要盖到同宽。
@@ -449,13 +442,6 @@ struct BatchDeleteView: View {
             Spacer(minLength:0)
             Image(systemName:"chevron.right").font(.caption).foregroundStyle(Color.captionInk)
         }.padding(.horizontal,16).frame(minHeight:56).contentShape(Rectangle())
-    }
-
-    private func isWorking(_ state:PhotoDeleteBatch.State) -> Bool {
-        switch state {
-        case .waiting, .recognizing: return true
-        default: return false
-        }
     }
 
     private func isFailure(_ state:PhotoDeleteBatch.State) -> Bool {

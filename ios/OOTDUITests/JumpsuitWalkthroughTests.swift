@@ -40,26 +40,43 @@ final class JumpsuitWalkthroughTests: XCTestCase {
         else { tap(app.buttons["测试图片 1"], "合成图片") }
     }
 
+    // 缩略图按钮和卡片在异步图片解码前就存在。两色必须在同一张元素截图中达标。
+    private func waitForFixtureColors(_ target: XCUIElement) -> Set<Int> {
+        let deadline = ProcessInfo.processInfo.systemUptime + 10
+        while true {
+            let screenshot = target.screenshot()
+            let colors = fixtureColors(screenshot.image)
+            if colors == [0, 1] { return colors }
+            if ProcessInfo.processInfo.systemUptime >= deadline {
+                add(XCTAttachment(screenshot: screenshot))
+                return colors
+            }
+            Thread.sleep(forTimeInterval: 0.2)
+        }
+    }
+
     // Compare visible card pixels with the two known colors used by the generated fixture.
     // This verifies content signatures, not exact crop or high-resolution sharpness.
-    private func fixtureColors(_ target: XCUIElement) -> Set<Int> {
-        let image = target.screenshot().image
+    private func fixtureColors(_ image: UIImage) -> Set<Int> {
         guard let cg = image.cgImage else { XCTFail("Screenshot has no pixels"); return [] }
         let width = cg.width, height = cg.height
-        var pixels = [UInt8](repeating: 0, count: width * height * 4)
-        guard let context = CGContext(data: &pixels, width: width, height: height, bitsPerComponent: 8,
+        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
                                       bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
-                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
+                                      bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue) else {
             XCTFail("Cannot decode screenshot"); return []
         }
         context.draw(cg, in: CGRect(x: 0, y: 0, width: width, height: height))
+        guard let pixels = context.data?.assumingMemoryBound(to: UInt8.self) else {
+            XCTFail("Cannot read screenshot pixels"); return []
+        }
+        defer { withExtendedLifetime(context) {} }
         let references = [UIColor.systemBlue, UIColor.systemIndigo].map { color -> (Int, Int, Int) in
             var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
             color.resolvedColor(with: UITraitCollection(userInterfaceStyle: .light)).getRed(&r, green: &g, blue: &b, alpha: &a)
             return (Int(r * 255), Int(g * 255), Int(b * 255))
         }
         var counts = [0, 0]
-        for offset in stride(from: 0, to: pixels.count, by: 4) {
+        for offset in stride(from: 0, to: width * height * 4, by: 4) {
             for (index, reference) in references.enumerated() {
                 if abs(Int(pixels[offset]) - reference.0) < 40 &&
                    abs(Int(pixels[offset + 1]) - reference.1) < 40 &&
@@ -118,7 +135,7 @@ final class JumpsuitWalkthroughTests: XCTestCase {
         openPhotoMenu()
         let original = element("import-photo-0")
         XCTAssertTrue(original.waitForExistence(timeout: 20))
-        let originalColors = fixtureColors(original)
+        let originalColors = waitForFixtureColors(original)
         XCTAssertEqual(originalColors, Set([0, 1]), "原始图须包含合成夹具的两种颜色")
         shot("split-original")
         tap(element("import-split-0"), "手动拆分")
@@ -158,8 +175,7 @@ final class JumpsuitWalkthroughTests: XCTestCase {
         XCTAssertTrue(cards.firstMatch.waitForExistence(timeout: 20))
         XCTAssertEqual(cards.count, 1)
         XCTAssertTrue(cards.firstMatch.label.contains("连体裤"))
-        let reopenedColors = fixtureColors(cards.firstMatch)
-        XCTAssertEqual(originalColors.intersection(reopenedColors), Set([0, 1]), "保存卡片须保留合成图片两种颜色")
+        XCTAssertEqual(waitForFixtureColors(cards.firstMatch), Set([0, 1]), "保存卡片须保留合成图片两种颜色")
         shot("split-card-content")
         tap(cards.firstMatch, "重开单品")
         let style = app.textFields.matching(NSPredicate(format: "placeholderValue == %@", "款式")).firstMatch
@@ -167,7 +183,7 @@ final class JumpsuitWalkthroughTests: XCTestCase {
         XCTAssertEqual(style.value as? String, "连体裤")
         let detailPhoto = element("item-detail-photo-loaded")
         XCTAssertTrue(detailPhoto.waitForExistence(timeout: 10), "重开后图片应可见")
-        XCTAssertEqual(originalColors.intersection(fixtureColors(detailPhoto)), Set([0, 1]),
+        XCTAssertEqual(waitForFixtureColors(detailPhoto), Set([0, 1]),
                        "重开图片须保留输入合成素材的两种颜色")
         shot("split-reopened")
     }

@@ -44,7 +44,7 @@ final class ScreenshotTests: XCTestCase {
                 extra.rootViewController = nil
                 continue
             }
-            try configure(book, name)
+            try await configure(book, name)
             await settle(window, 1.8)
             // 每屏都从顶部开始：上一屏的滚动残留会把本屏最顶部的内容（例如 04 屏的「可搭灵感」横条）顶出画面。
             scrollToTop(in: window)
@@ -126,7 +126,7 @@ final class ScreenshotTests: XCTestCase {
     }
 
     @MainActor
-    private func configure(_ book: Catalog, _ name: String) throws {
+    private func configure(_ book: Catalog, _ name: String) async throws {
         book.route = []
         book.closetRoute = []
         book.closetSelecting = false
@@ -157,9 +157,10 @@ final class ScreenshotTests: XCTestCase {
             XCTAssertTrue(book.isBatchEditing, "选中 2 件时必须进入多选操作态（隐藏双 Tab 底栏）")
         case "04-wardrobe-trip-result":
             book.tab = 1
-            book.closetSegment = "出游"
             book.refreshWardrobe()
-            book.planTrip(season: "spring_autumn", nights: 3)
+            // TripView 首次出现时从方案恢复选择。先完成异步打包，避免 revision 刷新按空选择重算。
+            book.tripPlan = try await book.planTrip(season: "spring_autumn", nights: 3)
+            book.closetSegment = "出游"
             // 匹配灵感为空时「可搭灵感」横条按空态隐藏，04 屏就只剩平铺画布。
             XCTAssertFalse(book.tripPlan?.looks.isEmpty ?? true, "04 屏 mock 必须带匹配灵感")
             XCTAssertFalse(book.tripPlan?.items.isEmpty ?? true, "04 屏 mock 必须带打包单品")
@@ -263,6 +264,7 @@ final class ScreenshotTests: XCTestCase {
             XCTAssertTrue(book.isBatchEditing, "03 屏多选操作底栏的显示条件在渲染前不成立")
         case "04-wardrobe-trip-result":
             XCTAssertFalse(book.tripPlan?.looks.isEmpty ?? true, "04 屏「可搭灵感」数据在渲染前被清空")
+            XCTAssertEqual(book.tripSelection.ids, book.tripPlan?.looks.map(\.id) ?? [], "04 屏选择顺序应与展示方案一致")
             XCTAssertEqual(book.tripPlan?.tendency, .minimal, "04 屏倾向行被重置")
         case "07-settings-ai":
             // 默认开关值来自 LocalSettings（查看开 / 改动关）；AI 区块本身依赖 P2 合入 SettingsView。

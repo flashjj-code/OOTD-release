@@ -252,11 +252,12 @@ struct PackingResult: Equatable, Sendable, Codable {
     var looks: [PackingLookRow]
     var tendency: TripTendency
     var themeColor: String?
+    var themeColors: [String]
     var themeEmpty: Bool
     var skippedLookIds: [String]
 
     enum CodingKeys: String, CodingKey {
-        case season, nights, summary, items, looks, tendency, themeColor, themeEmpty, skippedLookIds
+        case season, nights, summary, items, looks, tendency, themeColor, themeColors, themeEmpty, skippedLookIds
     }
 
     init(season: String,
@@ -266,6 +267,7 @@ struct PackingResult: Equatable, Sendable, Codable {
          looks: [PackingLookRow],
          tendency: TripTendency = .minimal,
          themeColor: String? = nil,
+         themeColors: [String] = [],
          themeEmpty: Bool = false,
          skippedLookIds: [String] = []) {
         self.season = season
@@ -274,7 +276,8 @@ struct PackingResult: Equatable, Sendable, Codable {
         self.items = items
         self.looks = looks
         self.tendency = tendency
-        self.themeColor = themeColor
+        self.themeColors = themeColors.isEmpty ? themeColor.map { [$0] } ?? [] : themeColors
+        self.themeColor = self.themeColors.first
         self.themeEmpty = themeEmpty
         self.skippedLookIds = skippedLookIds
     }
@@ -288,6 +291,9 @@ struct PackingResult: Equatable, Sendable, Codable {
         looks = try container.decode([PackingLookRow].self, forKey: .looks)
         tendency = try container.decodeIfPresent(TripTendency.self, forKey: .tendency) ?? .minimal
         themeColor = try container.decodeIfPresent(String.self, forKey: .themeColor)
+        let legacy = themeColor
+        themeColors = try container.decodeIfPresent([String].self, forKey: .themeColors) ?? legacy.map { [$0] } ?? []
+        themeColor = themeColors.first
         themeEmpty = try container.decodeIfPresent(Bool.self, forKey: .themeEmpty) ?? false
         skippedLookIds = try container.decodeIfPresent([String].self, forKey: .skippedLookIds) ?? []
     }

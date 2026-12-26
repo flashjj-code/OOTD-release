@@ -909,6 +909,8 @@ final class V221Tests: XCTestCase {
             static var echoKey = false
             static var wrapped = false
             static var status = 200
+            static var rateLimitedAt: ContinuousClock.Instant?
+            static var lastStart: ContinuousClock.Instant?
             static var timeout = false
             static var timeoutsLeft = 0
             static var choice: String?
@@ -918,6 +920,7 @@ final class V221Tests: XCTestCase {
             override class func canInit(with request: URLRequest) -> Bool { true }
             override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
             override func startLoading() {
+                Self.lastStart = .now
                 Self.requestCount += 1
                 Self.lastURL = request.url
                 Self.seconds = request.timeoutInterval
@@ -941,7 +944,9 @@ final class V221Tests: XCTestCase {
                     "model": "glm-4.1v-thinking-flash",
                     "choices": [["finish_reason": "stop", "message": ["content": answer]]]
                 ])
-                let response = HTTPURLResponse(url: request.url!, statusCode: Self.status, httpVersion: nil, headerFields: nil)!
+                let response = HTTPURLResponse(url: request.url!, statusCode: Self.status, httpVersion: nil,
+                                               headerFields: Self.status == 429 ? ["Retry-After": "1"] : nil)!
+                if Self.status == 429 { Self.rateLimitedAt = .now }
                 client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
                 client?.urlProtocol(self, didLoad: data)
                 client?.urlProtocolDidFinishLoading(self)
@@ -1198,16 +1203,34 @@ final class V221Tests: XCTestCase {
         XCTAssertNil(timedOut)
         XCTAssertEqual(client.lastFailureStage, .timeout)
         XCTAssertEqual(Capture.requestCount, 3)
+        let isolated = client.forBatchPhoto()
+        let invalid = await isolated.recognizeMulti(imageData: Data())
+        XCTAssertNil(invalid)
+        XCTAssertEqual(isolated.lastFailureStage, .parse)
+        XCTAssertEqual(client.lastFailureStage, .timeout)
         let batch = try XCTUnwrap(PhotoDeleteBatch(images:[image],items:[],service:client))
         await batch.run()
         XCTAssertEqual(batch.states,[.failed(.timeout)])
         XCTAssertEqual(Capture.requestCount,5)
         Capture.timeout = false
+        let otherImage = try XCTUnwrap(fakeCameraImage().jpegData(compressionQuality: 0.6))
         Capture.status = 429
-        let throttled = await client.recognizeMulti(imageData: image)
-        XCTAssertNil(throttled)
-        XCTAssertEqual(Capture.requestCount, 6)
+        await batch.retry(0)
+        XCTAssertEqual(batch.states, [.failed(.network)])
+        XCTAssertEqual(client.lastFailureStage, .timeout)
+        XCTAssertEqual(isolated.lastFailureStage, .parse)
+        XCTAssertEqual(Capture.requestCount, 6, "限流不应走超时重试")
+        XCTAssertTrue(batch.selectedIDs.isEmpty)
         Capture.status = 200
+        // 检查请求发出时间，避免把响应耗时算作冷却。
+        Capture.replies = [better]
+        let otherPhoto = client.forBatchPhoto()
+        let otherResult = await otherPhoto.recognizeMulti(imageData: otherImage)
+        XCTAssertEqual(otherResult?.map(\.styleType), ["短裙", "遮阳帽"])
+        XCTAssertEqual(Capture.requestCount, 7)
+        let limitedAt = try XCTUnwrap(Capture.rateLimitedAt)
+        let nextStart = try XCTUnwrap(Capture.lastStart)
+        XCTAssertGreaterThanOrEqual(limitedAt.duration(to: nextStart), .seconds(1))
         Capture.choice = #"{"match":2}"#
         let confirmed = await client.confirmPhoto(jpeg: image, ids: ["a", "b"])
         XCTAssertEqual(confirmed, "b")

@@ -243,7 +243,7 @@ struct LookEditor: View {
     let save: @MainActor (String, [Garment]) async throws -> Void
     var body: some View {
         let valid = !slots.isEmpty && slots.allSatisfy { $0.valid && $0.hasColor(in: book.options.palette) }
-        Editor(title: "编辑拆解", valid: valid, save: {
+        Editor(title: "编辑灵感", valid: valid, save: {
             try await save(season, slots)
         }) {
             Breakdown(season: $season, slots: $slots) { key in
