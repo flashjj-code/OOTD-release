@@ -60,9 +60,6 @@ final class Ingest: ObservableObject {
     @Published var mode = ""
     @Published var drafts = [Draft]()
     @Published var image: UIImage?
-    /// 单张表单的图框：图没到时先按这个宽高比占位，读不到文件头按正方形。
-    @Published private(set) var previewRatio: CGFloat = 1
-    @Published private(set) var previewFailed = false
     @Published var notice = ""
     @Published var failures = 0
     @Published private(set) var prepareFailures = 0
@@ -474,20 +471,11 @@ final class Ingest: ObservableObject {
     private func loadQuickImage() {
         guard mode == "quick", let first = prepared.first else { return }
         let url = first.previewURL
-        previewRatio = ImagePipeline.aspectRatio(url: url) ?? 1
-        previewFailed = false
         // 降采样放到后台，主线程只挂结果；形态/准备状态变了就丢弃。
         Task { @MainActor [weak self] in
-            #if DEBUG && targetEnvironment(simulator)
-            try? await Task.sleep(for: .seconds(AcceptanceFixture.Switch.previewDelay))
-            let source = AcceptanceFixture.Switch.previewFails ? URL(fileURLWithPath: "/dev/null") : url
-            #else
-            let source = url
-            #endif
-            let data = try? await ImagePipeline.downsampledJPEGAsync(url: source, edge: 1200, quality: 0.82)
+            guard let data = try? await ImagePipeline.downsampledJPEGAsync(url: url, edge: 1200, quality: 0.82) else { return }
             guard let self, self.mode == "quick", self.prepared.first?.previewURL == url else { return }
-            self.image = data.flatMap { UIImage(data: $0) }
-            self.previewFailed = self.image == nil
+            self.image = UIImage(data: data)
         }
     }
 
@@ -557,20 +545,9 @@ final class Ingest: ObservableObject {
         splitRecognitionFailed = false
 
         if plan.useCachedSnapshot, let snapshot = workspace.snapshot(plan.targetMode) {
-            var newImage: UIImage?
-            if plan.targetMode == "multi", let first = snapshot.first {
-                // 解码后再一次提交，先切形态会闪出单件表单。
-                preparing = true
-                newImage = (try? await ImagePipeline.downsampledJPEGAsync(url: first.prepared.previewURL,
-                                                                          edge: 1200, quality: 0.82)).flatMap { UIImage(data: $0) }
-                guard current == session else { return }
-                preparing = false
-                guard !Task.isCancelled else { return }
-            }
             mode = plan.targetMode
             drafts = snapshot
-            image = newImage
-            loadQuickImage()
+            restoreDraftImage()
         } else {
             await applyRecognition(mode: plan.targetMode)
         }
@@ -611,6 +588,25 @@ final class Ingest: ObservableObject {
         default:
             image = nil
             await startItems(service: makeService())
+        }
+    }
+
+    /// 还原草稿对应的预览图（multi 的裁切编辑要原图，quick 要单张预览）。
+    private func restoreDraftImage() {
+        image = nil
+        switch mode {
+        case "multi":
+            guard let first = drafts.first else { return }
+            let url = first.prepared.previewURL
+            Task { @MainActor [weak self] in
+                guard let data = try? await ImagePipeline.downsampledJPEGAsync(url: url, edge: 1200, quality: 0.82) else { return }
+                guard let self, self.mode == "multi", self.image == nil, self.prepared.first?.previewURL == url else { return }
+                self.image = UIImage(data: data)
+            }
+        case "quick":
+            loadQuickImage()
+        default:
+            break
         }
     }
 
@@ -1062,7 +1058,18 @@ struct UploadSheet: View {
                 let scrollInset: CGFloat = ingest.mode == "look" ? 0 : 16
                 ScrollView {
                     LazyVStack(spacing: 16) {
-                        if ingest.mode == "quick", !ingest.drafts.isEmpty { quickPreview }
+                        if let image = ingest.image, ingest.mode == "quick" {
+                            Button {
+                                if let original = ingest.prepared.first {
+                                    zoomPhoto = ZoomPhoto(paths: [book.media.relativePath(for: original.originalURL),
+                                                                 book.media.relativePath(for: original.previewURL)],
+                                                          label: "识别结果原图")
+                                }
+                            } label: {
+                                Image(uiImage: image).resizable().scaledToFit().frame(maxHeight: 240)
+                            }
+                            .accessibilityLabel("识别结果图片")
+                        }
                         ForEach(ingest.drafts) { draft in
                             draftView(binding(for: draft))
                             Divider()
@@ -1135,38 +1142,6 @@ struct UploadSheet: View {
         }
         .interactiveDismissDisabled()
         .onDisappear { splitToggleTask?.cancel() }
-    }
-
-    /// 单张预览。加载中、失败和加载后外框同尺寸，图晚到不会顶动下面的表单。
-    private var quickPreview: some View {
-        Color.canvas.aspectRatio(ingest.previewRatio, contentMode: .fit)
-            .overlay {
-                if let image = ingest.image {
-                    Button {
-                        if let original = ingest.prepared.first {
-                            zoomPhoto = ZoomPhoto(paths: [book.media.relativePath(for: original.originalURL),
-                                                         book.media.relativePath(for: original.previewURL)],
-                                                  label: "识别结果原图")
-                        }
-                    } label: {
-                        Image(uiImage: image).resizable().scaledToFit()
-                    }
-                    .accessibilityLabel("识别结果图片")
-                } else {
-                    Color.clear
-                        .overlay {
-                            if ingest.previewFailed {
-                                Image(systemName: "photo").foregroundStyle(Color.captionInk)
-                            } else {
-                                ProgressView()
-                            }
-                        }
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel(ingest.previewFailed ? "图片载入失败" : "图片载入中")
-                        .accessibilityIdentifier("ingest-preview-placeholder")
-                }
-            }
-            .frame(maxHeight: 240)
     }
 
     /// 确认「拆多件」：等确认弹层真正收起后再切形态。

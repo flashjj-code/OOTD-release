@@ -36,7 +36,39 @@ enum PackingEngine {
                      items: [EngineItem],
                      tendency: TripTendency = .minimal,
                      themeColor: String? = nil,
-                     selectedLookIds: Set<String>? = nil) -> PackingResult {
+                     selectedLookIds: Set<String>? = nil,
+                     themeColors: [String] = [],
+                     selection: TripSelection = TripSelection(),
+                     ordered: [String]? = nil) -> PackingResult {
+        let colors = themeColors.isEmpty ? themeColor.map { [$0] } ?? [] : themeColors
+        let (available, skipped) = candidates(covers: covers, slots: slots, items: items, selectedLookIds: selectedLookIds)
+        let byID = Dictionary(available.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var looks = (ordered ?? selection.pinned).compactMap { byID[$0] }
+        if ordered == nil {
+            looks = Array(looks.prefix(max(0, nights + 1)))
+            let pool = available.filter { !selection.removed.contains($0.id) && !selection.pinned.contains($0.id) }
+            for seen in [false, true] where looks.count < nights + 1 {
+                let options = pool.filter { selection.shown.contains($0.id) == seen }
+                let target = min(options.count, nights + 1 - looks.count)
+                let packed = Set(looks.flatMap(\.itemIds))
+                switch tendency {
+                case .minimal:
+                    looks += minimalSelection(available: options, target: target, packed: packed)
+                case .versatile:
+                    looks += TripTendencyScoring.versatileSelection(available: options, target: target, packed: packed)
+                case .theme:
+                    looks += TripTendencyScoring.themeRanked(available: options, themeColors: colors, items: items).prefix(target)
+                }
+            }
+        }
+        let missing = ordered?.filter { byID[$0] == nil } ?? skipped
+        return assemble(season: season, nights: nights, items: items, looks: looks, tendency: tendency,
+                        colors: colors, themeEmpty: tendency == .theme && looks.isEmpty && ordered == nil,
+                        skippedLookIds: missing)
+    }
+
+    static func candidates(covers: [LookCover], slots: [EngineSlot], items: [EngineItem],
+                           selectedLookIds: Set<String>? = nil) -> ([PackingCandidate], [String]) {
         var grouped = [String: [EngineSlot]]()
         for slot in slots { grouped[slot.lookId, default: []].append(slot) }
 
@@ -77,23 +109,24 @@ enum PackingEngine {
                                               itemIds: itemIds))
         }
 
-        // 倾向只在过滤后的池内生效（B6 与 B5 组合）。
-        let looks: [PackingCandidate]
-        var themeEmpty = false
-        switch tendency {
-        case .minimal:
-            looks = minimalSelection(available: available, target: min(available.count, nights + 1))
-        case .versatile:
-            looks = TripTendencyScoring.versatileSelection(available: available,
-                                                           target: min(available.count, nights + 1))
-        case .theme:
-            let candidates = TripTendencyScoring.themeRanked(available: available,
-                                                             themeColor: themeColor,
-                                                             items: items)
-            themeEmpty = candidates.isEmpty
-            looks = Array(candidates.prefix(min(candidates.count, nights + 1)))
-        }
+        return (available, skippedLookIds)
+    }
 
+    static func themeHint(covers: [LookCover], slots: [EngineSlot], items: [EngineItem],
+                          colors: [String], target: Int) -> String {
+        let (pool, _) = candidates(covers: covers, slots: slots, items: items)
+        let groups = Dictionary(uniqueKeysWithValues: items.map { ($0.id, ColorEngine.group($0.color)) })
+        let count = pool.filter { look in
+            look.itemIds.contains { colors.contains(groups[$0] ?? "") }
+        }.count
+        guard count < target else { return "" }
+        return colors.count < 3 && pool.count > count
+            ? "还差 \(target - count) 套，可加选颜色" : "本季只够 \(count) 套"
+    }
+
+    private static func assemble(season: String, nights: Int, items: [EngineItem], looks: [PackingCandidate],
+                                 tendency: TripTendency, colors: [String], themeEmpty: Bool,
+                                 skippedLookIds: [String]) -> PackingResult {
         var packed = [String: [String]]()
         for look in looks {
             for id in look.itemIds { packed[id, default: []].append(look.id) }
@@ -127,7 +160,7 @@ enum PackingEngine {
                                                 itemIds: $0.itemIds)
                              },
                              tendency: tendency,
-                             themeColor: tendency == .theme ? themeColor : nil,
+                             themeColors: tendency == .theme ? colors : [],
                              themeEmpty: themeEmpty,
                              skippedLookIds: skippedLookIds)
     }
@@ -168,7 +201,7 @@ enum PackingEngine {
     /// 极简：2.2.1 现有算法原样搬入——先用无缺失灵感，再按缺失数补足 target；贪心选套
     /// （首套最大化复用、之后最小化「新增件数」= `itemIds.count − reuse`）。
     /// 排序与兜底必须与旧实现逐行一致（黄金向量对拍）。
-    private static func minimalSelection(available: [PackingCandidate], target: Int) -> [PackingCandidate] {
+    private static func minimalSelection(available: [PackingCandidate], target: Int, packed initial: Set<String>) -> [PackingCandidate] {
         var pool = available.filter { $0.counts.miss == 0 }
         if pool.count < target {
             let incomplete = available.enumerated()
@@ -193,9 +226,10 @@ enum PackingEngine {
         }
 
         var packed = [String: [String]]()
+        for id in initial { packed[id] = [] }
         var looks = [PackingCandidate]()
         while looks.count < target {
-            let first = looks.isEmpty
+            let first = packed.isEmpty
             let scored = pool.enumerated().map { offset, look -> (offset: Int, look: PackingCandidate, cost: Int, tie: Int) in
                 let reuse = look.itemIds.filter { packed[$0] != nil }.count
                 let shared = first ? look.itemIds.reduce(0) { $0 + (frequency[$1] ?? 0) - 1 } : 0

@@ -55,6 +55,16 @@ final class PhotoDeleteBatch {
         completed = 0
         busy = true
         defer { busy = false }
+        repeat {
+            async let first: Void = drain()
+            async let second: Void = drain()
+            _ = await (first, second)
+            // 两个子任务退出与父任务恢复之间，仍可能有人点了单张重试。
+        } while !Task.isCancelled && states.contains(.waiting)
+    }
+
+    // 在主执行器上取号并标记，任一张完成就能接下一张。
+    private func drain() async {
         while let index = states.firstIndex(of: .waiting) {
             guard !Task.isCancelled else { return }
             await recognize(index)
@@ -75,6 +85,9 @@ final class PhotoDeleteBatch {
         let prior = states[index]
         states[index] = .recognizing
         guard !images[index].isEmpty else { states[index] = .failed(.parse); return }
+        let service: any VisionService
+        if let cloud = self.service as? CloudVisionClient { service = cloud.forBatchPhoto() }
+        else { service = self.service }
         var pieces = await service.recognizeMulti(imageData: images[index])
         if pieces == nil, !Task.isCancelled, let cloud = service as? CloudVisionClient,
            cloud.usesPresetRouting, cloud.lastFailureStage == .timeout {

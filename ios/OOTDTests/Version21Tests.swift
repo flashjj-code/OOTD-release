@@ -17,8 +17,10 @@ final class Version21Tests: XCTestCase {
     }
 
     func testCaptionsAndBadges() {
+        XCTAssertEqual(Look.Counts(hit: 1, alt: 1, miss: 1).libraryCaption, "1 已有 · 1 相近 · 1 暂缺")
+        XCTAssertEqual(Look.Counts(hit: 0, alt: 0, miss: 1).libraryCaption, "1 暂缺")
         XCTAssertEqual(Look.Counts(hit: 4, alt: 0, miss: 0).caption, "4 已有")
-        XCTAssertEqual(Look.Counts(hit: 2, alt: 0, miss: 1).caption, "2 已有 · 1 缺失")
+        XCTAssertEqual(Look.Counts(hit: 2, alt: 0, miss: 1).caption, "2 已有 · 1 暂缺")
         XCTAssertEqual(Look.Counts(hit: 0, alt: 1, miss: 0).caption, "1 相近")
         XCTAssertEqual(Look.Counts(hit: 0, alt: 0, miss: 0).caption, "")
         XCTAssertEqual(RelatedLook(id: "a", thumb_image_path: "t", preview_image_path: "p", status: "manual").badge, "已有")

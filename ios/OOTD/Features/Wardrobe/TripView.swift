@@ -1,18 +1,36 @@
 import SwiftUI
+import CoreText
 
 @MainActor
 struct TripView: View {
     @EnvironmentObject var book: Catalog
-    @State private var nights = 3
-    @State private var failed = false
-    @State private var version = 0
+    private var nights: Int { book.tripNights }
+    private enum Action {
+        case generate, replace, refresh, edit([String], toast: Bool)
+    }
+    @State private var failed: Action?
+    @State private var generation: Task<Void, Never>?
     @State private var expanded: String?
-    /// B6：倾向（页面态，不落库）。
     @State private var tendency: TripTendency = .minimal
-    /// B6：主题色 `ColorEngine.group` 原值（含 `custom:名称`）；未选为 nil。
-    @State private var themeColor: String?
-    /// B5：自选灵感（nil = 程序推荐）；不落库，切季度清空。
-    @State private var selectedLookIds: Set<String>?
+    @State private var themeColors = [String]()
+    @State private var flash: Task<Void, Never>?
+    @State private var shortage = ""
+    @State private var hasLooks = false
+    @State private var scrollVersion = 0
+    private var busy: Bool { generation != nil }
+    private var selection: TripSelection { book.tripSelection }
+    private var packTitle: String {
+        if failed != nil && book.tripPlan != nil { return "重试" }
+        return book.tripPlan == nil ? "打包" : "换一批"
+    }
+    private var hint: String {
+        if flash != nil { return "最多选 3 色" }
+        if failed != nil { return "生成失败" }
+        if selection.exhausted { return "没有更多方案" }
+        if needsThemeColor { return "选一个色系后重算" }
+        if tendency != .theme || book.tripPlan?.themeEmpty == true || selection.ids.count >= maxLooks { return "" }
+        return shortage
+    }
     /// 是否已经出过结果：切换倾向/色系时据此决定是否自动按新参数重算。
     @State private var resultShown = false
     /// 正展开说明的策略，同一时间只开一条。
@@ -27,9 +45,9 @@ struct TripView: View {
 
     private var season: String { book.settings.tripSeason }
     private var maxLooks: Int { nights + 1 }
-    private var themeOptions: [ThemeColorOption] { book.tripThemeOptions }
+    @State private var themeOptions = [ThemeColorOption]()
     /// 主题色已选中但还没选色系：打包禁用并提示「选一个色系后重算」。
-    private var needsThemeColor: Bool { tendency == .theme && (themeColor ?? "").isEmpty }
+    private var needsThemeColor: Bool { tendency == .theme && themeColors.isEmpty }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -43,15 +61,12 @@ struct TripView: View {
                     .accessibilityIdentifier("trip-help-text")
             }
             if tendency == .theme && !themeOptions.isEmpty { themeColorBar }
-            if needsThemeColor {
-                Text("选一个色系后重算")
-                    .font(Magazine.sans(11)).tracking(0.8).foregroundStyle(Color.captionInk)
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 8)
-                    .accessibilityIdentifier("trip-theme-hint")
-            }
             optionRow("几晚") { nightsBar }
+            Text(hint).font(Magazine.sans(11)).foregroundStyle(Color.captionInk)
+                .frame(maxWidth: .infinity, alignment: .leading).frame(height: 22)
+                .accessibilityIdentifier("trip-hint")
             if let plan = book.tripPlan {
-                ideasBar(plan).padding(.top, 14)
+                ideasBar(plan).disabled(busy)
                 if plan.looks.isEmpty {
                     Spacer()
                     if plan.tendency == .theme && plan.themeEmpty {
@@ -60,7 +75,7 @@ struct TripView: View {
                             .multilineTextAlignment(.center)
                             .frame(maxWidth: .infinity)
                             .accessibilityIdentifier("trip-theme-empty")
-                    } else {
+                    } else if selection.removed.isEmpty {
                         Text("本季暂无可搭灵感").note()
                     }
                     Spacer()
@@ -69,14 +84,33 @@ struct TripView: View {
                 }
             } else {
                 Spacer()
-                if failed { Retry { pack() } }
+                if failed != nil { Retry { pack() } }
                 Spacer()
             }
         }
         .contentShape(Rectangle())
         .modifier(HelpDismissTap(active: help != nil) { help = nil })
-        .onChange(of: nights) { nightsChanged() }
-        .onChange(of: book.revision) { refresh() }
+        .onAppear {
+            themeOptions = book.tripThemeOptions
+            hasLooks = !book.store.looks(season: season).isEmpty
+            if let plan = book.tripPlan, !resultShown {
+                resultShown = true
+                book.tripNights = plan.nights
+                tendency = plan.tendency
+                themeColors = plan.themeColors
+                book.tripSelection.ids = plan.looks.map(\.id)
+                book.tripSelection.shown.formUnion(plan.looks.map(\.id))
+            }
+            if book.tripRevision != book.revision { refresh() }
+        }
+        .onDisappear {
+            if busy { book.tripRevision = -1 }
+            cancelWork()
+        }
+        .task(id: [season, String(nights), tendency.rawValue, String(book.revision)] + themeColors) {
+            await updateHint()
+        }
+        .onChange(of: book.revision) { if book.tripRevision != book.revision { refresh() } }
         .sheet(item: $picker) { context in
             TripPickSheet(looks: context.looks, maxCount: context.maxCount, initial: context.initial) { ids in
                 applyPick(ids)
@@ -97,41 +131,61 @@ struct TripView: View {
     }
 
     private func optionLabel(_ title: String, on: Bool) -> some View {
-        HStack(spacing: 4) {
-            if on { Image(systemName: "checkmark").font(.system(size: 13, weight: .medium)) }
-            Text(title).font(Magazine.sans(13, on ? .semibold : .regular)).lineLimit(1).fixedSize()
-        }.foregroundStyle(on ? Color.ink : Color.captionInk)
+        Text(title).font(Magazine.sans(13, .semibold)).hidden().accessibilityHidden(true)
+            .overlay {
+                Text(title).font(Magazine.sans(13, on ? .semibold : .regular))
+                    .foregroundStyle(on ? Color.ink : Color.captionInk)
+            }
+            .overlay(alignment: .bottom) {
+                Rectangle().fill(on ? Color.ink : .clear).frame(width: 16, height: 1).offset(y: 7)
+            }.fixedSize()
+    }
+
+    private static let seasonInsets: [(left: CGFloat, right: CGFloat)] = seasons.map { key in
+        let margins = [UIFont.Weight.regular, .semibold].map { weight -> (CGFloat, CGFloat) in
+            let label = NSAttributedString(string: labelFor(key), attributes: [.font: UIFont.systemFont(ofSize: 15, weight: weight)])
+            let line = CTLineCreateWithAttributedString(label)
+            let ink = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
+            return (ink.minX, CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil)) - ink.maxX)
+        }
+        return ((margins[0].0 + margins[1].0) / 2, (margins[0].1 + margins[1].1) / 2)
     }
 
     private var seasonBar: some View {
-        HStack(spacing: 14) {
-            ForEach(seasons, id: \.self) { key in
+        HStack(spacing: 0) {
+            ForEach(seasons.indices, id: \.self) { index in
+                let key = seasons[index]
                 let on = season == key
+                let gap = index == 0 ? -15 : 10 - Self.seasonInsets[index - 1].right
                 Button { changeSeason(key) } label: {
                     optionLabel(labelFor(key), on: on)
-                        .frame(minWidth: 44, minHeight: 44, alignment: .leading)
-                        .contentShape(Rectangle())
+                        .padding(.horizontal, 15).frame(height: 44).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(labelFor(key))
                 .accessibilityAddTraits(on ? .isSelected : [])
+                .padding(.leading, gap - Self.seasonInsets[index].left)
             }
         }
     }
 
     private var nightsBar: some View {
         HStack(spacing: 14) {
-            stepper("minus", off: nights <= 1) { nights = max(1, nights - 1) }
+            stepper("minus", off: nights <= 1) { changeNights(-1) }
             Text("\(nights) 晚").font(Magazine.serif(22)).foregroundStyle(Color.ink).lineLimit(1)
-            stepper("plus", off: nights >= 14) { nights = min(14, nights + 1) }
+            stepper("plus", off: nights >= 14) { changeNights(1) }
             Spacer(minLength: 0)
             Button { pack() } label: {
-                Text("打包").font(Magazine.sans(12)).tracking(2).foregroundStyle(Color.paper)
-                    .frame(width: 82, height: 44).background(Color.ink).contentShape(Rectangle())
+                Group {
+                    if busy { ProgressView().tint(Color.paper) }
+                    else { Text(packTitle).font(Magazine.sans(12)).tracking(2).foregroundStyle(Color.paper) }
+                }.frame(width: 82, height: 44).background(Color.ink).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .disabled(needsThemeColor)
-            .opacity(needsThemeColor ? 0.35 : 1)
+            .accessibilityIdentifier("trip-pack")
+            .accessibilityLabel(busy ? "生成中" : packTitle)
+            .disabled(needsThemeColor || busy || selection.exhausted)
+            .opacity(needsThemeColor || selection.exhausted ? 0.35 : 1)
         }.frame(minHeight: 48)
     }
 
@@ -176,13 +230,15 @@ struct TripView: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 0) {
                 ForEach(themeOptions) { option in
-                    let on = themeColor == option.group
+                    let on = themeColors.contains(option.group)
                     Button { chooseThemeColor(option.group) } label: {
                         Circle().fill(Color(hex: option.colorHex))
                             .frame(width: 26, height: 26)
-                            .padding(3)
-                            .overlay(Circle().strokeBorder(on ? Color.ink : Color.hairline, lineWidth: on ? 1 : 0.5))
+                            .overlay(Circle().strokeBorder(Color.hairlineStrong, lineWidth: 0.5))
                             .target()
+                            .overlay(alignment: .bottom) {
+                                Rectangle().fill(on ? Color.ink : .clear).frame(width: 16, height: 1).padding(.bottom, 2)
+                            }
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(option.displayName)
@@ -196,200 +252,237 @@ struct TripView: View {
     // MARK: - 结果区
 
     private func ideasBar(_ plan: PackingPlan) -> some View {
-        HStack(spacing: 10) {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) { stats(plan).fixedSize(); Spacer(minLength: 0); pickButton.fixedSize() }
+            VStack(alignment: .trailing, spacing: 0) {
+                stats(plan).frame(maxWidth: .infinity, alignment: .leading)
+                pickButton
+            }
+        }.frame(minHeight: 44)
+    }
+
+    private func stats(_ plan: PackingPlan) -> some View {
+        HStack(spacing: 8) {
             Text("可搭灵感").font(Magazine.serif(14)).foregroundStyle(Color.captionInk)
             Text("\(plan.summary.itemCount) 件 / \(plan.summary.lookCount) 套")
                 .font(Magazine.sans(11)).foregroundStyle(Color.captionInk)
                 .accessibilityIdentifier("trip-stats")
-            Spacer(minLength: 0)
-            if !plan.looks.isEmpty {
-                Button { openPicker() } label: {
-                    Text("自选搭配").font(Magazine.sans(12)).tracking(1.4).foregroundStyle(Color.ink)
-                        .padding(.horizontal, 14).frame(minHeight: 44)
-                        .overlay(Rectangle().strokeBorder(Color.ink, lineWidth: 1))
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("trip-pick-looks")
+            if !book.tripHistory.isEmpty {
+                Button { undo() } label: { Text("撤回").font(Magazine.sans(12)).foregroundStyle(Color.ink).target() }
+                    .accessibilityIdentifier("trip-undo")
             }
-        }.lineLimit(1).minimumScaleFactor(0.7).frame(minHeight: 44)
+        }
+    }
+
+    @ViewBuilder private var pickButton: some View {
+        if hasLooks {
+            Button { openPicker() } label: {
+                Text("自选搭配").font(Magazine.sans(12)).tracking(1.4).foregroundStyle(Color.ink)
+                    .padding(.horizontal, 14).frame(minHeight: 44)
+                    .overlay(Rectangle().strokeBorder(Color.ink, lineWidth: 1)).contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityIdentifier("trip-pick-looks")
+        }
     }
 
     /// 所选色系的衣服存在，但本季灵感里没有该色。
     private func themeEmptyText(_ plan: PackingPlan) -> String {
-        let name = plan.themeColor.map { ThemeColorOption.displayName(for: $0) } ?? ""
+        let name = plan.themeColors.map { ThemeColorOption.displayName(for: $0) }.joined(separator: "、")
         return "本季灵感里没有\(name)，换个色系或选极简"
     }
 
     private func resultScroll(_ plan: PackingPlan) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 8) {
-                covers(plan.looks).padding(.top, 12)
-                TripBoard(items: plan.items.map(\.item)).id(version)
-                ForEach(ClothingGroup.allCases, id: \.self) { group in
-                    let rows = plan.items.filter { $0.group == group }
-                    if !rows.isEmpty {
-                        Text(group.title).font(Magazine.serif(14)).tracking(2.0).padding(.top, 4)
-                        ForEach(rows) { entry in
-                            row(entry, plan)
-                            Hairline()
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    covers(plan.looks).padding(.top, 12).id("trip-top")
+                    TripBoard(items: plan.items.map(\.item))
+                    ForEach(ClothingGroup.allCases, id: \.self) { group in
+                        let rows = plan.items.filter { $0.group == group }
+                        if !rows.isEmpty {
+                            Text(group.title).font(Magazine.serif(14)).tracking(2.0).padding(.top, 4)
+                            ForEach(rows) { entry in
+                                row(entry, plan)
+                                Hairline()
+                            }
                         }
                     }
-                }
-            }.padding(.bottom, 4).clearsTabBar()
+                }.padding(.bottom, 4).clearsTabBar()
+            }.onChange(of: scrollVersion) { proxy.scrollTo("trip-top", anchor: .top) }
         }
     }
 
     // MARK: - 数据流
 
-    /// 衣橱/灵感数据变更（revision 变化）时：剔除失效的自选/色系，已出的出游结果按当前数据重算一次，
-    /// 而不是清空成「本季暂无可搭灵感」——否则顶部的「可搭灵感」横条会莫名消失、平铺图画布也跟着不见。
-    func refresh() {
-        expanded = nil
-        version += 1
-        pruneSelection()
-        pruneTheme()
-        guard book.tripPlan != nil else { return }
-        if needsThemeColor {
-            book.tripPlan = nil
-            failed = false
-            return
-        }
-        book.planTrip(season: season, nights: nights,
-                      tendency: tendency,
-                      themeColor: tendency == .theme ? themeColor : nil,
-                      selectedLookIds: selectedLookIds)
-        failed = book.tripPlan == nil
+    private func updateHint() async {
+        shortage = ""
+        guard tendency == .theme, !themeColors.isEmpty else { return }
+        do {
+            let looks = try book.store.aiLooks().filter { $0.season == season }
+            let covers = looks.map(\.cover), slots = looks.flatMap { $0.slots.map(\.engine) }
+            let items = try book.store.aiItems().map(\.engine)
+            let colors = themeColors, target = maxLooks
+            let message = await Task.detached {
+                PackingEngine.themeHint(covers: covers, slots: slots, items: items, colors: colors, target: target)
+            }.value
+            if !Task.isCancelled { shortage = message }
+        } catch { if !Task.isCancelled { shortage = "加载失败" } }
     }
 
-    /// 切季度：清空自选（B5）、清空结果；之前出过结果则按新季度（保留当前倾向）重算。
-    func changeSeason(_ value: String) {
+    private func cancelWork() {
+        generation?.cancel()
+        generation = nil
+        flash?.cancel()
+        flash = nil
+    }
+
+    private func refresh() {
+        cancelWork()
+        book.tripHistory.removeAll()
+        book.tripRevision = book.revision
+        do {
+            let valid = Set(try book.store.aiLooks().filter { $0.season == season }.map(\.id))
+            hasLooks = !valid.isEmpty
+            let options = TripTendencyScoring.themeColorOptions(items: try book.store.aiItems().map(\.engine))
+            themeOptions = options
+            themeColors.removeAll { color in !options.contains { $0.group == color } }
+            if options.isEmpty { tendency = .minimal }
+            book.tripSelection.prune(valid)
+            failed = nil
+            if needsThemeColor { book.tripPlan = nil }
+            else if book.tripPlan != nil { run(.refresh) }
+        } catch { failed = book.tripPlan == nil ? .generate : .refresh }
+    }
+
+    private func changeSeason(_ value: String) {
         guard value != season else { return }
-        help = nil
         var settings = book.settings
         settings.tripSeason = value
         book.updateSettings(settings)
-        let had = resultShown
-        selectedLookIds = nil
-        reset()
-        resultShown = had
-        if had { applyParams() }
+        book.tripRevision = book.revision
+        book.tripSelection = TripSelection()
+        book.tripPlan = nil
+        hasLooks = false
+        applyParams()
     }
 
-    /// 晚数变化：现有行为清空结果；若自选套数超过新的上限（`nights+1`）则一并清空自选。
-    func nightsChanged() {
-        help = nil
-        if let selected = selectedLookIds, selected.count > maxLooks { selectedLookIds = nil }
-        reset()
+    private func changeNights(_ delta: Int) {
+        book.tripNights = min(14, max(1, nights + delta))
+        book.tripPlan = nil
+        resultShown = false
+        if selection.pinned.count > maxLooks { book.tripSelection.pinned = [] }
+        applyParams()
     }
 
-    func chooseTendency(_ value: TripTendency) {
-        help = nil
+    private func chooseTendency(_ value: TripTendency) {
         guard tendency != value else { return }
         tendency = value
         applyParams()
     }
 
-    func chooseThemeColor(_ group: String) {
-        guard themeColor != group else { return }
-        themeColor = group
+    private func chooseThemeColor(_ group: String) {
+        if themeColors.contains(group) { themeColors.removeAll { $0 == group } }
+        else if themeColors.count < 3 { themeColors.append(group) }
+        else {
+            flash?.cancel()
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            UIAccessibility.post(notification: .announcement, argument: "最多选 3 色")
+            flash = Task {
+                try? await Task.sleep(for: .milliseconds(2500))
+                if !Task.isCancelled { flash = nil }
+            }
+            return
+        }
         applyParams()
     }
 
-    /// 倾向/色系变化：此前出过结果就按新参数自动重算；主题色未选色时先清空结果并保留「出过结果」标记
-    /// （这样接着选色系会立刻重算）。
-    func applyParams() {
-        if needsThemeColor {
-            version += 1
-            expanded = nil
-            book.tripPlan = nil
-            failed = false
-            return
-        }
-        guard resultShown else { return }
-        pack()
-    }
-
-    /// 自选灵感被删/改到不在本季：失效 id 自动剔除；全失效则回到推荐态（nil）。
-    func pruneSelection() {
-        guard let selected = selectedLookIds else { return }
-        let valid = Set(book.tripLooks().map(\.id))
-        let kept = selected.intersection(valid)
-        if kept.isEmpty {
-            selectedLookIds = nil
-        } else if kept != selected {
-            selectedLookIds = kept
-        }
-    }
-
-    /// 色系圆点行只列衣橱实际有的色系：色系不在衣橱里时清掉已选色；衣橱为空时主题色不可用、回极简。
-    func pruneTheme() {
-        let options = book.tripThemeOptions
-        if options.isEmpty {
-            themeColor = nil
-            if tendency == .theme { tendency = .minimal }
-            return
-        }
-        if let color = themeColor, !options.contains(where: { $0.group == color }) {
-            themeColor = nil
-        }
-    }
-
-    // MARK: - 自选搭配 sheet
-
-    func openPicker() {
-        let looks = book.tripLooks()
-        let valid = Set(looks.map(\.id))
-        var initial = Set<String>()
-        if let selected = selectedLookIds {
-            initial = selected.intersection(valid)
-        }
-        if initial.isEmpty {
-            initial = Set((book.tripPlan?.looks ?? []).map(\.id)).intersection(valid)
-        }
-        picker = TripPickContext(looks: looks, initial: initial, maxCount: maxLooks)
-    }
-
-    /// 「按选择重算」：自选灵感成为候选池（B5），倾向只在池内生效（B6）；toast 用实际套数 + 跳过说明。
-    func applyPick(_ ids: Set<String>) {
-        guard !ids.isEmpty, ids.count <= maxLooks else { return }
-        selectedLookIds = ids
-        resultShown = true
-        pack(toast: true)
-    }
-
-    // MARK: - 打包
-
-    func reset() {
-        version += 1
-        expanded = nil
-        book.tripPlan = nil
-        failed = false
-        resultShown = false
-    }
-
-    func pack(toast: Bool = false) {
+    private func applyParams() {
+        cancelWork()
         help = nil
-        version += 1
-        expanded = nil
-        failed = false
-        guard !needsThemeColor else {
+        failed = nil
+        book.tripHistory.removeAll()
+        book.tripSelection = TripSelection(ids: book.tripPlan?.looks.map(\.id) ?? [], pinned: selection.pinned)
+        if needsThemeColor {
             book.tripPlan = nil
-            resultShown = false
-            return
+            book.tripSelection.ids = []
+        } else if resultShown { run(.generate) }
+    }
+
+    private func openPicker() {
+        picker = TripPickContext(looks: book.tripLooks(), initial: Set(selection.ids), maxCount: maxLooks)
+    }
+
+    private func applyPick(_ ids: [String]) {
+        guard !ids.isEmpty, ids.count <= maxLooks else { return }
+        run(.edit(selection.ids.filter(ids.contains) + ids.filter { !selection.ids.contains($0) }, toast: true))
+    }
+
+    private func undo() {
+        guard !busy, let (prior, plan) = book.tripHistory.popLast() else { return }
+        failed = nil
+        book.tripSelection = prior
+        book.tripPlan = plan
+        expanded = nil
+    }
+
+    private func pack() {
+        run(failed ?? (book.tripPlan == nil ? .generate : .replace))
+    }
+
+    private func run(_ action: Action) {
+        guard !busy, !needsThemeColor else { return }
+        flash?.cancel()
+        flash = nil
+        failed = nil
+        let prior = selection, revision = book.revision
+        let ordered: [String]?
+        switch action {
+        case .edit(let ids, _): ordered = ids
+        case .refresh: ordered = prior.ids
+        default: ordered = nil
         }
-        book.planTrip(season: season, nights: nights,
-                      tendency: tendency,
-                      themeColor: tendency == .theme ? themeColor : nil,
-                      selectedLookIds: selectedLookIds)
-        failed = book.tripPlan == nil
-        resultShown = book.tripPlan != nil
-        guard toast, let plan = book.tripPlan else { return }
-        var text = "已按 \(plan.summary.lookCount) 套灵感重算"
-        if !plan.skippedLookIds.isEmpty {
-            text += "\n有 \(plan.skippedLookIds.count) 套衣橱里一件都没有，已跳过"
+        generation = Task { @MainActor in
+            defer { if !Task.isCancelled { generation = nil } }
+            do {
+                let plan = try await book.planTrip(season: season, nights: nights, tendency: tendency,
+                                                   themeColors: themeColors, selection: prior, ordered: ordered)
+                guard !Task.isCancelled, revision == book.revision else { return }
+                let ids = plan.looks.map(\.id)
+                var next = prior
+                var remember = false
+                switch action {
+                case .replace:
+                    guard ids.count > prior.ids.count || !Set(ids).isSubset(of: prior.shown) else {
+                        book.tripSelection.exhausted = true
+                        return
+                    }
+                    remember = true
+                case .edit(_, let toast):
+                    next.select(ids)
+                    remember = ids != prior.ids
+                    if toast {
+                        var text = "已按 \(ids.count) 套灵感重算"
+                        if !plan.skippedLookIds.isEmpty {
+                            text += "\n有 \(plan.skippedLookIds.count) 套衣橱里一件都没有，已跳过"
+                        }
+                        book.notify(text)
+                    }
+                case .generate, .refresh: break
+                }
+                if remember, let old = book.tripPlan { book.tripHistory.append((prior, old)) }
+                next.ids = ids
+                next.pinned.removeAll { !ids.contains($0) }
+                next.shown.formUnion(ids)
+                next.exhausted = false
+                book.tripSelection = next
+                book.tripPlan = plan
+                hasLooks = !book.store.looks(season: season).isEmpty
+                expanded = nil
+                resultShown = true
+                if ordered == nil { scrollVersion += 1 }
+            } catch {
+                if !Task.isCancelled { failed = action }
+            }
         }
-        book.notify(text)
     }
 
     // MARK: - 子视图
@@ -408,20 +501,32 @@ struct TripView: View {
         .buttonStyle(.plain)
         .padding(.horizontal, -6.5)
         .disabled(off)
+        .accessibilityIdentifier("trip-nights-\(icon)")
         .opacity(off ? 0.35 : 1)
     }
 
-    /// 横向全身实穿缩略图条：66pt 宽 × 0.75 比例 = 88pt 高。
-    func covers(_ outfits: [PackingPlan.Outfit]) -> some View {
+    private func covers(_ outfits: [PackingPlan.Outfit]) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            LazyHStack(spacing: 8) {
+            HStack(spacing: 8) {
                 ForEach(outfits) { outfit in
-                    Button { book.open(outfit.id) } label: {
-                        Photo(paths: [outfit.thumb_image_path, outfit.preview_image_path]).frame(width: 66)
-                    }
+                    ZStack(alignment: .topTrailing) {
+                        Button { book.open(outfit.id) } label: {
+                            Photo(paths: [outfit.preview_image_path, outfit.thumb_image_path])
+                        }.buttonStyle(.plain)
+                        Button {
+                            run(.edit(selection.ids.filter { $0 != outfit.id }, toast: false))
+                        } label: {
+                            Image(systemName: "xmark").font(.system(size: 11)).foregroundStyle(Color.ink)
+                                .frame(width: 24, height: 24).background(Circle().fill(Color.paper))
+                                .padding(6).frame(width: 44, height: 44, alignment: .topTrailing)
+                                .contentShape(Rectangle())
+                        }.buttonStyle(.plain).disabled(busy)
+                            .accessibilityLabel("移出这套")
+                            .accessibilityIdentifier("trip-remove-" + outfit.id)
+                    }.containerRelativeFrame(.horizontal, count: 5, span: 2, spacing: 8)
                 }
             }
-        }.frame(height: 88)
+        }
     }
 
     /// 精简单品行：无勾选圆点、无 chevron，整行点击展开。
@@ -475,14 +580,14 @@ private struct TripPickSheet: View {
     @Environment(\.dismiss) private var dismiss
     let looks: [Look]
     let maxCount: Int
-    let submit: (Set<String>) -> Void
-    @State private var draft: Set<String>
+    let submit: ([String]) -> Void
+    @State private var draft: [String]
 
-    init(looks: [Look], maxCount: Int, initial: Set<String>, submit: @escaping (Set<String>) -> Void) {
+    init(looks: [Look], maxCount: Int, initial: Set<String>, submit: @escaping ([String]) -> Void) {
         self.looks = looks
         self.maxCount = maxCount
         self.submit = submit
-        _draft = State(initialValue: initial)
+        _draft = State(initialValue: looks.map(\.id).filter(initial.contains))
     }
 
     private var exceeded: Bool { draft.count > maxCount }
@@ -545,7 +650,7 @@ private struct TripPickSheet: View {
             }
             Hairline()
             HStack(spacing: 14) {
-                Button { draft = Set(looks.map(\.id)) } label: {
+                Button { draft = looks.map(\.id) } label: {
                     Text("全选").font(Magazine.sans(12)).tracking(1.4).foregroundStyle(Color.ink).target()
                 }
                 .buttonStyle(.plain)
@@ -572,7 +677,7 @@ private struct TripPickSheet: View {
     }
 
     private func toggle(_ id: String) {
-        if draft.contains(id) { draft.remove(id) } else { draft.insert(id) }
+        if draft.contains(id) { draft.removeAll { $0 == id } } else { draft.append(id) }
     }
 }
 
@@ -585,6 +690,8 @@ private struct TripBoard: View {
     @State private var layout: FlatlayLayout?
     @State private var busy = true
     @State private var outcome: FlatlayExporter.SaveResult?
+    @State private var displayed = [Garment]()
+    @State private var saving = false
     var body: some View {
         VStack(spacing: 0) {
             Group {
@@ -613,29 +720,42 @@ private struct TripBoard: View {
                         .lineBox()
                         // 细线框仍高 26.5，上下多出的只扩大点击范围。
                         .target()
-                }.disabled(busy)
+                }.disabled(busy || saving || displayed != items)
             }.padding(.horizontal, 14).frame(height: 40)
         }
         .background(Color.card)
         .overlay { Rectangle().strokeBorder(Color.hairline).allowsHitTesting(false) }
-        .task {
+        .task(id: items) {
+            busy = true
             await load()
-            busy = false
+            if !Task.isCancelled { busy = false }
         }
     }
 
     func load() async {
-        images = await FlatlayExporter.preload(items, catalog: book)
+        let loaded = await FlatlayExporter.preload(items, catalog: book)
+        guard !Task.isCancelled else { return }
+        displayed = items
+        images = loaded
         layout = FlatlayExporter.layout(items, images)
         outcome = images.count == items.count ? nil : .failed
     }
 
     @MainActor func save() async {
-        busy = true
-        defer { busy = false }
-        if images.count != items.count { await load() }
-        guard images.count == items.count, let layout, let png = FlatlayExporter.render(layout, images) else { outcome = .failed; return }
-        outcome = await FlatlayExporter.save(png)
+        guard !saving, displayed == items else { return }
+        saving = true
+        defer { saving = false }
+        if images.count != items.count {
+            let loaded = await FlatlayExporter.preload(items, catalog: book)
+            guard displayed == items else { return }
+            guard loaded.count == items.count else { outcome = .failed; return }
+            images = loaded
+            layout = FlatlayExporter.layout(items, loaded)
+        }
+        guard let layout, let png = FlatlayExporter.render(layout, images) else { outcome = .failed; return }
+        let result = await FlatlayExporter.save(png)
+        guard displayed == items else { return }
+        outcome = result
         if outcome == .saved {
             outcome = nil
             book.notify("已存入相册")

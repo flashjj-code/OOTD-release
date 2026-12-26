@@ -472,10 +472,47 @@ final class LocalStoreTests: XCTestCase {
     }
 
     @MainActor
+    func testRemindersSurviveReopenAndEditorUsesSameState() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let media = MediaStore(root: root)
+        do {
+            let store = try LocalStore.persistent(media: media)
+            _ = try store.insertItem(itemDraft(id: "old"))
+            let garment = try XCTUnwrap(try store.context.fetch(FetchDescriptor<WardrobeItemEntity>()).first)
+            garment.createdAt = Date().addingTimeInterval(-30 * 86400)
+            try store.context.save()
+            for i in 0..<5 {
+                _ = try store.insertLook(lookDraft(id: "l\(i)", slots: [slotDraft(id: "s\(i)", mode: .missing)]))
+            }
+            let book = Catalog(store: store, media: media)
+            XCTAssertTrue(try book.declutter().kept.isEmpty)
+            XCTAssertEqual(try book.declutter().items.map(\.selfKey), ["old"])
+            try store.setReminder("old", enabled: false)
+            XCTAssertTrue(try book.declutter().items.isEmpty)
+        }
+        let store = try LocalStore.persistent(media: media)
+        let book = Catalog(store: store, media: media)
+        let item = try XCTUnwrap(try book.declutter().kept.first)
+        XCTAssertEqual(item.id, "old")
+        try book.updateItem("old", garment: item, reminders: true)
+        XCTAssertTrue(try book.declutter().kept.isEmpty)
+        XCTAssertEqual(try book.declutter().items.map(\.selfKey), ["old"])
+        try book.updateItem("old", garment: item, reminders: false)
+        XCTAssertTrue(try book.declutter().items.isEmpty)
+        try store.setReminder("old", enabled: true)
+        XCTAssertEqual(try book.declutter().items.map(\.selfKey), ["old"])
+        store.itemFetchFailureForTesting = AppFailure.storage
+        XCTAssertThrowsError(try book.declutter())
+        store.itemFetchFailureForTesting = nil
+        XCTAssertEqual(try book.declutter().items.count, 1)
+    }
+
+    @MainActor
     func testDeclutterColdStart() throws {
         let (store, _, _) = try makeStore()
         _ = try store.insertLook(lookDraft(id: "look-1", slots: [slotDraft(id: "slot-1")]))
-        let outcome = store.declutter(nowMs: 1_800_000_000_000)
+        let outcome = try store.declutter(nowMs: 1_800_000_000_000)
         XCTAssertTrue(outcome.coldStart)
         XCTAssertEqual(outcome.totalLooks, 1)
         XCTAssertEqual(outcome.minLooksRequired, 5)
