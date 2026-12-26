@@ -388,6 +388,50 @@ final class TripTendencyTests: XCTestCase {
 
     // MARK: - 空候选 / themeEmpty
 
+    func testThemeRotationRemovalAndManualOverrides() throws {
+        func plan(_ colors: [String], _ state: TripSelection = TripSelection(), ordered: [String]? = nil) -> PackingResult {
+            PackingEngine.plan(season: "summer", nights: 1, covers: TripFixture.covers, slots: TripFixture.slots,
+                               items: TripFixture.items, tendency: .theme, themeColors: colors, selection: state, ordered: ordered)
+        }
+        let colors = ["黑色", "藏青色"]
+        let first = plan(colors)
+        XCTAssertEqual(first.looks.map(\.id), ["lookB", "lookC"])
+        XCTAssertEqual(plan(Array(colors.reversed())).looks.map(\.id), ["lookC", "lookB"])
+        var state = TripSelection(ids: ["lookB", "lookC"], shown: ["lookB", "lookC"])
+        let second = plan(colors, state)
+        XCTAssertEqual(second.looks.map(\.id), ["lookF", "lookD"])
+        state.shown.formUnion(second.looks.map(\.id))
+        XCTAssertTrue(Set(plan(colors, state).looks.map(\.id)).isSubset(of: state.shown))
+        let original = state
+        state.select(["lookC"])
+        XCTAssertEqual(plan(colors, state, ordered: state.ids).summary, PackingSummary(itemCount: 3, lookCount: 1))
+        let removed = state
+        state.select(["lookC", "lookA"])
+        XCTAssertEqual(state.pinned, ["lookA"])
+        XCTAssertEqual(plan(colors, state, ordered: state.ids).summary, PackingSummary(itemCount: 5, lookCount: 2))
+        XCTAssertEqual(plan(colors, state).looks.map(\.id), ["lookA", "lookC"])
+        XCTAssertEqual(plan(colors, removed, ordered: removed.ids).looks.map(\.id), ["lookC"])
+        XCTAssertEqual(plan(colors, original, ordered: original.ids), first)
+        let empty = plan(colors, state, ordered: [])
+        XCTAssertFalse(empty.themeEmpty)
+        XCTAssertTrue(empty.items.isEmpty)
+        let data = try JSONEncoder().encode(first)
+        XCTAssertEqual(try JSONDecoder().decode(PackingResult.self, from: data).themeColors, colors)
+        let legacy = #"{"season":"summer","nights":1,"summary":{"itemCount":0,"lookCount":0},"items":[],"looks":[],"themeColor":"黑色"}"#
+        XCTAssertEqual(try JSONDecoder().decode(PackingResult.self, from: Data(legacy.utf8)).themeColors, ["黑色"])
+    }
+
+    func testHintsOnlyRecommendUsefulColors() {
+        func hint(_ colors: [String], _ target: Int) -> String {
+            PackingEngine.themeHint(covers: TripFixture.covers, slots: TripFixture.slots, items: TripFixture.items,
+                                    colors: colors, target: target)
+        }
+        XCTAssertEqual(hint(["黑色"], 4), "还差 3 套，可加选颜色")
+        XCTAssertEqual(hint(["黑色", "藏青色", "军绿色"], 5), "本季只够 4 套")
+        XCTAssertEqual(hint(["棕驼系", "黑色", "藏青色"], 7), "本季只够 6 套")
+        XCTAssertEqual(hint(["藏青色"], 2), "")
+    }
+
     func testThemeEmptyWhenNoCandidate() {
         // 衣橱里有军绿色大衣，但本季灵感里没有该色 → 0 套、themeEmpty = true，提示由界面给出。
         let olive = TripFixture.plan(nights: 3, tendency: .theme, themeColor: "军绿色")
@@ -478,7 +522,12 @@ final class TripTendencyTests: XCTestCase {
         XCTAssertEqual(theme.looks.map(\.id), ["lookC", "lookF", "lookD"])
         XCTAssertEqual(theme.summary, PackingSummary(itemCount: 5, lookCount: 3))
 
-        // 选 A、B，主题色选军绿色（衣橱有、所选池里没有该色）：无候选 → themeEmpty，池内没有零匹配 → skipped 为空。
+        // 外部接口的候选过滤保持兼容。界面明确补入的套装走有序重建，允许不匹配色系。
+        let picked = PackingEngine.plan(season: "summer", nights: 3, covers: TripFixture.covers,
+                                        slots: TripFixture.slots, items: TripFixture.items, tendency: .theme,
+                                        themeColors: ["军绿色"], ordered: ["lookB", "lookA", "lookG"])
+        XCTAssertEqual(picked.looks.map(\.id), ["lookB", "lookA"])
+        XCTAssertEqual(picked.skippedLookIds, ["lookG"])
         let empty = TripFixture.plan(nights: 3, tendency: .theme, themeColor: "军绿色",
                                      selectedLookIds: ["lookA", "lookB"])
         XCTAssertTrue(empty.themeEmpty)
@@ -665,7 +714,7 @@ final class TripTendencyTests: XCTestCase {
     // MARK: - LocalStore.packing / Catalog.planTrip 扩参与映射（内存库集成）
 
     @MainActor
-    func testLocalStorePackingAndCatalogPlanTripForwardParameters() throws {
+    func testLocalStorePackingAndCatalogPlanTripForwardParameters() async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("ootd-trip-tests-" + UUID().uuidString.lowercased(), isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -791,7 +840,7 @@ final class TripTendencyTests: XCTestCase {
         XCTAssertEqual(book.tripThemeOptions.last?.colorHex, "#e879f9")
 
         // Catalog.planTrip 缺省调用：旧指纹不变，新字段带默认值。
-        book.planTrip(season: "summer", nights: 3)
+        book.tripPlan = try await book.planTrip(season: "summer", nights: 3)
         XCTAssertEqual(try XCTUnwrap(book.tripPlan).tendency, .minimal)
         XCTAssertNil(try XCTUnwrap(book.tripPlan).themeColor)
         XCTAssertFalse(try XCTUnwrap(book.tripPlan).themeEmpty)
@@ -803,7 +852,7 @@ final class TripTendencyTests: XCTestCase {
         ])
 
         // Catalog.planTrip 主题色：倾向 / 主题色 / 件数套数 / 自定义原值一路传到 PackingPlan。
-        book.planTrip(season: "summer", nights: 3, tendency: .theme, themeColor: "藏青色")
+        book.tripPlan = try await book.planTrip(season: "summer", nights: 3, tendency: .theme, themeColors: ["藏青色"])
         let themed = try XCTUnwrap(book.tripPlan)
         XCTAssertEqual(themed.tendency, .theme)
         XCTAssertEqual(themed.themeColor, "藏青色")
@@ -812,7 +861,7 @@ final class TripTendencyTests: XCTestCase {
         XCTAssertEqual(themed.looks.map(\.id), ["lookL1", "lookL3"])
         XCTAssertEqual(themed.items.map(\.id), ["w_navy_top", "w_denim_bottom"])
 
-        book.planTrip(season: "summer", nights: 3, tendency: .theme, themeColor: "军绿色")
+        book.tripPlan = try await book.planTrip(season: "summer", nights: 3, tendency: .theme, themeColors: ["军绿色"])
         let empty = try XCTUnwrap(book.tripPlan)
         XCTAssertTrue(empty.themeEmpty)
         XCTAssertEqual(empty.themeColor, "军绿色")
@@ -820,14 +869,14 @@ final class TripTendencyTests: XCTestCase {
         XCTAssertEqual(empty.looks, [])
         XCTAssertEqual(empty.items, [])
 
-        book.planTrip(season: "summer", nights: 3, tendency: .theme, themeColor: "custom:香芋紫")
+        book.tripPlan = try await book.planTrip(season: "summer", nights: 3, tendency: .theme, themeColors: ["custom:香芋紫"])
         let custom = try XCTUnwrap(book.tripPlan)
         XCTAssertEqual(custom.themeColor, "custom:香芋紫")
         XCTAssertEqual(custom.looks.map(\.id), ["lookL2"])
         XCTAssertEqual(custom.summary, PackingPlan.Summary(itemCount: 2, lookCount: 1))
 
         // Catalog.planTrip 自选：skippedLookIds 映射到 PackingPlan。
-        book.planTrip(season: "summer", nights: 3, selectedLookIds: ["lookL1", "lookL3", "lookL4"])
+        book.tripPlan = try await book.planTrip(season: "summer", nights: 3, selectedLookIds: ["lookL1", "lookL3", "lookL4"])
         let pickedPlan = try XCTUnwrap(book.tripPlan)
         XCTAssertEqual(pickedPlan.tendency, .minimal)
         XCTAssertEqual(pickedPlan.skippedLookIds, ["lookL4"])
@@ -835,11 +884,21 @@ final class TripTendencyTests: XCTestCase {
         XCTAssertEqual(pickedPlan.looks.map(\.id), ["lookL1", "lookL3"])
         XCTAssertEqual(pickedPlan.skippedLookIds.count, 1)
 
+        // 旧方案只有在本次读取和计算成功后才能替换。
+        store.itemFetchFailureForTesting = AppFailure.storage
+        do {
+            book.tripPlan = try await book.planTrip(season: "summer", nights: 3)
+            XCTFail("读取失败必须抛错")
+        } catch {
+            XCTAssertEqual(book.tripPlan, pickedPlan)
+        }
+        store.itemFetchFailureForTesting = nil
+
         // 切到 winter：tripLooks 与 planTrip 都只看 winter。
         settings.tripSeason = "winter"
         book.updateSettings(settings)
         XCTAssertEqual(book.tripLooks().map(\.id), ["lookL5"])
-        book.planTrip(season: "winter", nights: 3)
+        book.tripPlan = try await book.planTrip(season: "winter", nights: 3)
         XCTAssertEqual(try XCTUnwrap(book.tripPlan).looks.map(\.id), ["lookL5"])
         XCTAssertEqual(try XCTUnwrap(book.tripPlan).items.map(\.id), ["w_navy_top"])
         XCTAssertEqual(try XCTUnwrap(book.tripPlan).tendency, .minimal)

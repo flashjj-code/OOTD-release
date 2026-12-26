@@ -55,13 +55,13 @@ struct ThemeColorOption: Equatable, Identifiable, Sendable {
 ///   滤掉 0 件的，按件数降序、并列 `hit` 高、再按 id；目标套数 = `min(候选数, nights+1)`，不补齐。
 enum TripTendencyScoring {
     /// 多面选套：首套 `hit` 最高；之后每套「新增单品数」最多。并列 `hit` 高、再按 id、输入顺序兜底。
-    static func versatileSelection(available: [PackingCandidate], target: Int) -> [PackingCandidate] {
+    static func versatileSelection(available: [PackingCandidate], target: Int, packed initial: Set<String> = []) -> [PackingCandidate] {
         guard target > 0, !available.isEmpty else { return [] }
         var remaining = available.enumerated().map { (offset: $0.offset, look: $0.element) }
-        var packed = Set<String>()
+        var packed = initial
         var selected = [PackingCandidate]()
         while selected.count < target, !remaining.isEmpty {
-            let first = selected.isEmpty
+            let first = packed.isEmpty
             let scored = remaining.map { entry -> (offset: Int, look: PackingCandidate, newItems: Int, hit: Int) in
                 let newItems = entry.look.itemIds.filter { !packed.contains($0) }.count
                 return (entry.offset, entry.look, first ? 0 : newItems, entry.look.counts.hit)
@@ -81,24 +81,31 @@ enum TripTendencyScoring {
 
     /// 主题色选套：按该色件数降序、并列 `hit` 高、再按 id、输入顺序兜底；件数为 0 的滤掉。
     static func themeRanked(available: [PackingCandidate],
-                            themeColor: String?,
+                            themeColors: [String],
                             items: [EngineItem]) -> [PackingCandidate] {
-        guard let themeColor, !themeColor.isEmpty else { return [] }
+        guard !themeColors.isEmpty else { return [] }
         var groupById = [String: String]()
         for item in items { groupById[item.id] = ColorEngine.group(item.color) }
         let scored = available.enumerated().compactMap { offset, look -> (offset: Int, look: PackingCandidate, count: Int)? in
             let count = look.itemIds.reduce(0) { total, id in
-                total + ((groupById[id] ?? "") == themeColor ? 1 : 0)
+                total + (themeColors.contains(groupById[id] ?? "") ? 1 : 0)
             }
             guard count > 0 else { return nil }
             return (offset, look, count)
         }
-        return scored.sorted { lhs, rhs in
+        var ranked = scored.sorted { lhs, rhs in
             if lhs.count != rhs.count { return lhs.count > rhs.count }
             if lhs.look.counts.hit != rhs.look.counts.hit { return lhs.look.counts.hit > rhs.look.counts.hit }
             if lhs.look.id != rhs.look.id { return lhs.look.id < rhs.look.id }
             return lhs.offset < rhs.offset
         }.map(\.look)
+        var first = [PackingCandidate]()
+        for color in themeColors {
+            if let index = ranked.firstIndex(where: { look in
+                look.itemIds.contains { groupById[$0] == color }
+            }) { first.append(ranked.remove(at: index)) }
+        }
+        return first + ranked
     }
 
     /// 主题色色系圆点行：只列衣橱里实际有衣服的色系。
@@ -128,5 +135,32 @@ enum TripTendencyScoring {
             options.append(ThemeColorOption(group: group, colorHex: customHex[group] ?? "#000000"))
         }
         return options
+    }
+}
+
+/// 一次编辑或换批的完整快照。顺序与成员身份分开保存。
+struct TripSelection: Equatable, Sendable {
+    var ids = [String]()
+    var pinned = [String]()
+    var removed = Set<String>()
+    var shown = Set<String>()
+    var exhausted = false
+
+    mutating func select(_ selection: [String]) {
+        let added = selection.filter { !ids.contains($0) }
+        removed.formUnion(ids.filter { !selection.contains($0) })
+        removed.subtract(selection)
+        pinned = pinned.filter(selection.contains) + added
+        ids = ids.filter(selection.contains) + added
+        shown.formUnion(ids)
+        exhausted = false
+    }
+
+    mutating func prune(_ valid: Set<String>) {
+        ids.removeAll { !valid.contains($0) }
+        pinned.removeAll { !valid.contains($0) }
+        removed.formIntersection(valid)
+        shown.formIntersection(valid)
+        exhausted = false
     }
 }

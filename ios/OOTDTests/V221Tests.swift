@@ -1198,15 +1198,23 @@ final class V221Tests: XCTestCase {
         XCTAssertNil(timedOut)
         XCTAssertEqual(client.lastFailureStage, .timeout)
         XCTAssertEqual(Capture.requestCount, 3)
+        let isolated = client.forBatchPhoto()
+        let invalid = await isolated.recognizeMulti(imageData: Data())
+        XCTAssertNil(invalid)
+        XCTAssertEqual(isolated.lastFailureStage, .parse)
+        XCTAssertEqual(client.lastFailureStage, .timeout)
         let batch = try XCTUnwrap(PhotoDeleteBatch(images:[image],items:[],service:client))
         await batch.run()
         XCTAssertEqual(batch.states,[.failed(.timeout)])
         XCTAssertEqual(Capture.requestCount,5)
         Capture.timeout = false
         Capture.status = 429
-        let throttled = await client.recognizeMulti(imageData: image)
-        XCTAssertNil(throttled)
-        XCTAssertEqual(Capture.requestCount, 6)
+        await batch.retry(0)
+        XCTAssertEqual(batch.states, [.failed(.network)])
+        XCTAssertEqual(client.lastFailureStage, .timeout)
+        XCTAssertEqual(isolated.lastFailureStage, .parse)
+        XCTAssertEqual(Capture.requestCount, 6, "限流不应走超时重试")
+        XCTAssertTrue(batch.selectedIDs.isEmpty)
         Capture.status = 200
         Capture.choice = #"{"match":2}"#
         let confirmed = await client.confirmPhoto(jpeg: image, ids: ["a", "b"])

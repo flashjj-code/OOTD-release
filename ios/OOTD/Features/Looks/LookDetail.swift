@@ -125,7 +125,7 @@ struct LookDetail: View {
                 }
             }
             HStack(spacing: 24) {
-                Button { change(match, nil) } label: { choose("标为缺失") }.buttonStyle(.plain)
+                Button { change(match, nil) } label: { choose("标为暂缺") }.buttonStyle(.plain)
                 Button { change(match, nil, auto: true) } label: { choose("自动匹配") }.buttonStyle(.plain)
                 Spacer(minLength: 0)
             }
@@ -158,7 +158,7 @@ struct LookDetail: View {
         HStack(spacing: 28) {
             Spacer(minLength: 0)
             Button { editing = true } label: {
-                Text("编辑拆解").font(Magazine.serif(12)).tracking(1.4).foregroundStyle(Color.ink)
+                Text("编辑灵感").font(Magazine.serif(12)).tracking(1.4).foregroundStyle(Color.ink)
                     .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
             }.buttonStyle(.plain)
             DeleteButton(title: "删除灵感", font: Magazine.serif(12), color: Color.ink, tracking: 1.4) {

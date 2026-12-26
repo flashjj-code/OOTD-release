@@ -20,7 +20,7 @@ extension View {
 private struct TabBarClearance: ViewModifier {
     @EnvironmentObject var book: Catalog
     func body(content: Content) -> some View {
-        content.padding(.bottom, book.hasBatchBar ? 0 : book.tabBarHeight)
+        content.padding(.bottom, book.hasBatchBar ? 0 : Album.barHeight)
     }
 }
 
@@ -172,10 +172,10 @@ struct LibraryView: View {
                                     VStack(alignment: .leading, spacing: 6) {
                                         Photo(paths: [row.preview_image_path, row.thumb_image_path], naturalSize: true,
                                               identifier: "look-cover")
-                                        Text(row.counts.libraryCaption)
+                                        Text(libraryText(row.counts))
                                             .font(Magazine.sans(10.5)).tracking(1.1)
-                                            .foregroundStyle(Color.captionInk)
-                                            .lineLimit(1).minimumScaleFactor(0.7)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                            .accessibilityLabel(row.counts.libraryCaption)
                                             .frame(maxWidth: .infinity, alignment: .leading)
                                     }
                                     .contentShape(Rectangle())
@@ -327,4 +327,15 @@ struct Shopping: View {
     func barWidth(_ count: Int, _ top: Int) -> CGFloat {
         min(1, max(0, CGFloat(count) / CGFloat(max(1, top))))
     }
+}
+
+private func libraryText(_ counts: Look.Counts) -> AttributedString {
+    var text = AttributedString()
+    for (count, name) in [(counts.hit, "已有"), (counts.alt, "相近"), (counts.miss, "暂缺")] where count > 0 {
+        if !text.characters.isEmpty { text += AttributedString("\u{00a0}· ") }
+        var part = AttributedString("\(count)\u{00a0}" + name.map { String($0) }.joined(separator: "\u{2060}"))
+        part.foregroundColor = name == "暂缺" ? Color.captionInk : Color.ink
+        text += part
+    }
+    return text
 }

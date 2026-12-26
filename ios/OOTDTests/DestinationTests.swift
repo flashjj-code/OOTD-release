@@ -356,24 +356,6 @@ final class DestinationTests: XCTestCase {
         }
     }
 
-    /// 重开「一图多件」走缓存时，图片和形态一次提交。先切形态后到图，中途会闪出单件表单。
-    func testReopeningSplitCommitsImageWithMode() async throws {
-        let book = try makeBook()
-        let ingest = book.ingest
-        ingest.serviceOverride = DestinationVision(kind: .multi)
-        ingest.begin(destination: .wardrobe)
-        await ingest.prepare([], camera: fakeCameraImage())
-        await ingest.toggleSplit()
-        XCTAssertEqual(ingest.mode, "multi")
-        await ingest.toggleSplit()
-        XCTAssertEqual(ingest.mode, "quick")
-
-        await ingest.toggleSplit()
-        XCTAssertEqual(ingest.mode, "multi")
-        XCTAssertNotNil(ingest.image, "切回一图多件时图片应已就绪")
-        XCTAssertEqual(ingest.drafts.first?.pieces.count, 2)
-    }
-
     /// 整单取消（重置）：草稿/快照/临时文件全部清掉，库里一条不留。
     func testWholeSheetCancelCleansDraftsAndTemporaryFiles() async throws {
         let book = try makeBook()

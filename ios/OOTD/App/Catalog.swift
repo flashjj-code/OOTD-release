@@ -17,11 +17,11 @@ final class Catalog: ObservableObject {
     @Published var options = Options()
     @Published var needs: [Need]?
     @Published var tripPlan: PackingPlan?
+    @Published var tripSelection = TripSelection()
+    @Published var tripHistory = [(TripSelection, PackingPlan)]()
+    var tripRevision = -1
     @Published var toast = ""
     @Published var tab = 0
-    /// 底栏实测高度，不含底部安全区，随字号变化。底栏加在 NavigationStack 外面，页内滚动区收不到这段留白，由 `clearsTabBar` 补。
-    /// 初值是普通字号的高度：上留白 10、内容 44、下留白 4。底栏隐藏时保留上次的值。
-    @Published var tabBarHeight: CGFloat = 58
     @Published var closetSegment = "全部"
     @Published var route = [String]()
     @Published var closetRoute = [String]()
@@ -375,14 +375,14 @@ final class Catalog: ObservableObject {
         store.relatedLooks(itemId: itemId)
     }
 
-    func updateItem(_ id: String, garment: Garment) throws {
+    func updateItem(_ id: String, garment: Garment, reminders: Bool? = nil) throws {
         var patch = ItemPatch()
         patch.styleType = garment.style_type
         patch.fit = garment.fit
         patch.layers = garment.layers
         patch.colorName = garment.color_name
         patch.colorHex = garment.color_hex
-        try store.updateItem(id: id, patch: patch)
+        try store.updateItem(id: id, patch: patch, reminders: reminders)
         reload()
     }
 
@@ -504,14 +504,24 @@ final class Catalog: ObservableObject {
     func planTrip(season value: String,
                   nights: Int,
                   tendency: TripTendency = .minimal,
-                  themeColor: String? = nil,
-                  selectedLookIds: Set<String>? = nil) {
-        let result = store.packing(season: value,
-                                   nights: nights,
-                                   tendency: tendency,
-                                   themeColor: themeColor,
-                                   selectedLookIds: selectedLookIds)
-        let items = Dictionary(uniqueKeysWithValues: store.wardrobeItems().map { ($0.id, $0) })
+                  themeColors: [String] = [],
+                  selectedLookIds: Set<String>? = nil,
+                  selection: TripSelection = TripSelection(),
+                  ordered: [String]? = nil) async throws -> PackingPlan {
+        let records = try store.aiItems()
+        let looks = try store.aiLooks().filter { $0.season == value }
+        let covers = looks.map(\.cover)
+        let slots = looks.flatMap { $0.slots.map(\.engine) }
+        let inventory = records.map(\.engine)
+        let items = Dictionary(uniqueKeysWithValues: records.map { ($0.id, $0) })
+        let urls = items.mapValues { store.media.url(for: $0.thumbImagePath) }
+        let result = await Task.detached(priority: .userInitiated) {
+            let plan = PackingEngine.plan(season: value, nights: nights, covers: covers, slots: slots,
+                                          items: inventory, tendency: tendency, selectedLookIds: selectedLookIds,
+                                          themeColors: themeColors, selection: selection, ordered: ordered)
+            return LocalStore.mergingTwins(plan, urls: urls)
+        }.value
+        try Task.checkCancellation()
         let entries = result.items.compactMap { row -> PackingPlan.Entry? in
             guard let item = items[row.item.id] else { return nil }
             return PackingPlan.Entry(item: item.garment,
@@ -526,14 +536,14 @@ final class Catalog: ObservableObject {
                                itemIds: row.itemIds,
                                counts: Look.Counts(hit: row.counts.hit, alt: row.counts.alt, miss: row.counts.miss))
         }
-        tripPlan = PackingPlan(season: result.season,
+        return PackingPlan(season: result.season,
                                nights: result.nights,
                                summary: PackingPlan.Summary(itemCount: result.summary.itemCount,
                                                             lookCount: result.summary.lookCount),
                                items: entries,
                                looks: outfits,
                                tendency: result.tendency,
-                               themeColor: result.themeColor,
+                               themeColors: result.themeColors,
                                themeEmpty: result.themeEmpty,
                                skippedLookIds: result.skippedLookIds)
     }
@@ -557,14 +567,8 @@ final class Catalog: ObservableObject {
         TripTendencyScoring.themeColorOptions(items: store.engineItems())
     }
 
-    func declutter() -> DeclutterResult {
-        let total = store.allLooks().count
-        let outcome = store.declutter(nowMs: Int64((Date().timeIntervalSince1970 * 1000).rounded()))
-        let items = Dictionary(uniqueKeysWithValues: store.wardrobeItems().map { ($0.id, $0) })
-        return DeclutterResult(coldStart: outcome.coldStart,
-                               totalLooks: outcome.totalLooks,
-                               minLooksRequired: outcome.minLooksRequired,
-                               items: outcome.items.compactMap { items[$0.id]?.garment })
+    func declutter() throws -> DeclutterResult {
+        try store.declutter(nowMs: Int64(Date().timeIntervalSince1970 * 1000))
     }
 
     // MARK: - 设置与备份
@@ -632,6 +636,9 @@ final class Catalog: ObservableObject {
 
 @MainActor
 struct Album: View {
+    /// 底栏高度：上留白 10、内容 44、下留白 4。底栏加在 NavigationStack 外面，页内滚动区收不到这段留白，由 `clearsTabBar` 补。
+    static let barHeight: CGFloat = 58
+
     @StateObject var book: Catalog
     @Binding var settings: Bool
     @Environment(\.scenePhase) private var phase
@@ -677,13 +684,6 @@ struct Album: View {
                 }
                 .padding(.top, 10)
                 .padding(.bottom, 4)
-                .background {
-                    GeometryReader { bar in
-                        Color.clear.onChange(of: bar.size.height, initial: true) { _, height in
-                            if book.tabBarHeight != height { book.tabBarHeight = height }
-                        }
-                    }
-                }
                 .background(Color.paper)
                 .overlay(alignment: .top) { Hairline(inset: 26) }
                 .overlayPreferenceValue(AddPhotosAnchorKey.self) { anchors in

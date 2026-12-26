@@ -212,12 +212,7 @@ final class WardrobeImport {
     init(_ sources:[PreparedPhoto], service:VisionService, readPreview: @escaping @MainActor (URL) async -> Data? = {
         try? await ImagePipeline.downsampledJPEGAsync(url:$0, edge:1024, quality:0.8)
     }, recount: (@MainActor (Data) async -> Int?)? = nil) {
-        self.recount = recount ?? { data in
-            #if DEBUG && targetEnvironment(simulator)
-            if AcceptanceFixture.Switch.recheckSingle { return 1 }
-            #endif
-            return await (service as? CloudVisionClient)?.wardrobeCount(data)?.number
-        }
+        self.recount = recount ?? { data in await (service as? CloudVisionClient)?.wardrobeCount(data)?.number }
         self.readPreview = readPreview
         photos = sources.map { ImportPhoto($0) }
         self.service = service

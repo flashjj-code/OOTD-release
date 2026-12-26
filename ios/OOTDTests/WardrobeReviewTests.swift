@@ -6,6 +6,9 @@ import UIKit
 private actor ReviewFixture: VisionService {
     let garment = RecognizedGarment(styleType: "衬衫", fit: "", colorName: "白色", colorHex: "#ffffff", layers: ["inner"])
     var calls = [Int]()
+    var inFlight = Set<Int>()
+    var peak = 0
+    var refilled = false
     var failOnce = false
     var pause = false
     func configure(fail: Bool, slow: Bool) { failOnce = fail; pause = slow }
@@ -28,6 +31,11 @@ private actor ReviewFixture: VisionService {
         let n = Int(imageData[0])
         let first = !calls.contains(n)
         calls.append(n)
+        inFlight.insert(n)
+        peak = max(peak, inFlight.count)
+        defer { inFlight.remove(n) }
+        if n == 1 && pause { try? await Task.sleep(for: .milliseconds(300)) }
+        if n >= 3 && inFlight.contains(1) { refilled = true }
         if first && n == 2 { return nil }
         if n == 2 && pause { try? await Task.sleep(for:.milliseconds(120)) }
         return [RecognizedPiece(layers:["outer"], styleType:"大衣", fit:"", colorName:"",
@@ -693,6 +701,21 @@ final class WardrobeReviewTests: XCTestCase {
         XCTAssertEqual(WardrobeCount.parse(["pieces":[valid]]),sanitizeGarment(valid).map(WardrobeCount.single))
     }
 
+    func testBatchRefillsBeforeSlowPhotoAndNeverSelectsAutomatically() async throws {
+        let fixture = ReviewFixture()
+        await fixture.configure(fail: false, slow: true)
+        let batch = try XCTUnwrap(PhotoDeleteBatch(images: (1...5).map { Data([UInt8($0)]) }, items: [], service: fixture))
+        await batch.run()
+        let peak = await fixture.peak, refilled = await fixture.refilled
+        XCTAssertEqual(peak, 2)
+        XCTAssertTrue(refilled)
+        XCTAssertEqual(batch.completed, 5)
+        XCTAssertEqual(batch.states[1], .failed(.unknown))
+        batch.select(photo: 0, row: 0, itemID: "outside")
+        batch.chooseFromCloset(photo: 1, row: nil, itemID: "outside")
+        XCTAssertTrue(batch.selectedIDs.isEmpty)
+    }
+
     func testManualBatchRetriesAndSelection() async throws {
         let service = ReviewFixture()
         let images = (1...5).map { Data([UInt8($0)]) }
@@ -718,7 +741,8 @@ final class WardrobeReviewTests: XCTestCase {
         await batch.retry(0)
         await batch.retry(1)
         let calls = await service.calls
-        XCTAssertEqual(calls,[1,2,3,4,5,2])
+        XCTAssertEqual(calls.dropLast().sorted(),[1,2,3,4,5])
+        XCTAssertEqual(calls.last, 2)
         XCTAssertEqual(batch.selectedIDs,["i19"])
         batch.select(photo:1,row:0,itemID:"i19")
         XCTAssertEqual(batch.selectedIDs,["i19"])

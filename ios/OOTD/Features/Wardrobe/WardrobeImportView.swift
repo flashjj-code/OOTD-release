@@ -187,9 +187,9 @@ struct WardrobeImportView: View {
         case .ready where photo.split:
             thumbnailButton("重新识别","arrow.clockwise","import-retry-\(index)") { model.recheck(photo) }
         case .ready:
-            thumbnailButton("手动拆分","square.on.square","import-split-\(index)") { openSplit(photo) }
+            thumbnailButton("不准，重拆","square.on.square","import-split-\(index)") { openSplit(photo) }
         case .pending:
-            thumbnailButton(photo.expected == 0 ? "手动拆分" : "一图多件","square.on.square","import-split-\(index)") {
+            thumbnailButton(photo.expected == 0 ? "不准，重拆" : "点击拆解","square.on.square","import-split-\(index)") {
                 editing = photo
             }
         case .failed:
@@ -244,7 +244,7 @@ struct WardrobeImportView: View {
                             fold(photo.source.id)
                         } label: { Text("自己填").target() }
                     }
-                    Button { openSplit(photo) } label: { Text("手动拆分").target() }
+                    Button { openSplit(photo) } label: { Text("不准，重拆").target() }
                         .accessibilityIdentifier("import-split-\(index)")
                 }.font(.subheadline)
             }

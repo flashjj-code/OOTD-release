@@ -225,12 +225,13 @@ final class LocalStore {
         return record(for: entity)
     }
 
-    func updateItem(id: String, patch: ItemPatch) throws {
+    func updateItem(id: String, patch: ItemPatch, reminders: Bool? = nil) throws {
         guard let entity = fetchItems().first(where: { $0.id == id }) else {
             throw AppFailure.invalid
         }
         try transaction {
             try apply(patch: patch, to: entity)
+            if let reminders { try writeReminder(id, enabled: reminders) }
             resetIncompatibleOverrides(for: entity)
         }
     }
@@ -704,6 +705,7 @@ final class LocalStore {
                  nights: Int,
                  tendency: TripTendency = .minimal,
                  themeColor: String? = nil,
+                 themeColors: [String] = [],
                  selectedLookIds: Set<String>? = nil) -> PackingResult {
         let seasonLooks = looks(season: season)
         let plan = PackingEngine.plan(season: season,
@@ -713,6 +715,7 @@ final class LocalStore {
                                   items: engineItems(),
                                   tendency: tendency,
                                   themeColor: themeColor,
+                                  themeColors: themeColors,
                                   selectedLookIds: selectedLookIds)
         return mergingTwins(plan)
     }
@@ -720,10 +723,14 @@ final class LocalStore {
     /// 同一张照片存过几次就有几条记录，灵感各自匹配到不同的一条时，打包只带一件。
     func mergingTwins(_ plan: PackingResult) -> PackingResult {
         let paths = Dictionary(fetchItems().map { ($0.id, $0.thumbImagePath) }, uniquingKeysWith: { first, _ in first })
+        return Self.mergingTwins(plan, urls: paths.mapValues { media.url(for: $0) })
+    }
+
+    nonisolated static func mergingTwins(_ plan: PackingResult, urls: [String: URL]) -> PackingResult {
         var prints = [String: PhotoPrint?]()
         func print(_ id: String) -> PhotoPrint? {
             if let known = prints[id] { return known }
-            let value = paths[id].flatMap { PhotoPrint(url: media.url(for: $0)) }
+            let value = urls[id].flatMap { PhotoPrint(url: $0) }
             prints[id] = .some(value)
             return value
         }
@@ -733,12 +740,41 @@ final class LocalStore {
         }
     }
 
-    func declutter(nowMs: Int64) -> DeclutterOutcome {
-        let total = allLooks().count
-        if total < DeclutterEngine.minLooksRequired {
-            return DeclutterEngine.evaluate(totalLooks: total, slots: [], items: [], nowMs: nowMs)
+    private static let keptPrefix = "declutter.keep."
+
+    func keptItemIDs() throws -> Set<String> {
+        let settings = try context.fetch(FetchDescriptor<AppSettingEntity>())
+        return Set(settings.filter { $0.key.hasPrefix(Self.keptPrefix) }.map(\.value))
+    }
+
+    private func writeReminder(_ id: String, enabled: Bool) throws {
+        let settings = try context.fetch(FetchDescriptor<AppSettingEntity>())
+        let key = Self.keptPrefix + id
+        if enabled {
+            if let setting = settings.first(where: { $0.key == key }) { context.delete(setting) }
+        } else {
+            upsertSetting(key, id, into: settings)
         }
-        return DeclutterEngine.evaluate(totalLooks: total, slots: engineSlots(), items: engineItems(), nowMs: nowMs)
+    }
+
+    func setReminder(_ id: String, enabled: Bool) throws {
+        guard try fetchItemsOrThrow().contains(where: { $0.id == id }) else { throw AppFailure.invalid }
+        try transaction { try writeReminder(id, enabled: enabled) }
+    }
+
+    func declutter(nowMs: Int64) throws -> DeclutterResult {
+        let records = try aiItems()
+        let looks = try aiLooks()
+        let kept = try keptItemIDs()
+        let outcome = DeclutterEngine.evaluate(totalLooks: looks.count,
+                                               slots: looks.flatMap { $0.slots.map(\.engine) },
+                                               items: records.filter { !kept.contains($0.id) }.map(\.engine), nowMs: nowMs)
+        let items = Dictionary(uniqueKeysWithValues: records.map { ($0.id, $0) })
+        return DeclutterResult(coldStart: outcome.coldStart,
+                               totalLooks: outcome.totalLooks,
+                               minLooksRequired: outcome.minLooksRequired,
+                               items: outcome.items.compactMap { items[$0.id]?.garment },
+                               kept: records.filter { kept.contains($0.id) }.map(\.garment))
     }
 
     /// 对齐 `/api/wardrobe/:id/looks`：manual 优先，其次 hit，再次 alt，灵感按 createdAt 降序。
@@ -1343,7 +1379,7 @@ final class LocalStore {
 // Intent 读取不能沿用界面查询失败时返回空数组的兜底。
 extension LocalStore {
     func aiItems() throws -> [WardrobeItem] {
-        let items = try context.fetch(FetchDescriptor<WardrobeItemEntity>())
+        let items = try fetchItemsOrThrow()
         return orderedByCreatedDesc(items, date: { $0.createdAt }).map { record(for: $0) }
     }
 
