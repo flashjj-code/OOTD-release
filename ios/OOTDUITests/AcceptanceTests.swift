@@ -1714,6 +1714,40 @@ final class AcceptanceTests: XCTestCase {
         XCTAssertEqual(settledY(mark), before, accuracy: 1, "预览失败前后表单不应移位")
     }
 
+    /// 加载中、加载后、失败三种状态，图框位置和尺寸都一样；加载中和失败各有自己的图示。
+    func testIngestPreviewBoxKeepsSize() {
+        for (name, landscape) in [("竖图", "0"), ("横图", "1")] {
+            var boxes = [CGRect]()
+            for fails in ["0", "1"] {
+                openSingleIngest("PreviewBox-\(name)-\(fails)", ["OOTD_WALK_PREVIEW_DELAY": "10", "OOTD_WALK_PREVIEW_FAILS": fails,
+                                                                  "OOTD_WALK_LANDSCAPE_PHOTO": landscape])
+                let holder = element("ingest-preview-placeholder")
+                XCTAssertTrue(holder.exists)
+                XCTAssertEqual(holder.label, "图片载入中")
+                _ = settledY(holder)
+                boxes.append(holder.frame)
+                captureEvidence("\(name)-loading-\(fails)")
+                if fails == "1" {
+                    XCTAssertTrue(waitUntil(30) { holder.label == "图片载入失败" })
+                    boxes.append(holder.frame)
+                } else {
+                    let preview = button("识别结果图片")
+                    XCTAssertTrue(waitUntil(30) { preview.exists })
+                    XCTAssertFalse(holder.exists)
+                    boxes.append(preview.frame)
+                }
+                captureEvidence("\(name)-done-\(fails)")
+            }
+            print("[PREVIEW-BOX] \(name) \(boxes)")
+            for box in boxes {
+                XCTAssertEqual(box.minX, boxes[0].minX, accuracy: 1, name)
+                XCTAssertEqual(box.minY, boxes[0].minY, accuracy: 1, name)
+                XCTAssertEqual(box.width, boxes[0].width, accuracy: 1, name)
+                XCTAssertEqual(box.height, boxes[0].height, accuracy: 1, name)
+            }
+        }
+    }
+
     /// 大字号批删：滑到照片 2 后，照片 1 的重试返回，照片 2 不移位。
     private func checkLargeRetry(fails: Bool) {
         var moved = [String]()

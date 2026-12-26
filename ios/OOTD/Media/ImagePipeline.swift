@@ -293,6 +293,15 @@ enum ImagePipeline {
 
     // MARK: - 内部：解码与三档
 
+    /// 只读文件头的宽高比（宽 ÷ 高），不解码。用于 `prepare` 产出的文件，方向已归正。
+    static func aspectRatio(url: URL) -> CGFloat? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let info = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = info[kCGImagePropertyPixelWidth] as? CGFloat,
+              let height = info[kCGImagePropertyPixelHeight] as? CGFloat, width > 0, height > 0 else { return nil }
+        return width / height
+    }
+
     /// 从字节解出带方向归正的 CGImage，长边按 `decodeLimit` 收口。
     private static func decodedImage(data: Data, longEdge: Int) throws -> CGImage {
         let sourceOptions: [CFString: Any] = [kCGImageSourceShouldCache: true]

@@ -19,6 +19,9 @@ final class Catalog: ObservableObject {
     @Published var tripPlan: PackingPlan?
     @Published var toast = ""
     @Published var tab = 0
+    /// 底栏实测高度，不含底部安全区，随字号变化。底栏加在 NavigationStack 外面，页内滚动区收不到这段留白，由 `clearsTabBar` 补。
+    /// 初值是普通字号的高度：上留白 10、内容 44、下留白 4。底栏隐藏时保留上次的值。
+    @Published var tabBarHeight: CGFloat = 58
     @Published var closetSegment = "全部"
     @Published var route = [String]()
     @Published var closetRoute = [String]()
@@ -629,9 +632,6 @@ final class Catalog: ObservableObject {
 
 @MainActor
 struct Album: View {
-    /// 底栏高度：上留白 10、内容 44、下留白 4。底栏加在 NavigationStack 外面，页内滚动区收不到这段留白，由 `clearsTabBar` 补。
-    static let barHeight: CGFloat = 58
-
     @StateObject var book: Catalog
     @Binding var settings: Bool
     @Environment(\.scenePhase) private var phase
@@ -677,6 +677,13 @@ struct Album: View {
                 }
                 .padding(.top, 10)
                 .padding(.bottom, 4)
+                .background {
+                    GeometryReader { bar in
+                        Color.clear.onChange(of: bar.size.height, initial: true) { _, height in
+                            if book.tabBarHeight != height { book.tabBarHeight = height }
+                        }
+                    }
+                }
                 .background(Color.paper)
                 .overlay(alignment: .top) { Hairline(inset: 26) }
                 .overlayPreferenceValue(AddPhotosAnchorKey.self) { anchors in

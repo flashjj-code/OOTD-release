@@ -20,7 +20,7 @@ extension View {
 private struct TabBarClearance: ViewModifier {
     @EnvironmentObject var book: Catalog
     func body(content: Content) -> some View {
-        content.padding(.bottom, book.hasBatchBar ? 0 : Album.barHeight)
+        content.padding(.bottom, book.hasBatchBar ? 0 : book.tabBarHeight)
     }
 }
 
