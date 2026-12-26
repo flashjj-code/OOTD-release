@@ -894,33 +894,106 @@ final class SimulatorWalkthrough: XCTestCase {
         let square = CGRect(x: 0, y: (original.height-original.width)/2, width: original.width, height: original.width)
         guard let cropped = original.cropping(to: square), let thumb = gray(cropped,side,side),
               let full = gray(original,w,tall) else { return XCTFail("\(openId)：导出原件读不出") }
+        let introLabels = ["继续", "完成", "开始使用", "好", "关闭", "Continue", "Done", "Get Started", "OK",
+                           "Next", "下一步", "知道了", "Not Now", "以后再说"]
+        var popupDismissals = 0
+        func photosPopupVisible() -> Bool {
+            if springboard.alerts.count > 0 || photos.alerts.count > 0 { return true }
+            if photos.buttons.matching(NSPredicate(format: "label IN %@", introLabels)).firstMatch.exists { return true }
+            return photos.descendants(matching: .any).matching(NSPredicate(
+                format: "label CONTAINS[c] %@ OR label CONTAINS[c] %@ OR label CONTAINS %@",
+                "What's New", "New Features", "新功能")).firstMatch.exists
+        }
         func dismissPopup() -> Bool {
-            let deny = springboard.alerts.buttons.matching(NSPredicate(format: "label IN %@", ["Don’t Allow", "Don't Allow", "不允许"])).firstMatch
-            let intro = photos.buttons.matching(NSPredicate(format: "label IN %@",
-                                                            ["继续", "完成", "开始使用", "好", "Continue", "Get Started", "OK"])).firstMatch
-            for target in [deny, intro] where target.exists && target.isHittable {
-                log("action|photos-popup|tap|\(target.label)")
-                target.tap()
+            guard photosPopupVisible() else { return false }
+            popupDismissals += 1
+            let deny = springboard.alerts.buttons.matching(NSPredicate(format: "label IN %@",
+                                                                       ["Don’t Allow", "Don't Allow", "不允许"])).firstMatch
+            if deny.exists && deny.isHittable {
+                log("action|photos-popup|tap|\(deny.label)")
+                deny.tap()
+                popupDismissals = 0
                 return true
             }
-            return false
+            for container in [springboard, photos] where container.alerts.count > 0 {
+                let alert = container.alerts.firstMatch
+                let buttons = alert.buttons.allElementsBoundByIndex.filter { $0.exists && $0.isHittable }
+                if let target = buttons.first {
+                    log("action|photos-popup|tap|alert=\(alert.label)|\(target.label)")
+                    target.tap()
+                    popupDismissals = 0
+                    return true
+                }
+            }
+            let predicate = NSPredicate(format: "label IN %@", introLabels)
+            let intro = (photos.buttons.matching(predicate).count > 0
+                         ? photos.buttons.matching(predicate)
+                         : photos.descendants(matching: .any).matching(predicate))
+                .allElementsBoundByIndex.filter { $0.exists }
+            if let target = intro.first(where: { $0.isHittable }) {
+                log("action|photos-popup|tap|\(target.label)")
+                target.tap()
+                popupDismissals = 0
+                return true
+            }
+            // 「What's New」等系统介绍页可能还在滑入，或按钮不在首屏：等动画并把按钮滑出来。
+            log("interaction|photos-popup|present|attempt=\(popupDismissals)|buttons=\(buttonLabels(photos.buttons, limit: 16))")
+            if popupDismissals >= 4 {
+                let window = photos.windows.firstMatch
+                if window.exists {
+                    if popupDismissals % 2 == 0 {
+                        log("action|photos-popup|swipe-up|attempt=\(popupDismissals)")
+                        let from = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.88))
+                        let to = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.42))
+                        from.press(forDuration: 0.1, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.2)
+                    } else {
+                        log("action|photos-popup|swipe-down|attempt=\(popupDismissals)")
+                        let from = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.38))
+                        let to = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.92))
+                        from.press(forDuration: 0.1, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.2)
+                    }
+                }
+            }
+            return true
         }
         var opened = false, taps = 0
         let deadline = Date().addingTimeInterval(120)
         while !opened, Date() < deadline {
+            if dismissPopup() { runLoop(1.0); continue }
             let shot = XCUIScreen.main.screenshot()
             guard let image = shot.image.cgImage, let screen = gray(image,w,h) else { continue }
             let large = bestMatch(full,w,tall,in:screen,w,h)
             if large.score >= 0.9 {
+                // 系统弹层可能晚一拍出现：先消弹窗，并等画面连续几次都无弹窗、无变化且仍是大图再取图。
+                var stable = true
+                var previous = screen
+                for _ in 0..<4 {
+                    if dismissPopup() { stable = false; break }
+                    let check = XCUIScreen.main.screenshot()
+                    guard let cg = check.image.cgImage, let pixels = gray(cg,w,h) else { stable = false; break }
+                    var changed = 0
+                    for index in 0..<min(previous.count, pixels.count)
+                    where abs(Int(previous[index]) - Int(pixels[index])) > 12 {
+                        changed += 1
+                        if changed > pixels.count / 50 { break }
+                    }
+                    if changed > pixels.count / 50 { stable = false; break }
+                    previous = pixels
+                    guard bestMatch(full,w,tall,in:pixels,w,h).score >= 0.9 else { stable = false; break }
+                    runLoop(0.4)
+                }
+                if !stable || dismissPopup() { runLoop(0.8); continue }
+                let verified = XCUIScreen.main.screenshot()
+                if photosPopupVisible() { runLoop(0.8); continue }
                 log("interaction|photos-opened|\(openId)|score=\(large.score)|taps=\(taps)")
-                record(openId, "相册中查看 \(count) 件导出图，已与导出原件核对", true, verified: shot)
+                record(openId, "相册中查看 \(count) 件导出图，已与导出原件核对", true, verified: verified)
                 opened = true
                 break
             }
-            if dismissPopup() { runLoop(1.5); continue }
             let small = bestMatch(thumb,side,side,in:screen,w,h)
             log("interaction|photos-grid|\(openId)|thumb=\(small)|large=\(large.score)")
             guard small.score >= 0.8 else { runLoop(1); continue }
+            if dismissPopup() { runLoop(1.0); continue }
             record(gridId, "相册图库 \(count) 件导出图", true, verified: shot)
             photos.windows.firstMatch.coordinate(withNormalizedOffset: .zero)
                 .withOffset(CGVector(dx: Double(small.x*2+side), dy: Double(small.y*2+side))).tap()
@@ -1274,17 +1347,62 @@ final class SimulatorWalkthrough: XCTestCase {
         record("a59-trip-help", "展开极简问号说明", helped)
     }
 
-    private typealias SeedLook = (tag: String, name: String, season: String, slots: [String])
+    private struct SeedCover {
+        let r: Double
+        let g: Double
+        let b: Double
+        var text: String { String(format: "%.2f,%.2f,%.2f", r, g, b) }
+    }
 
-    /// 与 `AcceptanceFixture.seedTripLooks` 逐套对应，每行是「名称 匹配状态」，按详情页从上到下的顺序。
+    private typealias SeedLook = (tag: String, name: String, season: String, slots: [String], cover: SeedCover)
+
+    /// 与 `AcceptanceFixture.seedTripLooks` 逐套对应，每行是「名称 匹配状态」和该套独有的封面颜色；
+    /// 颜色顺序/数值与 `AcceptanceFixture.lookCoverColors` 一致（红/蓝/绿/橙/紫/青）。
     private let seedLooks: [SeedLook] = [
-        ("complete-one", "齐全 1", "春秋", ["黑色大衣 已有", "白色衬衫 已有", "牛仔蓝牛仔裤 已有", "黑色运动鞋 已有"]),
-        ("complete-two", "齐全 2", "春秋", ["藏青色针织衫 已有", "驼色休闲裤 已有"]),
-        ("missing", "缺件", "春秋", ["军绿色夹克 缺失", "白色衬衫 已有"]),
-        ("zero", "零匹配", "春秋", ["浅蓝色卫衣 缺失", "米白色半身裙 缺失"]),
-        ("manual", "手动指定", "春秋", ["黑色大衣 已有", "藏青色针织衫 已有"]),
-        ("winter", "冬季", "冬", ["黑色大衣 已有", "深灰色针织衫 缺失", "黑色休闲裤 缺失"]),
+        ("complete-one", "齐全 1", "春秋", ["黑色大衣 已有", "白色衬衫 已有", "牛仔蓝牛仔裤 已有", "黑色运动鞋 已有"],
+         SeedCover(r: 0.90, g: 0.10, b: 0.10)),
+        ("complete-two", "齐全 2", "春秋", ["藏青色针织衫 已有", "驼色休闲裤 已有"],
+         SeedCover(r: 0.10, g: 0.20, b: 0.90)),
+        ("missing", "缺件", "春秋", ["军绿色夹克 缺失", "白色衬衫 已有"],
+         SeedCover(r: 0.10, g: 0.70, b: 0.20)),
+        ("zero", "零匹配", "春秋", ["浅蓝色卫衣 缺失", "米白色半身裙 缺失"],
+         SeedCover(r: 0.95, g: 0.65, b: 0.05)),
+        ("manual", "手动指定", "春秋", ["黑色大衣 已有", "藏青色针织衫 已有"],
+         SeedCover(r: 0.70, g: 0.10, b: 0.70)),
+        ("winter", "冬季", "冬", ["黑色大衣 已有", "深灰色针织衫 缺失", "黑色休闲裤 缺失"],
+         SeedCover(r: 0.05, g: 0.70, b: 0.80)),
     ]
+
+    /// 取元素截图中心区域的均色（各通道 0...1），用于核对灵感详情显示的封面图。
+    private func coverColor(_ element: XCUIElement) -> (r: Double, g: Double, b: Double)? {
+        guard element.exists, let cg = element.screenshot().image.cgImage else { return nil }
+        let w = cg.width, h = cg.height
+        guard w > 8, h > 8 else { return nil }
+        var pixels = [UInt8](repeating: 0, count: w * h * 4)
+        let ok = pixels.withUnsafeMutableBytes { ptr -> Bool in
+            guard let ctx = CGContext(data: ptr.baseAddress, width: w, height: h, bitsPerComponent: 8,
+                                      bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+            return true
+        }
+        guard ok else { return nil }
+        let x0 = w / 4, x1 = max(x0 + 1, w * 3 / 4), y0 = h / 4, y1 = max(y0 + 1, h * 3 / 4)
+        var r = 0.0, g = 0.0, b = 0.0, count = 0.0
+        for y in y0..<y1 {
+            for x in x0..<x1 {
+                let i = (y * w + x) * 4
+                r += Double(pixels[i]); g += Double(pixels[i + 1]); b += Double(pixels[i + 2]); count += 1
+            }
+        }
+        guard count > 0 else { return nil }
+        return (r / count / 255, g / count / 255, b / count / 255)
+    }
+
+    private func coverDistance(_ color: (r: Double, g: Double, b: Double), _ expected: SeedCover) -> Double {
+        let dr = color.r - expected.r, dg = color.g - expected.g, db = color.b - expected.b
+        return sqrt(dr * dr + dg * dg + db * db)
+    }
 
     /// 详情页里每个槽位的名称和匹配状态。
     private func detailSlots() -> [String] {
@@ -1306,7 +1424,8 @@ final class SimulatorWalkthrough: XCTestCase {
         return tap(card, "open-look-\(index)")
     }
 
-    /// 逐套打开灵感核对季节、槽位、匹配状态和封面图。六套都要各自对上一张卡片，不只数总数。
+    /// 逐套打开灵感核对季节、槽位、匹配状态和封面图。六套都要各自对上一张卡片，不只数总数；
+    /// 6 套封面颜色各不相同，逐套核对恢复的是原封面（不是只判 240×320 尺寸）。
     private func checkEveryLook(_ moment: String, shots: Bool) {
         for season in ["春秋", "冬"] {
             guard tap(button(season), "looks-season-\(season)") else { return XCTFail("\(moment)：切不到\(season)") }
@@ -1323,13 +1442,28 @@ final class SimulatorWalkthrough: XCTestCase {
                 let seasonKept = app.buttons.matching(NSPredicate(format: "label == %@", season))
                     .allElementsBoundByIndex.contains { $0.isHittable && $0.isSelected }
                 let found = left.firstIndex { $0.slots == slots }
-                log("interaction|backup-look|\(moment)|\(season)|\(index)|name=\(found.map { left[$0].name } ?? "<none>")|photo=\(loaded)|season=\(seasonKept)|slots=\(slots)")
                 XCTAssertTrue(loaded, "\(moment)：\(season)第 \(index+1) 套封面图应能读出")
                 XCTAssertTrue(seasonKept, "\(moment)：\(season)第 \(index+1) 套季节应为\(season)")
                 if let found {
                     let look = left.remove(at: found)
+                    var observed = "<none>"
+                    var colorOK = false
+                    if loaded {
+                        var color = coverColor(photo)
+                        colorOK = waitUntil(5) {
+                            guard let next = coverColor(photo) else { return false }
+                            color = next
+                            return coverDistance(next, look.cover) <= 0.30
+                        }
+                        if let color { observed = String(format: "%.2f,%.2f,%.2f", color.r, color.g, color.b) }
+                    }
+                    log("interaction|backup-look|\(moment)|\(season)|\(index)|name=\(look.name)|photo=\(loaded)|season=\(seasonKept)|cover=\(colorOK)|color=\(observed)|expected=\(look.cover.text)|slots=\(slots)")
+                    XCTAssertTrue(colorOK, "\(moment)：\(season)第 \(index+1) 套（\(look.name)）封面不是原封面：实测 \(observed)，应为 \(look.cover.text)")
                     if shots { record("b26-look-\(look.tag)", "\(moment)：\(look.name)", true) }
-                } else { XCTFail("\(moment)：\(season)第 \(index+1) 套和任何一套都对不上，槽位 \(slots)") }
+                } else {
+                    log("interaction|backup-look|\(moment)|\(season)|\(index)|name=<none>|photo=\(loaded)|season=\(seasonKept)|slots=\(slots)")
+                    XCTFail("\(moment)：\(season)第 \(index+1) 套和任何一套都对不上，槽位 \(slots)")
+                }
                 guard tap(button("返回"), "close-look-\(index)"),
                       waitUntil(8, { !self.label("单品匹配").exists }) else { return XCTFail("\(moment)：详情页关不掉") }
             }
@@ -1413,12 +1547,34 @@ final class SimulatorWalkthrough: XCTestCase {
         runLoop(0.3)
         record("b20-backup-exported", "导出备份完成返回设置页", backToSettings)
         closeSettings()
-        guard tap(button("灵感库"), "library-delete-winter"), tap(button("冬"), "winter-before-delete"), openLook(0),
-              revealBySwiping(button("删除灵感")), tap(button("删除灵感"), "delete-winter"),
-              tap(button("确认删除"), "confirm-delete-winter") else { return XCTFail("没能删掉冬季灵感") }
-        let winterGone = waitUntil(10) { self.label("本季暂无灵感").exists && looks.count == 0 }
-        XCTAssertTrue(winterGone, "导入前冬季灵感应已删掉")
-        record("b27-winter-deleted", "导出后删掉冬季灵感", winterGone)
+        guard tap(button("灵感库"), "library-delete-all") else { return XCTFail("回不到灵感库") }
+        let cardsQuery = app.buttons.matching(identifier: "look-card")
+        for season in ["春秋", "冬"] {
+            guard tap(button(season), "season-before-delete-\(season)") else { return XCTFail("切不到\(season)") }
+            let expected = seedLooks.filter { $0.season == season }.count
+            XCTAssertTrue(waitUntil(10) { cardsQuery.count == expected }, "\(season)删除前应有 \(expected) 套")
+            var rounds = 0
+            while cardsQuery.count > 0, rounds < 8 {
+                let before = cardsQuery.count
+                guard openLook(0), wait(label("单品匹配")), revealBySwiping(button("删除灵感")),
+                      tap(button("删除灵感"), "delete-look-\(season)-\(before)"),
+                      tap(button("确认删除"), "confirm-delete-\(season)-\(before)") else {
+                    return XCTFail("\(season)还有 \(before) 套，没能删掉")
+                }
+                let deleted = waitUntil(10) {
+                    !self.label("单品匹配").exists
+                        && self.app.buttons.matching(identifier: "look-card").count == before - 1
+                }
+                XCTAssertTrue(deleted, "\(season)删掉一套后列表未更新（剩 \(before) 套）")
+                rounds += 1
+            }
+            let cleared = waitUntil(10) {
+                self.app.buttons.matching(identifier: "look-card").count == 0 && self.label("本季暂无灵感").exists
+            }
+            log("interaction|backup-cleared|\(season)|remaining=\(cardsQuery.count)|cleared=\(cleared)")
+            XCTAssertTrue(cleared, "\(season)的灵感应全部清除后再导入")
+        }
+        record("b27-looks-cleared", "导出后删掉全部 6 套灵感", cardsQuery.count == 0)
         guard tap(button("春秋"), "spring-after-delete"), tap(button("衣橱"), "wardrobe-reopen"),
               tap(item("closet-settings-gear"), "reopen-settings") else { return XCTFail("回不到设置页") }
         let importButton = button("导入备份")

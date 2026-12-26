@@ -1058,6 +1058,9 @@ final class AcceptanceTests: XCTestCase {
         list.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.87))
             .press(forDuration:0.1, thenDragTo:list.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.18)),
                    withVelocity:.slow, thenHoldForDuration:0.3)
+        // 拖动后补回已勾选断言：避免漏掉拖动/重试过程中瞬时取消勾选又恢复。
+        XCTAssertEqual(element("batch-0--1-seed_wine_top").value as? String, "已勾选",
+                       "拖动后照片 1 的手选项应保持已勾选")
         XCTAssertTrue(self.isPlacedAndHittable(row, in:viewport))
         XCTAssertTrue(text("识别中 1/1").exists)
         let y = row.frame.minY
@@ -1065,6 +1068,8 @@ final class AcceptanceTests: XCTestCase {
         // 若苹果端虚拟机慢导致不稳定，按实测再定等待时间，位移容差仍为 2 点。
         XCTAssertTrue(waitUntil(0.5) { self.isPlacedAndHittable(row, in:viewport) && abs(row.frame.minY-y) <= 2 })
         XCTAssertEqual(row.frame.minY,y,accuracy:2)
+        XCTAssertEqual(element("batch-0--1-seed_wine_top").value as? String, "已勾选",
+                       "重试结果返回后照片 1 的手选项应保持已勾选")
         XCTAssertEqual(element("batch-submit").label,"移出 1 件")
         assertRetryFrames()
     }
@@ -1651,7 +1656,30 @@ final class AcceptanceTests: XCTestCase {
         return last
     }
 
-    /// 单张入库，识别失败留空表单，预览按 `delay` 秒晚到。
+    private enum PreviewLoad: String {
+        case normal, delayed, failure
+    }
+
+    /// 横/竖图 × 正常/延迟/失败的单张预览开关。正常不设延迟；延迟/失败按传入秒数。
+    private func previewEnvironment(landscape: Bool, state: PreviewLoad, delay: String = "15") -> [String: String] {
+        var environment = ["OOTD_WALK_LANDSCAPE_PHOTO": landscape ? "1" : "0",
+                           "OOTD_WALK_PREVIEW_FAILS": state == .failure ? "1" : "0"]
+        switch state {
+        case .normal: environment["OOTD_WALK_PREVIEW_DELAY"] = "0"
+        case .delayed, .failure: environment["OOTD_WALK_PREVIEW_DELAY"] = delay
+        }
+        return environment
+    }
+
+    private func previewName(_ landscape: Bool, _ state: PreviewLoad, _ size: UIContentSizeCategory) -> String {
+        "\(landscape ? "横图" : "竖图") \(state.rawValue) \(size == .large ? "默认" : "AX5")"
+    }
+
+    private func previewExpectedSize(landscape: Bool) -> CGSize {
+        landscape ? CGSize(width: 320, height: 240) : CGSize(width: 180, height: 240)
+    }
+
+    /// 单张入库，识别失败留空表单，预览按环境变量晚到/失败。
     private func openSingleIngest(_ name: String, _ environment: [String: String], typeSize: UIContentSizeCategory? = nil) {
         app.terminate()
         app.launchEnvironment.merge(environment) { $1 }
@@ -1662,88 +1690,188 @@ final class AcceptanceTests: XCTestCase {
         XCTAssertTrue(waitUntil(Wait.ingest) { self.element("ingest-enabled-0").exists }, "单品表单应出现")
     }
 
-    /// 预览晚到前后，「入库」「内搭」和底部保存按钮都不移位。竖图、横图、最大字号都查完再报。
+    /// F1/F3 共用：量「入库」「内搭」和保存按钮从预览加载中到加载结束/失败后的位置变化。
+    private func checkPreviewFormStable(landscape: Bool, state: PreviewLoad, size: UIContentSizeCategory,
+                                        delay: String = "15") -> String? {
+        let name = previewName(landscape, state, size)
+        let pathName = "PreviewShift-\(landscape ? 1 : 0)-\(state.rawValue)-\(size == .large ? "L" : "AX5")"
+        openSingleIngest(pathName, previewEnvironment(landscape: landscape, state: state, delay: delay), typeSize: size)
+        var marks = [("入库", element("ingest-enabled-0")), ("保存", element("ingest-save"))]
+        // AX5 的「内搭」可能一开始就在屏幕外，量不到；普通字号必须量。
+        if size == .large || button("内搭").exists { marks.append(("内搭", button("内搭"))) }
+        let before = marks.map { settledY($0.1) }
+        let preview = button("识别结果图片")
+        let holder = element("ingest-preview-placeholder")
+        let previewBefore = preview.exists
+        if state == .normal {
+            print("[PREVIEW-STATE] \(name) previewBefore=\(previewBefore) holderBefore=\(holder.exists ? holder.label : "<none>")")
+        } else {
+            XCTAssertFalse(previewBefore, "\(name) 量位置时预览应还没到")
+            XCTAssertTrue(holder.exists && holder.label == "图片载入中", "\(name) 加载中应先显示占位")
+        }
+        captureEvidence("before-preview")
+        if state == .failure {
+            XCTAssertTrue(waitUntil(40) { holder.exists && holder.label == "图片载入失败" }, "\(name) 预览应加载失败")
+            XCTAssertFalse(preview.exists, "\(name) 失败时不应出现预览图")
+        } else {
+            XCTAssertTrue(waitUntil(40) { preview.exists }, "\(name) 预览应加载出来")
+            XCTAssertFalse(holder.exists, "\(name) 加载完成后不应再显示占位")
+        }
+        // 原来在屏幕上的控件不见了，就是被顶出去了。
+        let after = marks.map { $0.1.exists ? settledY($0.1) : .infinity }
+        captureEvidence("after-preview")
+        let box = state == .failure ? holder.frame : preview.frame
+        let expected = previewExpectedSize(landscape: landscape)
+        XCTAssertEqual(box.width, expected.width, accuracy: 1, "\(name) 图框宽度不对：\(box)")
+        XCTAssertEqual(box.height, expected.height, accuracy: 1, "\(name) 图框高度不对：\(box)")
+        for (index, mark) in marks.enumerated() {
+            print("[PREVIEW-SHIFT] \(name) \(mark.0) \(before[index]) -> \(after[index])")
+            if abs(after[index] - before[index]) > 1 {
+                return "\(name)「\(mark.0)」移了 \(after[index] - before[index])"
+            }
+        }
+        return nil
+    }
+
+    /// F1：预览加载前后（竖图/横图 × 正常/延迟 × 默认/AX5），「入库」「内搭」和保存按钮都不移位。
     func testIngestFormStaysPutWhenPreviewLoads() {
         var moved = [String]()
-        for (name, landscape, size) in [("竖图", "0", UIContentSizeCategory.large), ("横图", "1", .large),
-                                        ("竖图 AX5", "0", .accessibilityExtraExtraExtraLarge)] {
-            openSingleIngest("PreviewLoads-\(landscape)-\(size == .large ? "L" : "AX5")", ["OOTD_WALK_PREVIEW_DELAY": "15", "OOTD_WALK_LANDSCAPE_PHOTO": landscape],
-                             typeSize: size)
-            var marks = [("入库", element("ingest-enabled-0")), ("保存", element("ingest-save"))]
-            // AX5 的「内搭」可能一开始就在屏幕外，量不到；普通字号必须量。
-            if size == .large || button("内搭").exists { marks.append(("内搭", button("内搭"))) }
-            let before = marks.map { settledY($0.1) }
-            let preview = button("识别结果图片")
-            XCTAssertFalse(preview.exists, "\(name) 量位置时预览应还没到")
-            captureEvidence("before-preview")
-            XCTAssertTrue(waitUntil(40) { preview.exists }, "\(name) 预览应加载出来")
-            // 原来在屏幕上的控件不见了，就是被顶出去了。
-            let after = marks.map { $0.1.exists ? settledY($0.1) : .infinity }
-            captureEvidence("after-preview")
-            for (index, mark) in marks.enumerated() {
-                print("[PREVIEW-SHIFT] \(name) \(mark.0) \(before[index]) -> \(after[index])")
-                if abs(after[index] - before[index]) > 1 {
-                    moved.append("\(name)「\(mark.0)」移了 \(after[index] - before[index])")
+        for size in [UIContentSizeCategory.large, .accessibilityExtraExtraExtraLarge] {
+            for landscape in [false, true] {
+                for state in [PreviewLoad.normal, .delayed] {
+                    if let issue = checkPreviewFormStable(landscape: landscape, state: state, size: size) {
+                        moved.append(issue)
+                    }
                 }
             }
         }
         XCTAssertEqual(moved, [], "预览加载前后表单不应移位")
     }
 
-    /// 手指按下「内搭」时预览到达，松手后「内搭」应选中。
+    /// F2：加载时触控。
+    /// 规范：加载中单击「入库」一次生效；原有用例：手指按住「内搭」到预览到达，松手后「内搭」应选中。
     func testIngestLayerTapDuringPreviewLoad() {
-        openSingleIngest("PreviewTap", ["OOTD_WALK_PREVIEW_DELAY": "15"])
-        let layer = button("内搭"), preview = button("识别结果图片")
-        _ = settledY(layer)
-        XCTAssertFalse(layer.isSelected)
-        XCTAssertFalse(preview.exists, "按下前预览应还没到")
-        layer.press(forDuration: 18)
-        XCTAssertTrue(preview.exists, "预览应在按住期间加载出来")
-        captureEvidence("layer-tapped-during-load")
-        XCTAssertTrue(waitUntil(2) { self.button("内搭").isSelected }, "预览加载瞬间点「内搭」应选中")
+        var failures = [String]()
+        // 1) 加载中单击「入库」一次生效：竖图/横图 × 默认/AX5 × 延迟/失败。
+        for size in [UIContentSizeCategory.large, .accessibilityExtraExtraExtraLarge] {
+            for landscape in [false, true] {
+                for state in [PreviewLoad.delayed, .failure] {
+                    let name = previewName(landscape, state, size) + " 单击入库"
+                    let pathName = "PreviewTapEnabled-\(landscape ? 1 : 0)-\(state.rawValue)-\(size == .large ? "L" : "AX5")"
+                    openSingleIngest(pathName, previewEnvironment(landscape: landscape, state: state, delay: "10"), typeSize: size)
+                    let toggle = element("ingest-enabled-0")
+                    let preview = button("识别结果图片")
+                    let holder = element("ingest-preview-placeholder")
+                    XCTAssertFalse(preview.exists, "\(name)：点击前预览应还在加载")
+                    if state == .failure {
+                        XCTAssertTrue(holder.exists && holder.label == "图片载入中", "\(name)：应先显示加载中占位")
+                    }
+                    XCTAssertEqual(toggle.value as? String, "1", "\(name)：入库初始应为开")
+                    captureEvidence("before-tap")
+                    tapSwitch(toggle, "tap-ingest-during-load")
+                    if !waitUntil(2, { self.element("ingest-enabled-0").value as? String == "0" }) {
+                        failures.append("\(name) 加载中单击「入库」未生效")
+                    }
+                    captureEvidence("tapped-during-load")
+                    if state == .failure {
+                        XCTAssertTrue(waitUntil(40) { self.element("ingest-preview-placeholder").label == "图片载入失败" },
+                                      "\(name)：预览应加载失败")
+                    } else {
+                        XCTAssertTrue(waitUntil(40) { self.button("识别结果图片").exists }, "\(name)：预览应加载出来")
+                    }
+                    captureEvidence("after-preview")
+                    let finalValue = (element("ingest-enabled-0").value as? String) ?? "<missing>"
+                    if finalValue != "0" {
+                        failures.append("\(name) 预览到达后入库值被改写为 \(finalValue)")
+                    }
+                }
+            }
+        }
+        // 2) 原有用例：手指按住「内搭」时预览到达，松手后「内搭」应选中（竖图/横图 × 默认/AX5）。
+        for size in [UIContentSizeCategory.large, .accessibilityExtraExtraExtraLarge] {
+            for landscape in [false, true] {
+                let name = previewName(landscape, .delayed, size) + " 长按内搭"
+                let pathName = "PreviewTapLayer-\(landscape ? 1 : 0)-\(size == .large ? "L" : "AX5")"
+                openSingleIngest(pathName, previewEnvironment(landscape: landscape, state: .delayed, delay: "20"), typeSize: size)
+                let layer = button("内搭"), preview = button("识别结果图片")
+                if !isPlacedAndHittable(layer) { reveal(layer, direction: .down) }
+                _ = settledY(layer)
+                XCTAssertFalse(layer.isSelected, "\(name)：内搭初始不应选中")
+                XCTAssertFalse(preview.exists, "\(name)：按下前预览应还没到")
+                layer.press(forDuration: 24)
+                XCTAssertTrue(preview.exists, "\(name)：预览应在按住期间加载出来")
+                captureEvidence("layer-tapped-during-load")
+                XCTAssertTrue(waitUntil(2) { self.button("内搭").isSelected }, "\(name)：预览加载瞬间点「内搭」应选中")
+            }
+        }
+        XCTAssertEqual(failures, [], "加载时触控未生效")
     }
 
-    /// 预览解码失败时表单也不移位。
+    /// F3：预览解码失败时表单也不移位（竖图/横图 × 默认/AX5）。
     func testIngestFormStaysPutWhenPreviewFails() {
-        openSingleIngest("PreviewFails", ["OOTD_WALK_PREVIEW_DELAY": "12", "OOTD_WALK_PREVIEW_FAILS": "1"])
-        let mark = element("ingest-enabled-0")
-        let before = settledY(mark)
-        poll(16)
-        XCTAssertFalse(button("识别结果图片").exists, "预览应解码失败")
-        captureEvidence("preview-failed")
-        XCTAssertEqual(settledY(mark), before, accuracy: 1, "预览失败前后表单不应移位")
+        var moved = [String]()
+        for size in [UIContentSizeCategory.large, .accessibilityExtraExtraExtraLarge] {
+            for landscape in [false, true] {
+                if let issue = checkPreviewFormStable(landscape: landscape, state: .failure, size: size, delay: "12") {
+                    moved.append(issue)
+                }
+            }
+        }
+        XCTAssertEqual(moved, [], "预览失败前后表单不应移位")
     }
 
-    /// 加载中、加载后、失败三种状态，图框位置和尺寸都一样；加载中和失败各有自己的图示。
+    /// F4：正常、加载中、加载后、失败四种状态（竖图/横图 × 默认/AX5），图框位置和尺寸都一致；
+    /// 加载中和失败各有自己的图示。
     func testIngestPreviewBoxKeepsSize() {
-        for (name, landscape) in [("竖图", "0"), ("横图", "1")] {
-            var boxes = [CGRect]()
-            for fails in ["0", "1"] {
-                openSingleIngest("PreviewBox-\(landscape)-\(fails)", ["OOTD_WALK_PREVIEW_DELAY": "10", "OOTD_WALK_PREVIEW_FAILS": fails,
-                                                                  "OOTD_WALK_LANDSCAPE_PHOTO": landscape])
+        for size in [UIContentSizeCategory.large, .accessibilityExtraExtraExtraLarge] {
+            for landscape in [false, true] {
+                let label = previewName(landscape, .delayed, size)
+                let suffix = "\(landscape ? 1 : 0)-\(size == .large ? "L" : "AX5")"
+                var boxes = [CGRect]()
+                // 正常加载（不设延迟）的图框
+                openSingleIngest("PreviewBoxNormal-\(suffix)",
+                                 previewEnvironment(landscape: landscape, state: .normal), typeSize: size)
+                let normal = button("识别结果图片")
+                XCTAssertTrue(waitUntil(30) { normal.exists }, "\(label) 正常加载应出图")
+                _ = settledY(normal)
+                boxes.append(normal.frame)
+                captureEvidence("normal")
+                // 延迟加载：加载中 -> 加载后
+                openSingleIngest("PreviewBoxLoaded-\(suffix)",
+                                 previewEnvironment(landscape: landscape, state: .delayed, delay: "10"), typeSize: size)
                 let holder = element("ingest-preview-placeholder")
-                XCTAssertTrue(holder.exists)
+                XCTAssertTrue(holder.exists, "\(label) 加载中应显示占位")
                 XCTAssertEqual(holder.label, "图片载入中")
                 _ = settledY(holder)
                 boxes.append(holder.frame)
                 captureEvidence("loading")
-                if fails == "1" {
-                    XCTAssertTrue(waitUntil(30) { holder.label == "图片载入失败" })
-                    boxes.append(holder.frame)
-                } else {
-                    let preview = button("识别结果图片")
-                    XCTAssertTrue(waitUntil(30) { preview.exists })
-                    XCTAssertFalse(holder.exists)
-                    boxes.append(preview.frame)
+                let preview = button("识别结果图片")
+                XCTAssertTrue(waitUntil(30) { preview.exists }, "\(label) 延迟加载应出图")
+                XCTAssertFalse(holder.exists, "\(label) 出图后占位应消失")
+                boxes.append(preview.frame)
+                captureEvidence("loaded")
+                // 失败：加载中 -> 失败
+                openSingleIngest("PreviewBoxFailed-\(suffix)",
+                                 previewEnvironment(landscape: landscape, state: .failure, delay: "10"), typeSize: size)
+                let failedHolder = element("ingest-preview-placeholder")
+                XCTAssertTrue(failedHolder.exists, "\(label) 失败前应显示占位")
+                XCTAssertEqual(failedHolder.label, "图片载入中")
+                _ = settledY(failedHolder)
+                boxes.append(failedHolder.frame)
+                captureEvidence("loading-failed")
+                XCTAssertTrue(waitUntil(30) { failedHolder.label == "图片载入失败" }, "\(label) 应显示加载失败")
+                boxes.append(failedHolder.frame)
+                captureEvidence("failed")
+                print("[PREVIEW-BOX] \(label) \(boxes)")
+                let expected = previewExpectedSize(landscape: landscape)
+                for box in boxes {
+                    XCTAssertEqual(box.width, expected.width, accuracy: 1, label)
+                    XCTAssertEqual(box.height, expected.height, accuracy: 1, label)
+                    XCTAssertEqual(box.minX, boxes[0].minX, accuracy: 1, label)
+                    XCTAssertEqual(box.minY, boxes[0].minY, accuracy: 1, label)
+                    XCTAssertEqual(box.width, boxes[0].width, accuracy: 1, label)
+                    XCTAssertEqual(box.height, boxes[0].height, accuracy: 1, label)
                 }
-                captureEvidence("done")
-            }
-            print("[PREVIEW-BOX] \(name) \(boxes)")
-            for box in boxes {
-                XCTAssertEqual(box.minX, boxes[0].minX, accuracy: 1, name)
-                XCTAssertEqual(box.minY, boxes[0].minY, accuracy: 1, name)
-                XCTAssertEqual(box.width, boxes[0].width, accuracy: 1, name)
-                XCTAssertEqual(box.height, boxes[0].height, accuracy: 1, name)
             }
         }
     }
@@ -1930,6 +2058,23 @@ final class AcceptanceTests: XCTestCase {
             print("[END-GAP] \(size) 灵感库多选 gap=\(selecting) expected=0")
             if abs(selecting) > 1 { wrong.append("\(size) 灵感库多选间距 \(selecting)") }
             tap(button("look-select-cancel"), "cancel-looks")
+            if size == "accessibility-extra-extra-extra-large" {
+                // L4：AX5 最大字号下「全部」多选，选中一项弹出操作栏，滚到底实测末行间距。
+                tap(button("衣橱"), "live-wardrobe")
+                XCTAssertTrue(waitUntil(Wait.cards) { self.cards.count > 0 })
+                openClosetMenu("live-select-items-menu")
+                tapClosetMenuItem("选择", "live-select-items")
+                XCTAssertTrue(waitUntil(Wait.value) { self.element("closet-select-cancel").exists }, "应进入「全部」多选")
+                tap(button("closet-card"), "live-select-one")
+                let batchDelete = button("删除所选单品")
+                XCTAssertTrue(batchDelete.waitForExistence(timeout: Wait.value), "「全部」选中一项后应弹出操作栏")
+                let allSelecting = endGap(cards, above: batchDelete.frame.minY, "live-\(size)-all-selecting")
+                print("[END-GAP] \(size) 全部多选 gap=\(allSelecting) expected=0")
+                if abs(allSelecting) > 1 { wrong.append("\(size) 全部多选间距 \(allSelecting)") }
+                tap(element("closet-select-cancel"), "live-cancel-items")
+                tap(button("灵感库"), "live-back-to-library")
+                XCTAssertTrue(waitUntil(Wait.cards) { looks.count > 0 })
+            }
         }
         XCTAssertEqual(wrong, [], "切换字号后末行与底栏的间距不对")
     }

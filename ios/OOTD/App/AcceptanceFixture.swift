@@ -216,38 +216,64 @@ enum AcceptanceFixture {
     }
 
     /// 6.5 `trip-seed` 的灵感：齐全 2 套、缺件 1 套、零匹配 1 套、手动指定 1 套，另加一套冬季灵感。
+    /// 6 套各用一张可区分的封面（240×320），走查逐套核对备份恢复后没有互换封面。
+    /// 颜色顺序与 `SimulatorWalkthrough.seedLooks` 一致。
+    private static let lookCoverColors: [(CGFloat, CGFloat, CGFloat)] = [
+        (0.90, 0.10, 0.10), // 齐全 1：红
+        (0.10, 0.20, 0.90), // 齐全 2：蓝
+        (0.10, 0.70, 0.20), // 缺件：绿
+        (0.95, 0.65, 0.05), // 零匹配：橙
+        (0.70, 0.10, 0.70), // 手动指定：紫
+        (0.05, 0.70, 0.80), // 冬季：青
+    ]
+
+    private static func seedLookCover(_ index: Int) -> Data {
+        let color = lookCoverColors[index % lookCoverColors.count]
+        let size = CGSize(width: 240, height: 320)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let image = UIGraphicsImageRenderer(size: size, format: format).image { ctx in
+            UIColor(red: 243 / 255, green: 241 / 255, blue: 236 / 255, alpha: 1).setFill()
+            ctx.fill(CGRect(origin: .zero, size: size))
+            UIColor.white.setFill()
+            ctx.fill(CGRect(x: 16, y: 16, width: size.width - 32, height: size.height - 32))
+            UIColor(red: color.0, green: color.1, blue: color.2, alpha: 1).setFill()
+            ctx.fill(CGRect(x: 28, y: 28, width: size.width - 56, height: size.height - 56))
+        }
+        return image.jpegData(compressionQuality: 0.9) ?? Data()
+    }
+
     private static func seedTripLooks(_ store: LocalStore, media: MediaStore) throws {
-        let data = seedJPEG()
         // 齐全 1：外黑大衣 + 白衬衫 + 牛仔蓝牛仔裤 + 黑运动鞋，4 个槽位都能匹配。
-        try insertLook(store, media: media, data: data, id: "seed_look_complete_1", season: "spring_autumn", slots: [
+        try insertLook(store, media: media, data: seedLookCover(0), id: "seed_look_complete_1", season: "spring_autumn", slots: [
             seedSlot("seed_look_complete_1_outer", "outer", "大衣", "黑色"),
             seedSlot("seed_look_complete_1_inner", "inner", "衬衫", "白色"),
             seedSlot("seed_look_complete_1_bottom", "bottom", "牛仔裤", "牛仔蓝"),
             seedSlot("seed_look_complete_1_shoes", "shoes", "运动鞋", "黑色"),
         ])
         // 齐全 2：藏青针织衫 + 驼色休闲裤。
-        try insertLook(store, media: media, data: data, id: "seed_look_complete_2", season: "spring_autumn", slots: [
+        try insertLook(store, media: media, data: seedLookCover(1), id: "seed_look_complete_2", season: "spring_autumn", slots: [
             seedSlot("seed_look_complete_2_inner", "inner", "针织衫", "藏青色"),
             seedSlot("seed_look_complete_2_bottom", "bottom", "休闲裤", "驼色"),
         ])
         // 缺件：军绿色夹克（衣橱里军绿色是外层大衣，中层夹克没有）+ 白衬衫。
-        try insertLook(store, media: media, data: data, id: "seed_look_missing", season: "spring_autumn", slots: [
+        try insertLook(store, media: media, data: seedLookCover(2), id: "seed_look_missing", season: "spring_autumn", slots: [
             seedSlot("seed_look_missing_mid", "mid", "夹克", "军绿色"),
             seedSlot("seed_look_missing_inner", "inner", "衬衫", "白色"),
         ])
         // 零匹配：浅蓝卫衣 + 米白半身裙，衣橱里没有任何能匹配的单品。
-        try insertLook(store, media: media, data: data, id: "seed_look_zero", season: "spring_autumn", slots: [
+        try insertLook(store, media: media, data: seedLookCover(3), id: "seed_look_zero", season: "spring_autumn", slots: [
             seedSlot("seed_look_zero_mid", "mid", "卫衣", "浅蓝色"),
             seedSlot("seed_look_zero_bottom", "bottom", "半身裙", "米白色"),
         ])
         // 手动指定：外黑大衣手动指到 A（与 B 是相似款），用来看「自选搭配」与找回不恢复手动指定。
-        try insertLook(store, media: media, data: data, id: "seed_look_manual", season: "spring_autumn", slots: [
+        try insertLook(store, media: media, data: seedLookCover(4), id: "seed_look_manual", season: "spring_autumn", slots: [
             seedSlot("seed_look_manual_outer", "outer", "大衣", "黑色",
                      override: .manual("seed_black_coat_a")),
             seedSlot("seed_look_manual_inner", "inner", "针织衫", "藏青色"),
         ])
         // 冬季灵感：切季度后只剩这一套（U7「切季度清空」）。
-        try insertLook(store, media: media, data: data, id: "seed_look_winter", season: "winter", slots: [
+        try insertLook(store, media: media, data: seedLookCover(5), id: "seed_look_winter", season: "winter", slots: [
             seedSlot("seed_look_winter_outer", "outer", "大衣", "黑色"),
             seedSlot("seed_look_winter_inner", "inner", "针织衫", "深灰色"),
             seedSlot("seed_look_winter_bottom", "bottom", "休闲裤", "黑色"),
