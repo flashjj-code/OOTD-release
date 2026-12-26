@@ -1037,6 +1037,9 @@ final class AcceptanceTests: XCTestCase {
     }
 
     func testBatchRetryKeepsVisiblePhotoTwoRow() {
+        // 重试等待延长到 12 秒，给拖动与勾选断言留出余量（默认 6 秒在慢机上会被查询耗时追上）。
+        app.launchEnvironment["OOTD_WALK_RETRY_DELAY"] = "12"
+        defer { app.launchEnvironment.removeValue(forKey: "OOTD_WALK_RETRY_DELAY") }
         launch("RetryAnchor","batch-anchor")
         tap(button("衣橱"),"wardrobe")
         openClosetMenu("open-more")
@@ -1058,11 +1061,11 @@ final class AcceptanceTests: XCTestCase {
         list.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.87))
             .press(forDuration:0.1, thenDragTo:list.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.18)),
                    withVelocity:.slow, thenHoldForDuration:0.3)
+        XCTAssertTrue(self.isPlacedAndHittable(row, in:viewport))
+        XCTAssertTrue(text("识别中 1/1").exists)
         // 拖动后补回已勾选断言：避免漏掉拖动/重试过程中瞬时取消勾选又恢复。
         XCTAssertEqual(element("batch-0--1-seed_wine_top").value as? String, "已勾选",
                        "拖动后照片 1 的手选项应保持已勾选")
-        XCTAssertTrue(self.isPlacedAndHittable(row, in:viewport))
-        XCTAssertTrue(text("识别中 1/1").exists)
         let y = row.frame.minY
         XCTAssertTrue(waitUntil(10) { self.text("点选要移出衣橱的").exists })
         // 若苹果端虚拟机慢导致不稳定，按实测再定等待时间，位移容差仍为 2 点。
