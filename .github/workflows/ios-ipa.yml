@@ -7,9 +7,13 @@ on:
         required: true
         type: choice
         default: all
-        options: [all, ipa, ui1, ui2, ui2a, ui2b, ui3, ui4, walk390, walk390a, walk390b, walk375, jumpsuit, retryhold, ui5, album, proof]
+        options: [all, pilot-ui2b, ipa, ui1, ui2, ui2a, ui2b, ui3, ui4, walk390, walk390a, walk390b, walk375, jumpsuit, retryhold, ui5, album, proof]
   push:
     tags: ['v*']
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.scope || 'all' }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -137,14 +141,10 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-  ui:
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.scope == 'all' || inputs.scope == 'ui2' || inputs.scope == 'ui2a' || inputs.scope == 'ui2b' || inputs.scope == 'ui1' || inputs.scope == 'ui3' || inputs.scope == 'ui4' || inputs.scope == 'ui5' || inputs.scope == 'proof' }}
-    name: UI group ${{ matrix.shard }}
+  pilot-build:
+    if: ${{ inputs.scope == 'pilot-ui2b' }}
     runs-on: macos-15
-    timeout-minutes: 55
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(inputs.scope == 'ui5' && '{"include":[{"shard":"5a-390","model":"iPhone 16e","cases":"testIngestFormStaysPutWhenPreviewLoads testIngestLayerTapDuringPreviewLoad testIngestFormStaysPutWhenPreviewFails testIngestPreviewBoxKeepsSize testLargeBatchRetryFailureKeepsPhotoTwo testLargeBatchRetrySuccessKeepsPhotoTwo testTripPickSubmitHeight testTripListEndsRightAboveBottomBar"},{"shard":"5b-390","model":"iPhone 16e","cases":"testListEndGapsRegularSizes testListEndGapsAccessibility1 testListEndGapsAccessibility3 testListEndGapsAccessibility5 testListEndGapsAfterLiveSizeChange"},{"shard":"5a-375","model":"iPhone SE (3rd generation)","cases":"testIngestFormStaysPutWhenPreviewLoads testIngestLayerTapDuringPreviewLoad testIngestFormStaysPutWhenPreviewFails testIngestPreviewBoxKeepsSize testLargeBatchRetryFailureKeepsPhotoTwo testLargeBatchRetrySuccessKeepsPhotoTwo testTripPickSubmitHeight testTripListEndsRightAboveBottomBar"},{"shard":"5b-375","model":"iPhone SE (3rd generation)","cases":"testListEndGapsRegularSizes testListEndGapsAccessibility1 testListEndGapsAccessibility3 testListEndGapsAccessibility5 testListEndGapsAfterLiveSizeChange"}]}' || inputs.scope == 'proof' && '{"include":[{"shard":"proof","model":"iPhone 16e","mutate":true,"cases":"testTripPickSubmitHeight testTripListEndsRightAboveBottomBar"}]}' || inputs.scope == 'ui1' && '{"include":[{"shard":1,"cases":"testS5CS2CMultiCropControlsAndSave testBatchRetryKeepsVisiblePhotoTwoRow testU2WardrobeAddDestinationTrimAndFailure testU13SecondPieceSaveFailureThenRetry testMixedImportEmptyBoxesRetryAndSave testU6PhotoDeleteMulti testS2ALookZoomKeepsForm testU15PhotoDeleteRetryNoCandidateAndFallbackToMultiSelect testD06CloseDisabledDuringRecognitionThenAbandonFailure testS1CSplitFailureAndRetry testU7TripSelectedLooks testD04DiscardBatchItemsWithSecondDisabled testS1BRetryRecognizesAndS5AConfirmsPrefill testU14LowConfidencePhotoDeleteAndMultiSelectRetention"}]}' || inputs.scope == 'ui2' && '{"include":[{"shard":"2a","cases":"testS3SaveRepresentativeStylesAndOpenItemDetails testFivePhotosScrollBothWaysWithoutSnapBack testU9ZoomSingleTapDismiss testS3StyleMenusForAllSevenLayers testBatchDeleteManualRetryAndDeduplicate testU12SplitReopenReRecognizesAndKeepsEdits testS4S5BSingleAndBatchWardrobeSaves"},{"shard":"2b","cases":"testU4MultiDeleteConfirmList testU5TrashRestorePurgeAndEmpty testU10AISwitchesInSettings testU8TripTendenciesAndThemeColor testS1ARetryDialogCancelAndAbandon testS4BatchLookSaveClosesWithBothCovers"}]}' || inputs.scope == 'ui2a' && '{"include":[{"shard":"2a","cases":"testS3SaveRepresentativeStylesAndOpenItemDetails testFivePhotosScrollBothWaysWithoutSnapBack testU9ZoomSingleTapDismiss testS3StyleMenusForAllSevenLayers testBatchDeleteManualRetryAndDeduplicate testU12SplitReopenReRecognizesAndKeepsEdits testS4S5BSingleAndBatchWardrobeSaves"}]}' || inputs.scope == 'ui2b' && '{"include":[{"shard":"2b","cases":"testU4MultiDeleteConfirmList testU5TrashRestorePurgeAndEmpty testU10AISwitchesInSettings testU8TripTendenciesAndThemeColor testS1ARetryDialogCancelAndAbandon testS4BatchLookSaveClosesWithBothCovers"}]}' || inputs.scope == 'ui3' && '{"include":[{"shard":3,"cases":"testU3MultiFlatAndSplitFromLook testSplitCountShortageAndLimit testD08CancelLookEditorAfterSeasonAndSlotChanges testS2BSingleAndBatchZoomUseTheirOwnOriginals testD10CancelThreeBatchEditorsAndDeletion testMixedImportSaveRestAndTurnOffSplit testU11ManualDraftReadback testD05DiscardSplitAfterAddingRemovingAndEditingCrop testS4S7LookSaveClosesAndListAndDetailShowClearImages testD09CancelWardrobeEditorRestoresLayersStyleAndColor testD01DiscardSingleLookAfterCancelPreservesEdits testD02DiscardBatchLooksAfterEditingSecond testU1InspirationAddDestinationAndLine testD03DiscardSingleItemAfterEditing"}]}' || inputs.scope == 'ui4' && '{"include":[{"shard":4,"cases":"testBatchMoreReturnsToSameRowAfterRetry testRetryDuringCandidatePanAndStationaryHold testRetryWhileReturningToTopKeepsFirstPhotoInPlace testBatchDeleteMaximumType testMixedImportMaximumType testBatchRetryOmissionLineKeepsPhotoTwoRow testTripBoardSaveClearsBottomBar testListsEndAboveBottomBar"}]}' || '{"include":[{"shard":1,"cases":"testS5CS2CMultiCropControlsAndSave testBatchRetryKeepsVisiblePhotoTwoRow testU2WardrobeAddDestinationTrimAndFailure testU13SecondPieceSaveFailureThenRetry testMixedImportEmptyBoxesRetryAndSave testU6PhotoDeleteMulti testS2ALookZoomKeepsForm testU15PhotoDeleteRetryNoCandidateAndFallbackToMultiSelect testD06CloseDisabledDuringRecognitionThenAbandonFailure testS1CSplitFailureAndRetry testU7TripSelectedLooks testD04DiscardBatchItemsWithSecondDisabled testS1BRetryRecognizesAndS5AConfirmsPrefill testU14LowConfidencePhotoDeleteAndMultiSelectRetention"},{"shard":"2a","cases":"testS3SaveRepresentativeStylesAndOpenItemDetails testFivePhotosScrollBothWaysWithoutSnapBack testU9ZoomSingleTapDismiss testS3StyleMenusForAllSevenLayers testBatchDeleteManualRetryAndDeduplicate testU12SplitReopenReRecognizesAndKeepsEdits testS4S5BSingleAndBatchWardrobeSaves"},{"shard":"2b","cases":"testU4MultiDeleteConfirmList testU5TrashRestorePurgeAndEmpty testU10AISwitchesInSettings testU8TripTendenciesAndThemeColor testS1ARetryDialogCancelAndAbandon testS4BatchLookSaveClosesWithBothCovers"},{"shard":3,"cases":"testU3MultiFlatAndSplitFromLook testSplitCountShortageAndLimit testD08CancelLookEditorAfterSeasonAndSlotChanges testS2BSingleAndBatchZoomUseTheirOwnOriginals testD10CancelThreeBatchEditorsAndDeletion testMixedImportSaveRestAndTurnOffSplit testU11ManualDraftReadback testD05DiscardSplitAfterAddingRemovingAndEditingCrop testS4S7LookSaveClosesAndListAndDetailShowClearImages testD09CancelWardrobeEditorRestoresLayersStyleAndColor testD01DiscardSingleLookAfterCancelPreservesEdits testD02DiscardBatchLooksAfterEditingSecond testU1InspirationAddDestinationAndLine testD03DiscardSingleItemAfterEditing"},{"shard":4,"cases":"testBatchMoreReturnsToSameRowAfterRetry testRetryDuringCandidatePanAndStationaryHold testRetryWhileReturningToTopKeepsFirstPhotoInPlace testBatchDeleteMaximumType testMixedImportMaximumType testBatchRetryOmissionLineKeepsPhotoTwoRow testTripBoardSaveClearsBottomBar testListsEndAboveBottomBar"},{"shard":"5a-390","model":"iPhone 16e","cases":"testIngestFormStaysPutWhenPreviewLoads testIngestLayerTapDuringPreviewLoad testIngestFormStaysPutWhenPreviewFails testIngestPreviewBoxKeepsSize testLargeBatchRetryFailureKeepsPhotoTwo testLargeBatchRetrySuccessKeepsPhotoTwo testTripPickSubmitHeight testTripListEndsRightAboveBottomBar"},{"shard":"5b-390","model":"iPhone 16e","cases":"testListEndGapsRegularSizes testListEndGapsAccessibility1 testListEndGapsAccessibility3 testListEndGapsAccessibility5 testListEndGapsAfterLiveSizeChange"},{"shard":"5a-375","model":"iPhone SE (3rd generation)","cases":"testIngestFormStaysPutWhenPreviewLoads testIngestLayerTapDuringPreviewLoad testIngestFormStaysPutWhenPreviewFails testIngestPreviewBoxKeepsSize testLargeBatchRetryFailureKeepsPhotoTwo testLargeBatchRetrySuccessKeepsPhotoTwo testTripPickSubmitHeight testTripListEndsRightAboveBottomBar"},{"shard":"5b-375","model":"iPhone SE (3rd generation)","cases":"testListEndGapsRegularSizes testListEndGapsAccessibility1 testListEndGapsAccessibility3 testListEndGapsAccessibility5 testListEndGapsAfterLiveSizeChange"}]}') }}
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: ios
@@ -154,6 +154,54 @@ jobs:
         with:
           persist-credentials: false
       - name: 生成工程
+        run: |
+          command -v xcodegen >/dev/null || brew install xcodegen
+          xcodegen generate
+      - name: 构建 UI 测试产物并打包
+        run: |
+          xcodebuild build-for-testing -project OOTD.xcodeproj -scheme OOTD -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath build/shared
+          xcodebuild -version > build/shared/Build/Products/xcode-version.txt
+          uname -m > build/shared/Build/Products/runner-arch.txt
+          tar -czf build/shared-tests.tar.gz -C build/shared/Build Products
+          du -h build/shared-tests.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ootd-shared-tests
+          path: ios/build/shared-tests.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+
+  ui:
+    needs: pilot-build
+    if: ${{ !cancelled() && ((inputs.scope == 'pilot-ui2b' && needs.pilot-build.result == 'success') || (needs.pilot-build.result == 'skipped' && (github.event_name != 'workflow_dispatch' || inputs.scope == 'all' || inputs.scope == 'ui2' || inputs.scope == 'ui2a' || inputs.scope == 'ui2b' || inputs.scope == 'ui1' || inputs.scope == 'ui3' || inputs.scope == 'ui4' || inputs.scope == 'ui5' || inputs.scope == 'proof'))) }}
+    name: UI group ${{ matrix.shard }}
+    runs-on: macos-15
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(inputs.scope == 'ui5' && '{"include":[{"shard":"5a-390","model":"iPhone 16e","cases":"testIngestFormStaysPutWhenPreviewLoads testIngestLayerTapDuringPreviewLoad testIngestFormStaysPutWhenPreviewFails testIngestPreviewBoxKeepsSize testLargeBatchRetryFailureKeepsPhotoTwo testLargeBatchRetrySuccessKeepsPhotoTwo testTripPickSubmitHeight testTripListEndsRightAboveBottomBar"},{"shard":"5b-390","model":"iPhone 16e","cases":"testListEndGapsRegularSizes testListEndGapsAccessibility1 testListEndGapsAccessibility3 testListEndGapsAccessibility5 testListEndGapsAfterLiveSizeChange"},{"shard":"5a-375","model":"iPhone SE (3rd generation)","cases":"testIngestFormStaysPutWhenPreviewLoads testIngestLayerTapDuringPreviewLoad testIngestFormStaysPutWhenPreviewFails testIngestPreviewBoxKeepsSize testLargeBatchRetryFailureKeepsPhotoTwo testLargeBatchRetrySuccessKeepsPhotoTwo testTripPickSubmitHeight testTripListEndsRightAboveBottomBar"},{"shard":"5b-375","model":"iPhone SE (3rd generation)","cases":"testListEndGapsRegularSizes testListEndGapsAccessibility1 testListEndGapsAccessibility3 testListEndGapsAccessibility5 testListEndGapsAfterLiveSizeChange"}]}' || inputs.scope == 'proof' && '{"include":[{"shard":"proof","model":"iPhone 16e","mutate":true,"cases":"testTripPickSubmitHeight testTripListEndsRightAboveBottomBar"}]}' || inputs.scope == 'ui1' && '{"include":[{"shard":1,"cases":"testS5CS2CMultiCropControlsAndSave testBatchRetryKeepsVisiblePhotoTwoRow testU2WardrobeAddDestinationTrimAndFailure testU13SecondPieceSaveFailureThenRetry testMixedImportEmptyBoxesRetryAndSave testU6PhotoDeleteMulti testS2ALookZoomKeepsForm testU15PhotoDeleteRetryNoCandidateAndFallbackToMultiSelect testD06CloseDisabledDuringRecognitionThenAbandonFailure testS1CSplitFailureAndRetry testU7TripSelectedLooks testD04DiscardBatchItemsWithSecondDisabled testS1BRetryRecognizesAndS5AConfirmsPrefill testU14LowConfidencePhotoDeleteAndMultiSelectRetention"}]}' || inputs.scope == 'ui2' && '{"include":[{"shard":"2a","cases":"testS3SaveRepresentativeStylesAndOpenItemDetails testFivePhotosScrollBothWaysWithoutSnapBack testU9ZoomSingleTapDismiss testS3StyleMenusForAllSevenLayers testBatchDeleteManualRetryAndDeduplicate testU12SplitReopenReRecognizesAndKeepsEdits testS4S5BSingleAndBatchWardrobeSaves"},{"shard":"2b","cases":"testU4MultiDeleteConfirmList testU5TrashRestorePurgeAndEmpty testU10AISwitchesInSettings testU8TripTendenciesAndThemeColor testS1ARetryDialogCancelAndAbandon testS4BatchLookSaveClosesWithBothCovers"}]}' || inputs.scope == 'ui2a' && '{"include":[{"shard":"2a","cases":"testS3SaveRepresentativeStylesAndOpenItemDetails testFivePhotosScrollBothWaysWithoutSnapBack testU9ZoomSingleTapDismiss testS3StyleMenusForAllSevenLayers testBatchDeleteManualRetryAndDeduplicate testU12SplitReopenReRecognizesAndKeepsEdits testS4S5BSingleAndBatchWardrobeSaves"}]}' || (inputs.scope == 'ui2b' || inputs.scope == 'pilot-ui2b') && '{"include":[{"shard":"2b","cases":"testU4MultiDeleteConfirmList testU5TrashRestorePurgeAndEmpty testU10AISwitchesInSettings testU8TripTendenciesAndThemeColor testS1ARetryDialogCancelAndAbandon testS4BatchLookSaveClosesWithBothCovers"}]}' || inputs.scope == 'ui3' && '{"include":[{"shard":3,"cases":"testU3MultiFlatAndSplitFromLook testSplitCountShortageAndLimit testD08CancelLookEditorAfterSeasonAndSlotChanges testS2BSingleAndBatchZoomUseTheirOwnOriginals testD10CancelThreeBatchEditorsAndDeletion testMixedImportSaveRestAndTurnOffSplit testU11ManualDraftReadback testD05DiscardSplitAfterAddingRemovingAndEditingCrop testS4S7LookSaveClosesAndListAndDetailShowClearImages testD09CancelWardrobeEditorRestoresLayersStyleAndColor testD01DiscardSingleLookAfterCancelPreservesEdits testD02DiscardBatchLooksAfterEditingSecond testU1InspirationAddDestinationAndLine testD03DiscardSingleItemAfterEditing"}]}' || inputs.scope == 'ui4' && '{"include":[{"shard":4,"cases":"testBatchMoreReturnsToSameRowAfterRetry testRetryDuringCandidatePanAndStationaryHold testRetryWhileReturningToTopKeepsFirstPhotoInPlace testBatchDeleteMaximumType testMixedImportMaximumType testBatchRetryOmissionLineKeepsPhotoTwoRow testTripBoardSaveClearsBottomBar testListsEndAboveBottomBar"}]}' || '{"include":[{"shard":1,"cases":"testS5CS2CMultiCropControlsAndSave testBatchRetryKeepsVisiblePhotoTwoRow testU2WardrobeAddDestinationTrimAndFailure testU13SecondPieceSaveFailureThenRetry testMixedImportEmptyBoxesRetryAndSave testU6PhotoDeleteMulti testS2ALookZoomKeepsForm testU15PhotoDeleteRetryNoCandidateAndFallbackToMultiSelect testD06CloseDisabledDuringRecognitionThenAbandonFailure testS1CSplitFailureAndRetry testU7TripSelectedLooks testD04DiscardBatchItemsWithSecondDisabled testS1BRetryRecognizesAndS5AConfirmsPrefill testU14LowConfidencePhotoDeleteAndMultiSelectRetention"},{"shard":"2a","cases":"testS3SaveRepresentativeStylesAndOpenItemDetails testFivePhotosScrollBothWaysWithoutSnapBack testU9ZoomSingleTapDismiss testS3StyleMenusForAllSevenLayers testBatchDeleteManualRetryAndDeduplicate testU12SplitReopenReRecognizesAndKeepsEdits testS4S5BSingleAndBatchWardrobeSaves"},{"shard":"2b","cases":"testU4MultiDeleteConfirmList testU5TrashRestorePurgeAndEmpty testU10AISwitchesInSettings testU8TripTendenciesAndThemeColor testS1ARetryDialogCancelAndAbandon testS4BatchLookSaveClosesWithBothCovers"},{"shard":3,"cases":"testU3MultiFlatAndSplitFromLook testSplitCountShortageAndLimit testD08CancelLookEditorAfterSeasonAndSlotChanges testS2BSingleAndBatchZoomUseTheirOwnOriginals testD10CancelThreeBatchEditorsAndDeletion testMixedImportSaveRestAndTurnOffSplit testU11ManualDraftReadback testD05DiscardSplitAfterAddingRemovingAndEditingCrop testS4S7LookSaveClosesAndListAndDetailShowClearImages testD09CancelWardrobeEditorRestoresLayersStyleAndColor testD01DiscardSingleLookAfterCancelPreservesEdits testD02DiscardBatchLooksAfterEditingSecond testU1InspirationAddDestinationAndLine testD03DiscardSingleItemAfterEditing"},{"shard":4,"cases":"testBatchMoreReturnsToSameRowAfterRetry testRetryDuringCandidatePanAndStationaryHold testRetryWhileReturningToTopKeepsFirstPhotoInPlace testBatchDeleteMaximumType testMixedImportMaximumType testBatchRetryOmissionLineKeepsPhotoTwoRow testTripBoardSaveClearsBottomBar testListsEndAboveBottomBar"},{"shard":"5a-390","model":"iPhone 16e","cases":"testIngestFormStaysPutWhenPreviewLoads testIngestLayerTapDuringPreviewLoad testIngestFormStaysPutWhenPreviewFails testIngestPreviewBoxKeepsSize testLargeBatchRetryFailureKeepsPhotoTwo testLargeBatchRetrySuccessKeepsPhotoTwo testTripPickSubmitHeight testTripListEndsRightAboveBottomBar"},{"shard":"5b-390","model":"iPhone 16e","cases":"testListEndGapsRegularSizes testListEndGapsAccessibility1 testListEndGapsAccessibility3 testListEndGapsAccessibility5 testListEndGapsAfterLiveSizeChange"},{"shard":"5a-375","model":"iPhone SE (3rd generation)","cases":"testIngestFormStaysPutWhenPreviewLoads testIngestLayerTapDuringPreviewLoad testIngestFormStaysPutWhenPreviewFails testIngestPreviewBoxKeepsSize testLargeBatchRetryFailureKeepsPhotoTwo testLargeBatchRetrySuccessKeepsPhotoTwo testTripPickSubmitHeight testTripListEndsRightAboveBottomBar"},{"shard":"5b-375","model":"iPhone SE (3rd generation)","cases":"testListEndGapsRegularSizes testListEndGapsAccessibility1 testListEndGapsAccessibility3 testListEndGapsAccessibility5 testListEndGapsAfterLiveSizeChange"}]}') }}
+    defaults:
+      run:
+        working-directory: ios
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        if: ${{ inputs.scope == 'pilot-ui2b' }}
+        with:
+          name: ootd-shared-tests
+          path: ios/build
+      - name: 解包并检查跨 runner 兼容性
+        if: ${{ inputs.scope == 'pilot-ui2b' }}
+        run: |
+          tar -xzf build/shared-tests.tar.gz -C build
+          diff -u build/Products/xcode-version.txt <(xcodebuild -version)
+          diff -u build/Products/runner-arch.txt <(uname -m)
+      - name: 生成工程
+        if: ${{ inputs.scope != 'pilot-ui2b' }}
         run: |
           command -v xcodegen >/dev/null || brew install xcodegen
           xcodegen generate
@@ -176,6 +224,7 @@ jobs:
           git diff
       - name: 运行并核对本组 UI 用例
         env:
+          SCOPE: ${{ inputs.scope }}
           TEST_CASES: ${{ matrix.cases }}
           MODEL: ${{ matrix.model || 'iPhone 16' }}
         run: |
@@ -200,7 +249,14 @@ jobs:
             done ) &
           sizer=$!
           set +e
-          xcodebuild test -project OOTD.xcodeproj -scheme OOTD -configuration Debug \
+          if [[ "$SCOPE" == pilot-ui2b ]]; then
+            configs=(build/Products/*.xctestrun)
+            [[ ${#configs[@]} == 1 && -f "${configs[0]}" ]] || exit 1
+            invocation=(test-without-building -xctestrun "${configs[0]}")
+          else
+            invocation=(test -project OOTD.xcodeproj -scheme OOTD -configuration Debug)
+          fi
+          xcodebuild "${invocation[@]}" \
             "${flags[@]}" -parallel-testing-enabled NO \
             -destination "platform=iOS Simulator,id=$device" \
             -resultBundlePath build/acceptance-ui.xcresult 2>&1 | tee build/acceptance-ui.log
@@ -218,6 +274,8 @@ jobs:
           (root/"group-summary.json").write_text(json.dumps(result,indent=2))
           print(json.dumps(result))
           assert not result["missing"] and not result["unexpected"], "UI shard did not execute all assigned tests"
+          if __import__("os").environ["SCOPE"] == "pilot-ui2b":
+              assert all(state == "passed" for state in cases.values()), "pilot requires all cases to pass"
           PY
           exit "$status"
       - name: 导出验收截图
