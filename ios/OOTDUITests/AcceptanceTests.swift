@@ -1659,7 +1659,7 @@ final class AcceptanceTests: XCTestCase {
         environment.keys.forEach { app.launchEnvironment.removeValue(forKey: $0) }
         tap(button("衣橱"), "wardrobe")
         add(deferSelectCapture: true)
-        XCTAssertTrue(waitUntil(Wait.ingest) { self.button("内搭").exists }, "单品表单应出现")
+        XCTAssertTrue(waitUntil(Wait.ingest) { self.element("ingest-enabled-0").exists }, "单品表单应出现")
     }
 
     /// 预览晚到前后，「入库」「内搭」和底部保存按钮都不移位。竖图、横图、最大字号都查完再报。
@@ -1669,13 +1669,16 @@ final class AcceptanceTests: XCTestCase {
                                         ("竖图 AX5", "0", .accessibilityExtraExtraExtraLarge)] {
             openSingleIngest("PreviewLoads-\(name)", ["OOTD_WALK_PREVIEW_DELAY": "15", "OOTD_WALK_LANDSCAPE_PHOTO": landscape],
                              typeSize: size)
-            let marks = [("入库", element("ingest-enabled-0")), ("内搭", button("内搭")), ("保存", element("ingest-save"))]
+            var marks = [("入库", element("ingest-enabled-0")), ("保存", element("ingest-save"))]
+            // AX5 的「内搭」可能一开始就在屏幕外，量不到；普通字号必须量。
+            if size == .large || button("内搭").exists { marks.append(("内搭", button("内搭"))) }
             let before = marks.map { settledY($0.1) }
             let preview = button("识别结果图片")
             XCTAssertFalse(preview.exists, "\(name) 量位置时预览应还没到")
             captureEvidence("\(name)-before-preview")
             XCTAssertTrue(waitUntil(40) { preview.exists }, "\(name) 预览应加载出来")
-            let after = marks.map { settledY($0.1) }
+            // 原来在屏幕上的控件不见了，就是被顶出去了。
+            let after = marks.map { $0.1.exists ? settledY($0.1) : .infinity }
             captureEvidence("\(name)-after-preview")
             for (index, mark) in marks.enumerated() {
                 print("[PREVIEW-SHIFT] \(name) \(mark.0) \(before[index]) -> \(after[index])")
