@@ -1667,7 +1667,7 @@ final class AcceptanceTests: XCTestCase {
         var moved = [String]()
         for (name, landscape, size) in [("竖图", "0", UIContentSizeCategory.large), ("横图", "1", .large),
                                         ("竖图 AX5", "0", .accessibilityExtraExtraExtraLarge)] {
-            openSingleIngest("PreviewLoads-\(name)", ["OOTD_WALK_PREVIEW_DELAY": "15", "OOTD_WALK_LANDSCAPE_PHOTO": landscape],
+            openSingleIngest("PreviewLoads-\(landscape)-\(size == .large ? "L" : "AX5")", ["OOTD_WALK_PREVIEW_DELAY": "15", "OOTD_WALK_LANDSCAPE_PHOTO": landscape],
                              typeSize: size)
             var marks = [("入库", element("ingest-enabled-0")), ("保存", element("ingest-save"))]
             // AX5 的「内搭」可能一开始就在屏幕外，量不到；普通字号必须量。
@@ -1675,11 +1675,11 @@ final class AcceptanceTests: XCTestCase {
             let before = marks.map { settledY($0.1) }
             let preview = button("识别结果图片")
             XCTAssertFalse(preview.exists, "\(name) 量位置时预览应还没到")
-            captureEvidence("\(name)-before-preview")
+            captureEvidence("before-preview")
             XCTAssertTrue(waitUntil(40) { preview.exists }, "\(name) 预览应加载出来")
             // 原来在屏幕上的控件不见了，就是被顶出去了。
             let after = marks.map { $0.1.exists ? settledY($0.1) : .infinity }
-            captureEvidence("\(name)-after-preview")
+            captureEvidence("after-preview")
             for (index, mark) in marks.enumerated() {
                 print("[PREVIEW-SHIFT] \(name) \(mark.0) \(before[index]) -> \(after[index])")
                 if abs(after[index] - before[index]) > 1 {
@@ -1719,14 +1719,14 @@ final class AcceptanceTests: XCTestCase {
         for (name, landscape) in [("竖图", "0"), ("横图", "1")] {
             var boxes = [CGRect]()
             for fails in ["0", "1"] {
-                openSingleIngest("PreviewBox-\(name)-\(fails)", ["OOTD_WALK_PREVIEW_DELAY": "10", "OOTD_WALK_PREVIEW_FAILS": fails,
+                openSingleIngest("PreviewBox-\(landscape)-\(fails)", ["OOTD_WALK_PREVIEW_DELAY": "10", "OOTD_WALK_PREVIEW_FAILS": fails,
                                                                   "OOTD_WALK_LANDSCAPE_PHOTO": landscape])
                 let holder = element("ingest-preview-placeholder")
                 XCTAssertTrue(holder.exists)
                 XCTAssertEqual(holder.label, "图片载入中")
                 _ = settledY(holder)
                 boxes.append(holder.frame)
-                captureEvidence("\(name)-loading-\(fails)")
+                captureEvidence("loading")
                 if fails == "1" {
                     XCTAssertTrue(waitUntil(30) { holder.label == "图片载入失败" })
                     boxes.append(holder.frame)
@@ -1736,7 +1736,7 @@ final class AcceptanceTests: XCTestCase {
                     XCTAssertFalse(holder.exists)
                     boxes.append(preview.frame)
                 }
-                captureEvidence("\(name)-done-\(fails)")
+                captureEvidence("done")
             }
             print("[PREVIEW-BOX] \(name) \(boxes)")
             for box in boxes {
@@ -1773,8 +1773,11 @@ final class AcceptanceTests: XCTestCase {
             if abs(started - still) > 2 { moved.append("\(name) 点重试时移了 \(started - still)") }
             let viewport = list.frame
             for _ in 0..<6 where !(row.frame.minY >= viewport.minY && row.frame.maxY <= viewport.midY) {
-                list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85))
-                    .press(forDuration: 0.1, thenDragTo: list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35)),
+                // 每次最多滑半屏；快到时只滑剩下的距离，免得滑过头。
+                let step = max(-0.5, min(0.5, (row.frame.minY - viewport.minY - 20) / viewport.height))
+                let from = step > 0 ? 0.85 : 0.35
+                list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: from))
+                    .press(forDuration: 0.1, thenDragTo: list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: from - step)),
                            withVelocity: .slow, thenHoldForDuration: 0.3)
             }
             let before = settledY(row)
@@ -1826,26 +1829,26 @@ final class AcceptanceTests: XCTestCase {
         for (name, size) in sizes {
             app.terminate()
             app.launchEnvironment["OOTD_WALK_LONG_LISTS"] = "1"
-            launch("EndGap-\(name)", "trip-seed", lookCards: nil, typeSize: size)
+            launch("EndGap-\(name == "默认" ? "Default" : name)", "trip-seed", lookCards: nil, typeSize: size)
             app.launchEnvironment.removeValue(forKey: "OOTD_WALK_LONG_LISTS")
             let looks = app.buttons.matching(identifier: "look-card")
             XCTAssertTrue(waitUntil(Wait.cards) { looks.count > 0 })
             print("[TAB-BAR] \(name) label=\(button("灵感库").frame) bar=\(bar())")
-            check("\(name) 灵感库", endGap(looks, above: bar(), "\(name)-library"), 0)
+            check("\(name) 灵感库", endGap(looks, above: bar(), "library"), 0)
             tap(button("衣橱"), "wardrobe")
             XCTAssertTrue(waitUntil(Wait.cards) { self.cards.count > 0 })
-            check("\(name) 全部", endGap(cards, above: bar(), "\(name)-all"), 0)
+            check("\(name) 全部", endGap(cards, above: bar(), "all"), 0)
             tap(button("暂缺"), "needs-segment")
             let needs = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "套灵感"))
             XCTAssertTrue(waitUntil(Wait.cards) { needs.count == 8 })
-            check("\(name) 暂缺", endGap(needs, above: bar(), "\(name)-needs"), 8.5)
+            check("\(name) 暂缺", endGap(needs, above: bar(), "needs"), 8.5)
             tap(button("断舍离"), "declutter-segment")
             let stale = app.buttons.matching(identifier: "declutter-card")
             XCTAssertTrue(waitUntil(Wait.cards) { stale.count > 0 })
-            check("\(name) 断舍离", endGap(stale, above: bar(), "\(name)-declutter"), 0)
+            check("\(name) 断舍离", endGap(stale, above: bar(), "declutter"), 0)
             app.terminate()
-            openTwentyItemTrip("EndGapTrip-\(name)", size)
-            check("\(name) 出游", endGap(tripRows, above: bar(), "\(name)-trip"), 12.5)
+            openTwentyItemTrip("EndGapTrip-\(name == "默认" ? "Default" : name)", size)
+            check("\(name) 出游", endGap(tripRows, above: bar(), "trip"), 12.5)
         }
         XCTAssertEqual(wrong, [], "列表滚到底时末行与底栏的间距不对")
     }

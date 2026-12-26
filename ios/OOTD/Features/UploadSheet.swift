@@ -1138,32 +1138,35 @@ struct UploadSheet: View {
     }
 
     /// 单张预览。加载中、失败和加载后外框同尺寸，图晚到不会顶动下面的表单。
-    @ViewBuilder private var quickPreview: some View {
-        let box = Color.canvas.aspectRatio(ingest.previewRatio, contentMode: .fit)
-        if let image = ingest.image {
-            Button {
-                if let original = ingest.prepared.first {
-                    zoomPhoto = ZoomPhoto(paths: [book.media.relativePath(for: original.originalURL),
-                                                 book.media.relativePath(for: original.previewURL)],
-                                          label: "识别结果原图")
-                }
-            } label: {
-                box.overlay { Image(uiImage: image).resizable().scaledToFit() }.frame(maxHeight: 240)
-            }
-            .accessibilityLabel("识别结果图片")
-        } else {
-            box.overlay {
-                if ingest.previewFailed {
-                    Image(systemName: "photo").foregroundStyle(Color.captionInk)
+    private var quickPreview: some View {
+        Color.canvas.aspectRatio(ingest.previewRatio, contentMode: .fit)
+            .overlay {
+                if let image = ingest.image {
+                    Button {
+                        if let original = ingest.prepared.first {
+                            zoomPhoto = ZoomPhoto(paths: [book.media.relativePath(for: original.originalURL),
+                                                         book.media.relativePath(for: original.previewURL)],
+                                                  label: "识别结果原图")
+                        }
+                    } label: {
+                        Image(uiImage: image).resizable().scaledToFit()
+                    }
+                    .accessibilityLabel("识别结果图片")
                 } else {
-                    ProgressView()
+                    Color.clear
+                        .overlay {
+                            if ingest.previewFailed {
+                                Image(systemName: "photo").foregroundStyle(Color.captionInk)
+                            } else {
+                                ProgressView()
+                            }
+                        }
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(ingest.previewFailed ? "图片载入失败" : "图片载入中")
+                        .accessibilityIdentifier("ingest-preview-placeholder")
                 }
             }
             .frame(maxHeight: 240)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(ingest.previewFailed ? "图片载入失败" : "图片载入中")
-            .accessibilityIdentifier("ingest-preview-placeholder")
-        }
     }
 
     /// 确认「拆多件」：等确认弹层真正收起后再切形态。
