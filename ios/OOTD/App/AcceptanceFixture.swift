@@ -16,23 +16,6 @@ enum AcceptanceFixture {
     /// 手指按住满一秒后由逐帧采样置真，重试结果此时才返回。
     static var retryHeld = false
 
-    /// 走查开关，名字统一以 `OOTD_WALK_` 开头。发版前按这个前缀在正式包里查，应为 0 处。
-    enum Switch {
-        private static var values: [String: String] { ProcessInfo.processInfo.environment }
-        /// 已拆分的照片点「重新识别」时数出 1 件。
-        static var recheckSingle: Bool { values["OOTD_WALK_RECHECK_SINGLE"] == "1" }
-        /// 单张入库的照片转成横图。
-        static var landscape: Bool { values["OOTD_WALK_LANDSCAPE_PHOTO"] == "1" }
-        /// 单张入库的预览晚到的秒数。
-        static var previewDelay: Double { values["OOTD_WALK_PREVIEW_DELAY"].flatMap(Double.init) ?? 0 }
-        /// 单张入库的预览解码失败。
-        static var previewFails: Bool { values["OOTD_WALK_PREVIEW_FAILS"] == "1" }
-        /// 批删照片 1 重试时再次失败。
-        static var retryFails: Bool { values["OOTD_WALK_RETRY_FAILS"] == "1" }
-        /// 批删照片 1 重试的秒数，不设就按场景原来的。
-        static var retryDelay: Double? { values["OOTD_WALK_RETRY_DELAY"].flatMap(Double.init) }
-    }
-
     static func catalog(_ scenario: String) -> Catalog {
         let media = MediaStore(root: FileManager.default.temporaryDirectory
             .appendingPathComponent("OOTDAcceptance-" + UUID().uuidString, isDirectory: true))
@@ -76,16 +59,9 @@ enum AcceptanceFixture {
             return Array(repeating: data, count: max(0, count))
         }
         do {
-            let photos = try FixtureLibrary.photos(count,
+            return try FixtureLibrary.photos(count,
                                              scenario: ["batch-delete","batch-anchor","batch-more-anchor","batch-scroll"].contains(scenario ?? "") ? "multi-delete" : scenario,
                                              directory: ProcessInfo.processInfo.environment[FixtureLibrary.environmentKey])
-            guard Switch.landscape else { return photos }
-            return photos.map { data in
-                guard let pixels = UIImage(data: data)?.cgImage,
-                      let turned = UIImage(cgImage: pixels, scale: 1, orientation: .right).jpegData(compressionQuality: 0.9)
-                else { preconditionFailure("横图夹具生成失败") }
-                return turned
-            }
         } catch {
             preconditionFailure("验收夹具不可用：\(error)")
         }
@@ -499,8 +475,7 @@ private actor FixtureVision: VisionService {
                     try? await Task.sleep(for:.milliseconds(50))
                 }
             } else if anchorRetry {
-                try? await Task.sleep(for:.seconds(AcceptanceFixture.Switch.retryDelay ?? (scenario == "batch-more-anchor" ? 18 : 6)))
-                if AcceptanceFixture.Switch.retryFails { return nil }
+                try? await Task.sleep(for:.seconds(scenario == "batch-more-anchor" ? 18 : 6))
             }
             // 对应 group/delete_01：黑大衣（立领双排扣）/ 酒红上装 / 驼色下装，bbox 固定。
             let pieces = [

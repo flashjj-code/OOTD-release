@@ -98,7 +98,7 @@ struct Match: Identifiable, Equatable {
     let candidates: [Candidate]
     var id: String { slot.selfKey }
     var tags: String {
-        status == "hit" ? "已有" : status == "alt" ? "相近" : "缺失"
+        status == "hit" ? "已有" : status == "alt" ? "相近" : "暂缺"
     }
 }
 
@@ -127,13 +127,9 @@ struct Look: Codable, Identifiable, Equatable {
 }
 
 extension Look.Counts {
-    var libraryCaption: String {
-        [(hit, "已有"), (alt, "相近")].compactMap { count, name in
-            count > 0 ? "\(count) \(name)" : nil
-        }.joined(separator: " · ")
-    }
+    var libraryCaption: String { caption }
     var caption: String {
-        [(hit, "已有"), (alt, "相近"), (miss, "缺失")].compactMap { count, name in
+        [(hit, "已有"), (alt, "相近"), (miss, "暂缺")].compactMap { count, name in
             count > 0 ? "\(count) \(name)" : nil
         }.joined(separator: " · ")
     }
@@ -205,6 +201,7 @@ struct PackingPlan: Equatable {
     /// V2.3 B5/B6：倾向、主题色（`ColorEngine.group` 原值）、主题色无候选、被跳过的零匹配灵感。
     let tendency: TripTendency
     let themeColor: String?
+    let themeColors: [String]
     let themeEmpty: Bool
     let skippedLookIds: [String]
 
@@ -215,6 +212,7 @@ struct PackingPlan: Equatable {
          looks: [Outfit],
          tendency: TripTendency = .minimal,
          themeColor: String? = nil,
+         themeColors: [String] = [],
          themeEmpty: Bool = false,
          skippedLookIds: [String] = []) {
         self.season = season
@@ -223,7 +221,8 @@ struct PackingPlan: Equatable {
         self.items = items
         self.looks = looks
         self.tendency = tendency
-        self.themeColor = themeColor
+        self.themeColors = themeColors.isEmpty ? themeColor.map { [$0] } ?? [] : themeColors
+        self.themeColor = self.themeColors.first
         self.themeEmpty = themeEmpty
         self.skippedLookIds = skippedLookIds
     }
@@ -233,6 +232,7 @@ struct DeclutterResult: Equatable {
     let coldStart: Bool
     let totalLooks, minLooksRequired: Int
     let items: [Garment]
+    let kept: [Garment]
 }
 
 // MARK: - 本地存储快照值类型

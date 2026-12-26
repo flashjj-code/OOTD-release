@@ -44,7 +44,7 @@ final class ScreenshotTests: XCTestCase {
                 extra.rootViewController = nil
                 continue
             }
-            try configure(book, name)
+            try await configure(book, name)
             await settle(window, 1.8)
             // 每屏都从顶部开始：上一屏的滚动残留会把本屏最顶部的内容（例如 04 屏的「可搭灵感」横条）顶出画面。
             scrollToTop(in: window)
@@ -126,7 +126,7 @@ final class ScreenshotTests: XCTestCase {
     }
 
     @MainActor
-    private func configure(_ book: Catalog, _ name: String) throws {
+    private func configure(_ book: Catalog, _ name: String) async throws {
         book.route = []
         book.closetRoute = []
         book.closetSelecting = false
@@ -159,7 +159,7 @@ final class ScreenshotTests: XCTestCase {
             book.tab = 1
             book.closetSegment = "出游"
             book.refreshWardrobe()
-            book.planTrip(season: "spring_autumn", nights: 3)
+            book.tripPlan = try await book.planTrip(season: "spring_autumn", nights: 3)
             // 匹配灵感为空时「可搭灵感」横条按空态隐藏，04 屏就只剩平铺画布。
             XCTAssertFalse(book.tripPlan?.looks.isEmpty ?? true, "04 屏 mock 必须带匹配灵感")
             XCTAssertFalse(book.tripPlan?.items.isEmpty ?? true, "04 屏 mock 必须带打包单品")

@@ -145,6 +145,15 @@ struct CloudVisionClient: VisionService, Sendable {
     let config: VisionConfig
     let session: URLSession
     private let diagnostics = VisionDiagnostics()
+    private let batchLimit = BatchLimit()
+    private var photoLimit: BatchLimit?
+
+    // 普通结构体复制会共用 diagnostics。每张图独立记录错误，只共享本批请求的冷却时间。
+    func forBatchPhoto() -> CloudVisionClient {
+        var photo = CloudVisionClient(config: config, session: session)
+        photo.photoLimit = batchLimit
+        return photo
+    }
 
     var lastFailureStage: VisionFailureStage { diagnostics.stage }
 
@@ -500,8 +509,12 @@ struct CloudVisionClient: VisionService, Sendable {
                 guard seconds > 0 else { return nil }
                 if !confirming { request.timeoutInterval = min(timeout, seconds) }
             }
+            try await photoLimit?.wait()
             let (data, response) = try await session.data(for: request)
             try Task.checkCancellation()
+            if let http = response as? HTTPURLResponse, http.statusCode == 429 {
+                await photoLimit?.pause(http.value(forHTTPHeaderField: "Retry-After"))
+            }
             guard response.url == url, (response as? HTTPURLResponse)?.statusCode == 200 else { diagnostics.stage = .network; return nil }
             if confirming { return Self.confirmationObject(data, key: key) }
             if usesPresetRouting, prompt.hasPrefix(VisionPrompt.joinQuestion) {
@@ -906,4 +919,18 @@ private final class VisionDiagnostics: @unchecked Sendable {
     private let lock = NSLock()
     private var value: VisionFailureStage = .unknown
     var stage: VisionFailureStage { get { lock.lock(); defer { lock.unlock() }; return value } set { lock.lock(); value = newValue; lock.unlock() } }
+}
+
+private actor BatchLimit {
+    private var until = ContinuousClock.now
+
+    func pause(_ retryAfter: String?) {
+        let seconds = max(1, min(60, Int(retryAfter ?? "") ?? 2))
+        until = max(until, ContinuousClock.now.advanced(by: .seconds(seconds)))
+    }
+
+    func wait() async throws {
+        while ContinuousClock.now < until { try await Task.sleep(until: until, clock: .continuous) }
+        try Task.checkCancellation()
+    }
 }

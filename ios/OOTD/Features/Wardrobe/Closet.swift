@@ -297,6 +297,7 @@ struct ItemEditor: View {
     let ids: [String]
     let finish: () -> Void
     @State private var related = [RelatedLook]()
+    @State private var reminders: Bool?
     @State private var failure = ""
     var body: some View {
         let colorRequired = section.isEmpty || section == "颜色"
@@ -324,6 +325,10 @@ struct ItemEditor: View {
                 }
             }
             Fields(item: $item, section: section)
+            if item.id != nil, reminders != nil {
+                Toggle("参与断舍离提醒", isOn: Binding(get: { reminders ?? true }, set: { reminders = $0 }))
+                    .tint(Color.ink).accessibilityIdentifier("declutter-reminder")
+            }
             DeleteButton(title: "移出衣橱", confirmation: "确认移出") {
                 guard let id = item.id else { return }
                 let removed = try book.deleteItem(id)
@@ -345,12 +350,15 @@ struct ItemEditor: View {
     func load(_ id: String) {
         if let fresh = book.item(id) { item = fresh }
         related = book.relatedLooks(itemId: id)
-        failure = ""
+        do {
+            reminders = try !book.store.keptItemIDs().contains(id)
+            failure = ""
+        } catch { failure = "加载失败" }
     }
 
     func save() async throws {
         if let id = item.id {
-            try book.updateItem(id, garment: item)
+            try book.updateItem(id, garment: item, reminders: reminders)
         } else {
             try book.batchUpdate(ids: ids, section: section, garment: item)
         }
