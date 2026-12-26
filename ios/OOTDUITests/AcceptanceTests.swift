@@ -1699,22 +1699,26 @@ final class AcceptanceTests: XCTestCase {
         let name = previewName(landscape, state, size)
         let pathName = "PreviewShift-\(landscape ? 1 : 0)-\(state.rawValue)-\(size == .large ? "L" : "AX5")"
         openSingleIngest(pathName, previewEnvironment(landscape: landscape, state: state, delay: delay), typeSize: size)
+        let preview = button("识别结果图片")
+        let holder = element("ingest-preview-placeholder")
+        if state != .normal {
+            // 先确认还在加载中，再量位置；失败用例给足延迟，首例冷启动也来得及。
+            XCTAssertTrue(waitUntil(10) { holder.exists && holder.label == "图片载入中" }, "\(name) 加载中应先显示占位")
+            XCTAssertFalse(preview.exists, "\(name) 量位置时预览应还没到")
+        }
         var marks = [("入库", element("ingest-enabled-0")), ("保存", element("ingest-save"))]
         // AX5 的「内搭」可能一开始就在屏幕外，量不到；普通字号必须量。
         if size == .large || button("内搭").exists { marks.append(("内搭", button("内搭"))) }
         let before = marks.map { settledY($0.1) }
-        let preview = button("识别结果图片")
-        let holder = element("ingest-preview-placeholder")
         let previewBefore = preview.exists
         if state == .normal {
             print("[PREVIEW-STATE] \(name) previewBefore=\(previewBefore) holderBefore=\(holder.exists ? holder.label : "<none>")")
         } else {
             XCTAssertFalse(previewBefore, "\(name) 量位置时预览应还没到")
-            XCTAssertTrue(holder.exists && holder.label == "图片载入中", "\(name) 加载中应先显示占位")
         }
         captureEvidence("before-preview")
         if state == .failure {
-            XCTAssertTrue(waitUntil(40) { holder.exists && holder.label == "图片载入失败" }, "\(name) 预览应加载失败")
+            XCTAssertTrue(waitUntil(120) { holder.exists && holder.label == "图片载入失败" }, "\(name) 预览应加载失败")
             XCTAssertFalse(preview.exists, "\(name) 失败时不应出现预览图")
         } else {
             XCTAssertTrue(waitUntil(40) { preview.exists }, "\(name) 预览应加载出来")
@@ -1761,20 +1765,18 @@ final class AcceptanceTests: XCTestCase {
                 for state in [PreviewLoad.delayed, .failure] {
                     let name = previewName(landscape, state, size) + " 单击入库"
                     let pathName = "PreviewTapEnabled-\(landscape ? 1 : 0)-\(state.rawValue)-\(size == .large ? "L" : "AX5")"
-                    openSingleIngest(pathName, previewEnvironment(landscape: landscape, state: state, delay: "10"), typeSize: size)
+                    openSingleIngest(pathName, previewEnvironment(landscape: landscape, state: state, delay: "15"), typeSize: size)
                     let toggle = element("ingest-enabled-0")
                     let preview = button("识别结果图片")
                     let holder = element("ingest-preview-placeholder")
                     XCTAssertFalse(preview.exists, "\(name)：点击前预览应还在加载")
                     if state == .failure {
-                        XCTAssertTrue(holder.exists && holder.label == "图片载入中", "\(name)：应先显示加载中占位")
+                        XCTAssertTrue(waitUntil(10) { holder.exists && holder.label == "图片载入中" }, "\(name)：应先显示加载中占位")
                     }
                     XCTAssertEqual(toggle.value as? String, "1", "\(name)：入库初始应为开")
                     captureEvidence("before-tap")
                     tapSwitch(toggle, "tap-ingest-during-load")
-                    if !waitUntil(2, { self.element("ingest-enabled-0").value as? String == "0" }) {
-                        failures.append("\(name) 加载中单击「入库」未生效")
-                    }
+                    let toggled = waitUntil(5, { self.element("ingest-enabled-0").value as? String == "0" })
                     captureEvidence("tapped-during-load")
                     if state == .failure {
                         XCTAssertTrue(waitUntil(40) { self.element("ingest-preview-placeholder").label == "图片载入失败" },
@@ -1784,9 +1786,9 @@ final class AcceptanceTests: XCTestCase {
                     }
                     captureEvidence("after-preview")
                     let finalValue = (element("ingest-enabled-0").value as? String) ?? "<missing>"
-                    if finalValue != "0" {
-                        failures.append("\(name) 预览到达后入库值被改写为 \(finalValue)")
-                    }
+                    print("[PREVIEW-TAP] \(name) toggled=\(toggled) final=\(finalValue)")
+                    if !toggled { failures.append("\(name) 加载中单击「入库」未生效") }
+                    if finalValue != "0" { failures.append("\(name) 预览到达后入库值被改写为 \(finalValue)") }
                 }
             }
         }
@@ -1797,14 +1799,39 @@ final class AcceptanceTests: XCTestCase {
                 let pathName = "PreviewTapLayer-\(landscape ? 1 : 0)-\(size == .large ? "L" : "AX5")"
                 openSingleIngest(pathName, previewEnvironment(landscape: landscape, state: .delayed, delay: "20"), typeSize: size)
                 let layer = button("内搭"), preview = button("识别结果图片")
-                if !isPlacedAndHittable(layer) { reveal(layer, direction: .down) }
+                let scroll = app.scrollViews.matching(identifier: "ingest-scroll").firstMatch
+                let scrollFrame = scroll.exists ? scroll.frame : .zero
+                for _ in 0..<6 where !isPlacedAndHittable(layer) {
+                    guard scroll.exists else { break }
+                    if layer.exists, !layer.frame.isEmpty, layer.frame.midY < scrollFrame.minY {
+                        scroll.swipeDown()
+                    } else {
+                        scroll.swipeUp()
+                    }
+                    _ = waitUntil(2) { self.isPlacedAndHittable(layer) }
+                }
+                guard isPlacedAndHittable(layer) else {
+                    XCTFail("\(name)：应在入库表单里滚到「内搭」")
+                    return
+                }
                 _ = settledY(layer)
                 XCTAssertFalse(layer.isSelected, "\(name)：内搭初始不应选中")
                 XCTAssertFalse(preview.exists, "\(name)：按下前预览应还没到")
                 layer.press(forDuration: 24)
-                XCTAssertTrue(preview.exists, "\(name)：预览应在按住期间加载出来")
                 captureEvidence("layer-tapped-during-load")
                 XCTAssertTrue(waitUntil(2) { self.button("内搭").isSelected }, "\(name)：预览加载瞬间点「内搭」应选中")
+                // AX5 滚到「内搭」后预览可能在视窗外，必要时滚回顶部确认预览已在按住期间到达。
+                var previewSeen = preview.exists
+                if !previewSeen {
+                    for _ in 0..<6 {
+                        if preview.exists { break }
+                        guard scroll.exists else { break }
+                        scroll.swipeDown()
+                        _ = waitUntil(2) { preview.exists }
+                    }
+                    previewSeen = preview.exists
+                }
+                XCTAssertTrue(previewSeen, "\(name)：预览应在按住期间加载出来")
             }
         }
         XCTAssertEqual(failures, [], "加载时触控未生效")
@@ -1813,9 +1840,13 @@ final class AcceptanceTests: XCTestCase {
     /// F3：预览解码失败时表单也不移位（竖图/横图 × 默认/AX5）。
     func testIngestFormStaysPutWhenPreviewFails() {
         var moved = [String]()
+        var first = true
         for size in [UIContentSizeCategory.large, .accessibilityExtraExtraExtraLarge] {
             for landscape in [false, true] {
-                if let issue = checkPreviewFormStable(landscape: landscape, state: .failure, size: size, delay: "12") {
+                // 第一个用例是整组测试冷启动，量位置较慢；给足延迟确保能量到加载中状态。
+                let delay = first ? "75" : "15"
+                first = false
+                if let issue = checkPreviewFormStable(landscape: landscape, state: .failure, size: size, delay: delay) {
                     moved.append(issue)
                 }
             }
