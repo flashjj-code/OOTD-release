@@ -473,6 +473,10 @@ final class Ingest: ObservableObject {
         let url = first.previewURL
         // 降采样放到后台，主线程只挂结果；形态/准备状态变了就丢弃。
         Task { @MainActor [weak self] in
+            #if DEBUG && targetEnvironment(simulator)
+            try? await Task.sleep(for: .seconds(AcceptanceFixture.Switch.previewDelay))
+            if AcceptanceFixture.Switch.previewFails { return }
+            #endif
             guard let data = try? await ImagePipeline.downsampledJPEGAsync(url: url, edge: 1200, quality: 0.82) else { return }
             guard let self, self.mode == "quick", self.prepared.first?.previewURL == url else { return }
             self.image = UIImage(data: data)
