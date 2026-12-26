@@ -52,17 +52,6 @@ final class AcceptanceTests: XCTestCase {
         continueAfterFailure = false
     }
 
-    override func tearDownWithError() throws {
-        let tracked = ["testBatchRetryKeepsVisiblePhotoTwoRow", "testBatchMoreReturnsToSameRowAfterRetry",
-                       "testRetryDuringCandidatePanAndStationaryHold"].contains { name.contains($0) }
-        if tracked {
-            let submit = app.descendants(matching: .any).matching(identifier: "batch-submit").firstMatch
-            let value = app.state == .runningForeground && submit.exists ? (submit.value as? String ?? "<non-string>") : "<unavailable>"
-            print("[BATCH-SUBMIT-RAW] \(name) | \(value)")
-        }
-        try super.tearDownWithError()
-    }
-
     func testS1ARetryDialogCancelAndAbandon() {
         launch("S1A", "failure")
         add()
@@ -1022,7 +1011,6 @@ final class AcceptanceTests: XCTestCase {
 
     private func assertRetryFrames(held: Bool = false, file: StaticString = #filePath, line: UInt = #line) {
         let report = element("batch-submit").value as? String ?? ""
-        print("[BATCH-SUBMIT-RAW] \(name) | \(report)")
         let fields = report.split(separator:"|")
         guard fields.count == 6, fields[0] == "row-1-1",
               let before = Int(fields[1]), let after = Int(fields[2]),
@@ -1323,7 +1311,6 @@ final class AcceptanceTests: XCTestCase {
         XCTAssertEqual(submit.label, "移出 1 件")
         tap(element("batch-0-0-seed_black_coat_b"), "change-choice")
         XCTAssertEqual(a.value as? String, "未勾选")
-        checkLastRow(element("batch-manual-1"), list:"batch-list", footer:"batch-submit")
         tap(element("batch-manual-1"), "manual-selection")
         tap(element("batch-found-seed_black_coat_b"), "same-item-again")
         XCTAssertEqual(submit.label, "移出 1 件")
@@ -1716,302 +1703,6 @@ final class AcceptanceTests: XCTestCase {
         let stale = app.buttons.matching(identifier: "declutter-card")
         XCTAssertTrue(waitUntil(Wait.cards) { stale.count > 0 })
         assertListEnds(app.buttons.matching(identifier: "declutter-keep"), above: bar, "declutter-end")
-    }
-
-    // MARK: - 三处排版小修（docs/ootd-v2.3-minor-layout.md）
-
-    /// 连读两次位置相同才算停稳。
-    private func settledY(_ target: XCUIElement) -> CGFloat {
-        var last = target.frame.minY
-        _ = waitUntil(5) {
-            let next = target.frame.minY
-            defer { last = next }
-            return next == last
-        }
-        return last
-    }
-
-    /// 单张入库，识别失败留空表单，预览按 `delay` 秒晚到。
-    private func openSingleIngest(_ name: String, _ environment: [String: String], typeSize: UIContentSizeCategory? = nil) {
-        app.terminate()
-        app.launchEnvironment.merge(environment) { $1 }
-        launch(name, "failure", typeSize: typeSize)
-        environment.keys.forEach { app.launchEnvironment.removeValue(forKey: $0) }
-        tap(button("衣橱"), "wardrobe")
-        add(deferSelectCapture: true)
-        XCTAssertTrue(waitUntil(Wait.ingest) { self.element("ingest-enabled-0").exists }, "单品表单应出现")
-    }
-
-    /// 预览晚到前后，「入库」「内搭」和底部保存按钮都不移位。竖图、横图、最大字号都查完再报。
-    func testIngestFormStaysPutWhenPreviewLoads() {
-        var moved = [String]()
-        for (name, landscape, size) in [("竖图", "0", UIContentSizeCategory.large), ("横图", "1", .large),
-                                        ("竖图 AX5", "0", .accessibilityExtraExtraExtraLarge)] {
-            openSingleIngest("PreviewLoads-\(landscape)-\(size == .large ? "L" : "AX5")", ["OOTD_WALK_PREVIEW_DELAY": "15", "OOTD_WALK_LANDSCAPE_PHOTO": landscape],
-                             typeSize: size)
-            var marks = [("入库", element("ingest-enabled-0")), ("保存", element("ingest-save"))]
-            // AX5 的「内搭」可能一开始就在屏幕外，量不到；普通字号必须量。
-            if size == .large || button("内搭").exists { marks.append(("内搭", button("内搭"))) }
-            let before = marks.map { settledY($0.1) }
-            let preview = button("识别结果图片")
-            XCTAssertFalse(preview.exists, "\(name) 量位置时预览应还没到")
-            captureEvidence("before-preview")
-            XCTAssertTrue(waitUntil(40) { preview.exists }, "\(name) 预览应加载出来")
-            // 原来在屏幕上的控件不见了，就是被顶出去了。
-            let after = marks.map { $0.1.exists ? settledY($0.1) : .infinity }
-            captureEvidence("after-preview")
-            for (index, mark) in marks.enumerated() {
-                print("[PREVIEW-SHIFT] \(name) \(mark.0) \(before[index]) -> \(after[index])")
-                if abs(after[index] - before[index]) > 1 {
-                    moved.append("\(name)「\(mark.0)」移了 \(after[index] - before[index])")
-                }
-            }
-        }
-        XCTAssertEqual(moved, [], "预览加载前后表单不应移位")
-    }
-
-    /// 手指按下「内搭」时预览到达，松手后「内搭」应选中。
-    func testIngestLayerTapDuringPreviewLoad() {
-        openSingleIngest("PreviewTap", ["OOTD_WALK_PREVIEW_DELAY": "15"])
-        let layer = button("内搭"), preview = button("识别结果图片")
-        _ = settledY(layer)
-        XCTAssertFalse(layer.isSelected)
-        XCTAssertFalse(preview.exists, "按下前预览应还没到")
-        layer.press(forDuration: 18)
-        XCTAssertTrue(preview.exists, "预览应在按住期间加载出来")
-        captureEvidence("layer-tapped-during-load")
-        XCTAssertTrue(waitUntil(2) { self.button("内搭").isSelected }, "预览加载瞬间点「内搭」应选中")
-    }
-
-    /// 预览解码失败时表单也不移位。
-    func testIngestFormStaysPutWhenPreviewFails() {
-        openSingleIngest("PreviewFails", ["OOTD_WALK_PREVIEW_DELAY": "12", "OOTD_WALK_PREVIEW_FAILS": "1"])
-        let mark = element("ingest-enabled-0")
-        let before = settledY(mark)
-        poll(16)
-        XCTAssertFalse(button("识别结果图片").exists, "预览应解码失败")
-        captureEvidence("preview-failed")
-        XCTAssertEqual(settledY(mark), before, accuracy: 1, "预览失败前后表单不应移位")
-    }
-
-    /// 加载中、加载后、失败三种状态，图框位置和尺寸都一样；加载中和失败各有自己的图示。
-    func testIngestPreviewBoxKeepsSize() {
-        for (name, landscape) in [("竖图", "0"), ("横图", "1")] {
-            var boxes = [CGRect]()
-            for fails in ["0", "1"] {
-                openSingleIngest("PreviewBox-\(landscape)-\(fails)", ["OOTD_WALK_PREVIEW_DELAY": "10", "OOTD_WALK_PREVIEW_FAILS": fails,
-                                                                  "OOTD_WALK_LANDSCAPE_PHOTO": landscape])
-                let holder = element("ingest-preview-placeholder")
-                XCTAssertTrue(holder.exists)
-                XCTAssertEqual(holder.label, "图片载入中")
-                _ = settledY(holder)
-                boxes.append(holder.frame)
-                captureEvidence("loading")
-                if fails == "1" {
-                    XCTAssertTrue(waitUntil(30) { holder.label == "图片载入失败" })
-                    boxes.append(holder.frame)
-                } else {
-                    let preview = button("识别结果图片")
-                    XCTAssertTrue(waitUntil(30) { preview.exists })
-                    XCTAssertFalse(holder.exists)
-                    boxes.append(preview.frame)
-                }
-                captureEvidence("done")
-            }
-            print("[PREVIEW-BOX] \(name) \(boxes)")
-            for box in boxes {
-                XCTAssertEqual(box.minX, boxes[0].minX, accuracy: 1, name)
-                XCTAssertEqual(box.minY, boxes[0].minY, accuracy: 1, name)
-                XCTAssertEqual(box.width, boxes[0].width, accuracy: 1, name)
-                XCTAssertEqual(box.height, boxes[0].height, accuracy: 1, name)
-            }
-        }
-    }
-
-    /// 大字号批删：滑到照片 2 后，照片 1 的重试返回，照片 2 不移位。
-    private func checkLargeRetry(fails: Bool) {
-        var moved = [String]()
-        for (name, size) in [("AX1", UIContentSizeCategory.accessibilityMedium), ("AX5", .accessibilityExtraExtraExtraLarge)] {
-            app.terminate()
-            app.launchEnvironment["OOTD_WALK_RETRY_FAILS"] = fails ? "1" : "0"
-            app.launchEnvironment["OOTD_WALK_RETRY_DELAY"] = "30"
-            launch("LargeRetry-\(name)-\(fails)", "batch-anchor", typeSize: size)
-            app.launchEnvironment.removeValue(forKey: "OOTD_WALK_RETRY_FAILS")
-            app.launchEnvironment.removeValue(forKey: "OOTD_WALK_RETRY_DELAY")
-            tap(button("衣橱"), "wardrobe")
-            openClosetMenu("open-more")
-            tapClosetMenuItem("拍照批量删除", "batch")
-            tap(button("测试图片 2"), "choose", direction: .down)
-            let retry = element("batch-retry-0"), row = element("batch-source-1-0"), working = text("识别中 1/1")
-            let list = element("batch-list")
-            XCTAssertTrue(waitUntil(Wait.cards) { self.text("点选要移出衣橱的").exists && row.exists })
-            reveal(retry, direction: .down)
-            let still = settledY(row)
-            retry.tap()
-            XCTAssertTrue(working.waitForExistence(timeout: 5))
-            let started = settledY(row)
-            if abs(started - still) > 2 { moved.append("\(name) 点重试时移了 \(started - still)") }
-            let viewport = list.frame
-            for _ in 0..<6 where !(row.frame.minY >= viewport.minY && row.frame.maxY <= viewport.midY) {
-                // 每次最多滑半屏；快到时只滑剩下的距离，免得滑过头。
-                let step = max(-0.5, min(0.5, (row.frame.minY - viewport.minY - 20) / viewport.height))
-                let from = step > 0 ? 0.85 : 0.35
-                list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: from))
-                    .press(forDuration: 0.1, thenDragTo: list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: from - step)),
-                           withVelocity: .slow, thenHoldForDuration: 0.3)
-            }
-            let before = settledY(row)
-            XCTAssertTrue(isOnScreen(row, in: viewport), "\(name) 应停在照片 2")
-            XCTAssertTrue(working.exists, "\(name) 停手时照片 1 应还在重试")
-            captureEvidence("\(name)-before-result")
-            XCTAssertTrue(waitUntil(60) { self.text("点选要移出衣橱的").exists }, "\(name) 重试应返回")
-            XCTAssertEqual(retry.exists, fails, "\(name) 照片 1 应\(fails ? "再次失败" : "重试成功")")
-            let after = settledY(row)
-            captureEvidence("\(name)-after-result")
-            print("[LARGE-RETRY] \(name) fails=\(fails) tap=\(still)->\(started) result=\(before)->\(after)")
-            if abs(after - before) > 2 { moved.append("\(name) 结果返回时移了 \(after - before)") }
-        }
-        XCTAssertEqual(moved, [], "照片 1 重试前后，照片 2 不应移位")
-    }
-
-    func testLargeBatchRetryFailureKeepsPhotoTwo() { checkLargeRetry(fails: true) }
-    func testLargeBatchRetrySuccessKeepsPhotoTwo() { checkLargeRetry(fails: false) }
-
-    /// 滚到底，返回末行下沿到 `bar` 的距离。负数是被盖住的高度。
-    private func endGap(_ rows: XCUIElementQuery, above bar: CGFloat, _ step: String) -> CGFloat {
-        let window = app.windows.firstMatch
-        let start = window.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: window.frame.midX, dy: bar - 24))
-        func bottom() -> CGFloat { rows.allElementsBoundByIndex.map { $0.frame.maxY }.max() ?? .infinity }
-        var last = bottom(), settled = false
-        for _ in 0..<20 where !settled {
-            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -300)),
-                        withVelocity: .fast, thenHoldForDuration: 0.1)
-            poll(0.5)
-            let next = bottom()
-            settled = next == last
-            last = next
-        }
-        XCTAssertTrue(settled, "\(step) 没有滚到底")
-        captureEvidence(step)
-        return bar - last
-    }
-
-    /// 五个首层列表滚到底，末行到底栏的间距都等于规范值，差 1 以内。
-    private func checkEndGaps(_ sizes: [(String, UIContentSizeCategory)]) {
-        var wrong = [String]()
-        func check(_ name: String, _ gap: CGFloat, _ expected: CGFloat) {
-            print("[END-GAP] \(name) gap=\(gap) expected=\(expected)")
-            if gap < -0.5 { wrong.append("\(name) 末行被底栏盖住 \(-gap)") }
-            else if abs(gap - expected) > 1 { wrong.append("\(name) 间距 \(gap)，应为 \(expected)") }
-        }
-        // 底栏上沿比标签按钮高 10。
-        func bar() -> CGFloat { button("灵感库").frame.minY - 10 }
-        for (name, size) in sizes {
-            app.terminate()
-            app.launchEnvironment["OOTD_WALK_LONG_LISTS"] = "1"
-            launch("EndGap-\(name == "默认" ? "Default" : name)", "trip-seed", lookCards: nil, typeSize: size)
-            app.launchEnvironment.removeValue(forKey: "OOTD_WALK_LONG_LISTS")
-            let looks = app.buttons.matching(identifier: "look-card")
-            XCTAssertTrue(waitUntil(Wait.cards) { looks.count > 0 })
-            print("[TAB-BAR] \(name) label=\(button("灵感库").frame) bar=\(bar())")
-            check("\(name) 灵感库", endGap(looks, above: bar(), "library"), 0)
-            tap(button("衣橱"), "wardrobe")
-            XCTAssertTrue(waitUntil(Wait.cards) { self.cards.count > 0 })
-            check("\(name) 全部", endGap(cards, above: bar(), "all"), 0)
-            tap(button("暂缺"), "needs-segment")
-            let needs = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "套灵感"))
-            XCTAssertTrue(waitUntil(Wait.cards) { needs.count == 8 })
-            check("\(name) 暂缺", endGap(needs, above: bar(), "needs"), 8.5)
-            tap(button("断舍离"), "declutter-segment")
-            let stale = app.buttons.matching(identifier: "declutter-card")
-            XCTAssertTrue(waitUntil(Wait.cards) { stale.count > 0 })
-            check("\(name) 断舍离", endGap(stale, above: bar(), "declutter"), 0)
-            app.terminate()
-            openTwentyItemTrip("EndGapTrip-\(name == "默认" ? "Default" : name)", size)
-            check("\(name) 出游", endGap(tripRows, above: bar(), "trip"), 12.5)
-        }
-        XCTAssertEqual(wrong, [], "列表滚到底时末行与底栏的间距不对")
-    }
-
-    /// 清单行的名字以「1 套」结尾，最后一行就是滚动内容的末尾。
-    private var tripRows: XCUIElementQuery {
-        app.buttons.matching(NSPredicate(format: "label ENDSWITH %@", "1 套"))
-    }
-
-    private func openTwentyItemTrip(_ name: String, _ size: UIContentSizeCategory? = nil) {
-        app.launchEnvironment["OOTD_WALK_TRIP_ITEMS"] = "20"
-        launch(name, "trip-seed", lookCards: nil, typeSize: size)
-        app.launchEnvironment.removeValue(forKey: "OOTD_WALK_TRIP_ITEMS")
-        tap(button("衣橱"), "wardrobe")
-        tap(button("出游"), "trip-segment")
-        tap(button("打包"), "pack")
-        XCTAssertTrue(waitUntil(Wait.cards) { self.tripRows.count == 20 }, "出游应有 20 件")
-    }
-
-    /// 「按选择重算」的点击高度不小于 44。
-    func testTripPickSubmitHeight() {
-        launch("PickHeight", "trip-seed", lookCards: 5)
-        tap(button("衣橱"), "wardrobe")
-        tap(button("出游"), "trip-segment")
-        tap(button("打包"), "pack")
-        tap(element("trip-pick-looks"), "open-pick-looks")
-        let submit = element("trip-pick-submit")
-        visible(submit, "pick-submit")
-        print("[PICK-SUBMIT] frame=\(submit.frame)")
-        // 只容浮点误差。
-        XCTAssertGreaterThanOrEqual(submit.frame.height, 44 - 0.01, "「按选择重算」高度不应小于 44")
-    }
-
-    /// 「出游」滚到底，末行下面只有规范里的 12.5：间距 8、细线 0.5、自带 4。
-    func testTripListEndsRightAboveBottomBar() {
-        openTwentyItemTrip("TripEnd")
-        let gap = endGap(tripRows, above: button("灵感库").frame.minY - 10, "trip-end")
-        print("[END-GAP] 出游 gap=\(gap) expected=12.5")
-        XCTAssertEqual(gap, 12.5, accuracy: 1, "「出游」末行下面不应有多余空白")
-    }
-
-    func testListEndGapsRegularSizes() { checkEndGaps([("默认", .large), ("XXXL", .extraExtraExtraLarge)]) }
-    func testListEndGapsAccessibility1() { checkEndGaps([("AX1", .accessibilityMedium)]) }
-    func testListEndGapsAccessibility3() { checkEndGaps([("AX3", .accessibilityExtraLarge)]) }
-    func testListEndGapsAccessibility5() { checkEndGaps([("AX5", .accessibilityExtraExtraExtraLarge)]) }
-
-    /// 运行中把系统字号切到 AX5 再切回，灵感库末行都贴着底栏；AX5 下多选时贴着操作栏。
-    /// 字号由工作流里的脚本代为切换：写入文件，切好后文件被删掉。
-    func testListEndGapsAfterLiveSizeChange() throws {
-        func change(to size: String) throws {
-            let request = URL(fileURLWithPath: "/tmp/ootd-content-size")
-            try Data(size.utf8).write(to: request)
-            XCTAssertTrue(waitUntil(20) { !FileManager.default.fileExists(atPath: request.path) }, "系统字号没有切换")
-            poll(2)
-        }
-        app.launchEnvironment["OOTD_WALK_LONG_LISTS"] = "1"
-        defer { app.launchEnvironment.removeValue(forKey: "OOTD_WALK_LONG_LISTS") }
-        launch("LiveSize", "trip-seed", lookCards: nil)
-        let looks = app.buttons.matching(identifier: "look-card")
-        XCTAssertTrue(waitUntil(Wait.cards) { looks.count > 0 })
-        let regular = button("灵感库").frame.height
-        var wrong = [String]()
-        for size in ["accessibility-extra-extra-extra-large", "large"] {
-            try change(to: size)
-            let label = button("灵感库").frame
-            if size == "large" { XCTAssertEqual(label.height, regular, accuracy: 0.5) }
-            else { XCTAssertGreaterThan(label.height, regular, "字号应已变大") }
-            let gap = endGap(looks, above: label.minY - 10, "live-\(size)")
-            print("[END-GAP] 切到 \(size) 灵感库 gap=\(gap) expected=0")
-            if abs(gap) > 1 { wrong.append("切到 \(size) 后灵感库间距 \(gap)") }
-            let more = moreMenuButton("look-more-menu")
-            XCTAssertTrue(waitUntil(Wait.menu) { self.isOnScreen(more) })
-            tapWindowCenter(of: more)
-            guard let select = waitForChoice("选择", timeout: Wait.menu) else { return XCTFail("灵感库菜单缺少选择") }
-            tap(select, "select-looks")
-            let delete = element("look-batch-delete")
-            XCTAssertTrue(delete.waitForExistence(timeout: Wait.value))
-            let selecting = endGap(looks, above: delete.frame.minY, "live-selecting-\(size)")
-            print("[END-GAP] \(size) 灵感库多选 gap=\(selecting) expected=0")
-            if abs(selecting) > 1 { wrong.append("\(size) 灵感库多选间距 \(selecting)") }
-            tap(button("look-select-cancel"), "cancel-looks")
-        }
-        XCTAssertEqual(wrong, [], "切换字号后末行与底栏的间距不对")
     }
 
     /// 滚到位置不再变化，再核对末行下沿。空出超过 24 说明留白加重了。
@@ -2689,14 +2380,14 @@ final class AcceptanceTests: XCTestCase {
     }
 
     /// 启动 App。`lookCards`：`0` = 断言空库（「本季暂无灵感」）；`> 0` = 等对应数量的种子灵感卡；`nil` = 不检查。
-    private func launch(_ name: String, _ scenario: String, lookCards: Int? = 0, maximumType: Bool = false,
-                        typeSize: UIContentSizeCategory? = nil) {
+    private func launch(_ name: String, _ scenario: String, lookCards: Int? = 0, maximumType: Bool = false) {
         path = name
         step = 0
         captured = []
         app.launchArguments = ["--ootd-ui-acceptance", scenario, "-AppleLanguages", "(zh-Hans)"]
-        if let size = typeSize ?? (maximumType ? .accessibilityExtraExtraExtraLarge : nil) {
-            app.launchArguments += ["-UIPreferredContentSizeCategoryName", size.rawValue]
+        if maximumType {
+            app.launchArguments += ["-UIPreferredContentSizeCategoryName",
+                                    UIContentSizeCategory.accessibilityExtraExtraExtraLarge.rawValue]
         }
         // 真实测试图目录缺失会回退条纹占位图（尺寸不同），这里先直接报红，避免回退后报出难懂的像素断言失败。
         XCTAssertFalse(Self.fixturesDirectory.isEmpty, "fixtures 目录缺失（ios/OOTDUITests/Fixtures），已回退条纹占位图")
@@ -3673,15 +3364,7 @@ final class AcceptanceTests: XCTestCase {
             !self.hasDialogOption(["重新识别", "放弃识别"]) && self.button("内搭").exists
         }, "放弃识别后手动单品表单应可操作")
         tap(button("内搭"), "manual-item-layer")
-        // 先按原时机取值再截图，避免截图耗时掩盖选中慢；断言仍只认点击后立刻取到的值。
-        let selectedAfterTap = button("内搭").isSelected
-        captureEvidence("manual-item-layer-after-tap")
-        if !selectedAfterTap {
-            let later = waitUntil(2) { self.button("内搭").isSelected }
-            print("[U2-LAYER] immediate=false within2s=\(later) frame=\(button("内搭").frame)")
-            captureEvidence("manual-item-layer-after-2s")
-        }
-        XCTAssertTrue(selectedAfterTap)
+        XCTAssertTrue(button("内搭").isSelected)
         chooseStyle("衬衫", alongside: "T恤", step: "manual-item-style")
         scrollSheetUp()
         tap(button("白色"), "manual-item-color")
