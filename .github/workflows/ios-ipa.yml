@@ -25,7 +25,7 @@ jobs:
       evidence: ${{ steps.unit-counts.outputs.evidence }}
       skipped: ${{ steps.unit-counts.outputs.skipped }}
       verified_private_skip: ${{ steps.unit-counts.outputs.verified_private_skip }}
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 45
     defaults:
       run:
@@ -131,7 +131,7 @@ jobs:
     needs: unit
     if: ${{ github.event_name == 'workflow_dispatch' && contains(fromJSON('["ui1","ui2","ui2a","ui2b","ui3","ui4","ui5","ui6","proof"]'), inputs.scope) }}
     name: UI group ${{ matrix.shard }}
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 55
     strategy:
       fail-fast: false
