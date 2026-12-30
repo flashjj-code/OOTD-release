@@ -1,0 +1,403 @@
+name: OOTD backup card control
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  control:
+    runs-on: macos-15
+    timeout-minutes: 180
+    defaults:
+      run:
+        shell: bash
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build the shared test product and generate original synthetic photos
+        timeout-minutes: 25
+        run: |
+          set -euo pipefail
+          export OUT="$RUNNER_TEMP/ootd-control"
+          mkdir -p "$OUT"
+          git rev-parse HEAD > "$OUT/snapshot-commit.txt"
+          git rev-parse 'HEAD^{tree}' > "$OUT/snapshot-tree.txt"
+          uname -m > "$OUT/architecture.txt"
+          grep -Fx arm64 "$OUT/architecture.txt"
+          xcodebuild -version > "$OUT/xcode-version.txt"
+          grep -Fx 'Xcode 16.4' "$OUT/xcode-version.txt"
+          command -v xcodegen >/dev/null || brew install xcodegen
+          cd ios
+          xcodegen generate 2>&1 | tee "$OUT/xcodegen.log"
+          xcodebuild -scheme OOTD -configuration Debug -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$OUT/build" build-for-testing 2>&1 | tee "$OUT/build.log"
+          python3 - <<'PY'
+          import os, pathlib, struct, zlib
+          root = pathlib.Path(os.environ["OUT"]) / "album-fixtures"
+          root.mkdir(parents=True, exist_ok=True)
+          def chunk(tag, content):
+              return struct.pack(">I",len(content)) + tag + content + struct.pack(">I",zlib.crc32(tag+content))
+          for index in range(24):
+              width, height = 160, 200
+              color = bytes((72 + 7*index, (37*index)%255, (97+9*index)%255))
+              image = b"\x89PNG\r\n\x1a\n"
+              image += chunk(b"IHDR", struct.pack(">IIBBBBB",width,height,8,2,0,0,0))
+              image += chunk(b"IDAT", zlib.compress((b"\x00" + color*width)*height))
+              image += chunk(b"IEND", b"")
+              (root/f"synthetic-{index:02d}.png").write_bytes(image)
+          PY
+      - name: Run both serial controls and collect results
+        # Leave time in the 180-minute job for archiving and uploading even on failure.
+        timeout-minutes: 130
+        run: |
+          set -euo pipefail
+          export OUT="$RUNNER_TEMP/ootd-control"
+          cd ios
+          python3 - <<'PY'
+          from collections import Counter
+          from decimal import Decimal
+          from hashlib import sha256
+          from io import BytesIO
+          import json
+          import os
+          from pathlib import Path
+          import plistlib
+          import re
+          import shutil
+          import signal
+          import struct
+          import subprocess
+          import sys
+          import time
+          from uuid import UUID
+          from zipfile import BadZipFile, ZipFile
+          import zlib
+          from runpy import run_path
+          EXPECTED = run_path("scripts/verify-backup-card-control.py")["EXPECTED"]
+
+          SUITE = "SimulatorWalkthrough"
+          TARGET = SUITE + "/testBackupRoundTripEvidence"
+          ORDER = ["testBackupRoundTripEvidence", "testImportExitAndAlbum", "testImportMultiRecheckEvidence",
+                   "testImportRecheckSingleEvidence", "testImportStates", "testLargeText",
+                   "testNativePhotoPickerEvidence", "testSingleFailureEvidence"]
+          FILTERS = [ORDER[i] for i in (4, 1, 5, 6, 7, 2, 3, 0)]
+          SWITCH = "OOTD_WALK_BACKUP_CARD_CONTROL"
+          RUNTIME = "com.apple.CoreSimulator.SimRuntime.iOS-18-5"
+          MODEL = "com.apple.CoreSimulator.SimDeviceType.iPhone-16e"
+          PREFIX = "ootd-backup-card-control-"
+
+
+          def write(path, value):
+              path.write_text(json.dumps(value, indent=2) + "\n", encoding="utf-8")
+
+
+          def run(args, output=None, check=True):
+              if output is None:
+                  return subprocess.run(args, check=check, capture_output=True, text=True, timeout=180)
+              with output.open("wb") as stream:
+                  return subprocess.run(args, check=check, stdout=stream, stderr=subprocess.STDOUT, timeout=180)
+
+
+          def timed_test(args, log, timeout=1800):
+              with log.open("wb") as output:
+                  started = time.monotonic()
+                  with subprocess.Popen(args, stdout=output, stderr=subprocess.STDOUT, start_new_session=True) as child:
+                      try:
+                          return child.wait(timeout=timeout), time.monotonic() - started, False
+                      except subprocess.TimeoutExpired:
+                          elapsed = time.monotonic() - started
+                          try:
+                              os.killpg(child.pid, signal.SIGTERM)
+                          except ProcessLookupError:
+                              pass
+                          try:
+                              child.wait(timeout=10)
+                          except subprocess.TimeoutExpired:
+                              pass
+                          # Also clear processes in the group if the xcodebuild leader exited first.
+                          try:
+                              os.killpg(child.pid, signal.SIGKILL)
+                          except ProcessLookupError:
+                              pass
+                          child.wait(timeout=10)
+                          return child.returncode, elapsed, True
+
+
+          def video_metrics(video, test_seconds, recorder_exited_early, folder):
+              metrics = dict(videoDurationSeconds=None, testElapsedSeconds=test_seconds,
+                             testElapsedMinusVideoSeconds=None, durationVerificationStatus="failed")
+              try:
+                  if test_seconds is None or recorder_exited_early or not video.is_file() or not video.stat().st_size:
+                      raise ValueError("Recording missing, empty, exited early, or test duration unavailable")
+                  if shutil.which("ffprobe") is None:
+                      metrics["durationVerificationStatus"] = "unverified"
+                      metrics["reason"] = "ffprobe unavailable"
+                      return metrics
+                  run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                       "format=duration:stream=codec_name", "-of", "json", str(video)], folder / "video-probe.json")
+                  probe = json.loads((folder / "video-probe.json").read_bytes())
+                  duration = Decimal(probe["format"]["duration"])
+                  elapsed = Decimal(str(test_seconds))
+                  if not duration.is_finite() or duration <= 0 or not elapsed.is_finite() or elapsed < 0:
+                      raise ValueError("Invalid recording or test duration")
+                  deficit = elapsed - duration
+                  metrics.update(videoDurationSeconds=float(duration), testElapsedMinusVideoSeconds=float(deficit))
+                  if not probe["streams"] or probe["streams"][0]["codec_name"] != "h264":
+                      raise ValueError("Missing H.264 video stream")
+                  if deficit > 30:
+                      raise ValueError("Recording is more than 30 seconds shorter than the test")
+                  metrics["durationVerificationStatus"] = "passed"
+              except (OSError, ValueError, KeyError, TypeError, ArithmeticError, subprocess.SubprocessError) as error:
+                  metrics["reason"] = str(error)
+              return metrics
+
+
+          def prepare_configs(source):
+              paths = {}
+              for mode in ("OFF", "ON"):
+                  config = plistlib.loads(source.read_bytes())
+                  if "TestConfigurations" in config:
+                      targets = [target for row in config["TestConfigurations"] if row.get("IsEnabled", True)
+                                 for target in row["TestTargets"]
+                                 if "OOTDUITests" in (target.get("BlueprintName"), target.get("TargetName"))]
+                  else:
+                      targets = [config["OOTDUITests"]]
+                  if len(targets) != 1:
+                      raise ValueError("Expected exactly one OOTDUITests runner configuration")
+                  env = targets[0].setdefault("EnvironmentVariables", {})
+                  env.pop(SWITCH, None)
+                  if mode == "ON":
+                      env[SWITCH] = "1"
+                  path = source.with_name(mode + ".xctestrun")
+                  with path.open("xb") as stream:
+                      plistlib.dump(config, stream)
+                  paths[mode] = path
+              return paths
+
+
+          def control_attachment(mode, text, attachments):
+              started = re.findall(r"Test Case '-\[OOTDUITests\.SimulatorWalkthrough (test\w+)\]' started\.", text)
+              if started != ORDER:
+                  raise ValueError(f"Unexpected test order: {started}")
+              markers = [line for line in text.splitlines() if re.search(r"WALK\|.*\|interaction\|backup-card-control\|id=", line)]
+              manifest = json.loads((attachments / "manifest.json").read_bytes())
+              candidates = [(row["testIdentifier"].removesuffix("()"), entry)
+                            for row in manifest for entry in row["attachments"]
+                            if entry["suggestedHumanReadableName"].startswith(PREFIX)]
+              if mode == "OFF":
+                  if markers or candidates:
+                      raise ValueError("OFF produced a control marker or attachment")
+                  return None
+              if len(markers) != 1 or len(candidates) != 1:
+                  raise ValueError(f"ON expected one marker and attachment; got {len(markers)}, {len(candidates)}")
+              marker = re.search(r"WALK\|390\|[^|]+\|interaction\|backup-card-control\|id=([0-9a-f-]{36})\s*$", markers[0], re.I)
+              if not marker:
+                  raise ValueError("ON requires a 390-point marker and UUID")
+              run_id = UUID(marker[1])
+              identifier, entry = candidates[0]
+              name = entry["suggestedHumanReadableName"]
+              match = re.fullmatch(PREFIX + r"([0-9a-f-]{36})(?:[._-].*)?", name, re.I)
+              filename = entry["exportedFileName"]
+              path = attachments / filename
+              if (identifier.removeprefix("OOTDUITests/") != TARGET or not match or UUID(match[1]) != run_id
+                      or path.name != filename or path.is_symlink() or UUID(json.loads(path.read_bytes())["runID"]) != run_id):
+                  raise ValueError("ON result target, attachment or UUID mismatch")
+              return path
+
+
+          def capture_zips(data, folder):
+              seen = {}
+              errors = []
+              def note_error(error):
+                  errors.append(str(error))
+              for directory, _, names in os.walk(data, followlinks=False, onerror=note_error):
+                  for name in names:
+                      if not (name.startswith("OOTD-") and name.lower().endswith(".zip")):
+                          continue
+                      src = Path(directory) / name
+                      try:
+                          if src.is_symlink() or not src.is_file() or not src.resolve().is_relative_to(data):
+                              raise ValueError("Invalid original ZIP path")
+                          payload = src.read_bytes()
+                          digest = sha256(payload).hexdigest()
+                          if digest in seen:
+                              continue
+                          with ZipFile(BytesIO(payload)) as archive:
+                              for member in archive.infolist():
+                                  with archive.open(member) as stream:
+                                      while stream.read(1024 * 1024):
+                                          pass
+                              ids = [item["id"] for item in json.loads(archive.read("data.json"))["wardrobeItems"]]
+                          dest = folder / f"original-{digest}.zip"
+                          dest.write_bytes(payload)
+                          seen[digest] = ids
+                      except (OSError, ValueError, KeyError, TypeError, EOFError,
+                              BadZipFile, RuntimeError, zlib.error) as error:
+                          errors.append(f"{src}: {error}")
+              write(folder / "zip-scan.json", {"errors": errors, "distinctReadableZIPs": len(seen)})
+              if len(seen) != 1:
+                  raise ValueError(f"Expected one distinct original ZIP; found {len(seen)}")
+              digest, ids = next(iter(seen.items()))
+              if Counter(ids) != EXPECTED:
+                  raise ValueError("Original ZIP does not contain the exact nine unique IDs")
+              write(folder / "zip-verdict.json", {"archiveSHA256": digest, "IDs": ids, "scanComplete": not errors})
+              if errors:
+                  raise ValueError("ZIP scan incomplete; see zip-scan.json")
+
+
+          def status_from_bundle(result, folder):
+              process = run(["xcrun", "xcresulttool", "get", "test-results", "tests", "--path", str(result)])
+              (folder / "xcresult-tests.json").write_text(process.stdout)
+              def cases(items):
+                  for item in items:
+                      if item.get("nodeType") == "Test Case":
+                          yield item
+                      yield from cases(item.get("children", []))
+              rows = list(cases(json.loads(process.stdout)["testNodes"]))
+              labels = [row["nodeIdentifier"].removesuffix("()").removeprefix("OOTDUITests/") for row in rows]
+              if Counter(labels) != Counter(f"{SUITE}/{name}" for name in ORDER):
+                  raise ValueError("Result bundle does not contain exactly the original eight cases")
+              return dict(zip(labels, (row["result"] for row in rows)))
+
+
+          def round_trip(mode, config, media, folder):
+              folder.mkdir()
+              report = dict(testExitCode=None, testTimedOut=False, verifierExitCode=None, checks={}, errors={})
+              def attest(name, operation):
+                  try:
+                      report["checks"][name] = operation()
+                  except Exception as error:
+                      # A failed evidence or cleanup operation must not skip the others.
+                      report["errors"][name] = f"{type(error).__name__}: {error}"
+              device = None
+              recorder = None
+              recorder_exited_early = False
+              test_elapsed = None
+              result = folder / "walkthrough.xcresult"
+              attachments = folder / "attachments"
+              video = folder / "walkthrough.mp4"
+              log = folder / "walkthrough.log"
+              try:
+                  device = str(UUID(run(["xcrun", "simctl", "create", f"Backup-control-{mode}", MODEL, RUNTIME]).stdout.strip())).upper()
+                  (folder / "device-id.txt").write_text(device+"\n")
+                  run(["xcrun", "simctl", "boot", device], folder / "boot.log")
+                  run(["xcrun", "simctl", "bootstatus", device, "-b"], folder / "bootstatus.log")
+                  shot = folder / "device-screen.png"
+                  run(["xcrun", "simctl", "io", device, "screenshot", str(shot)])
+                  header = shot.read_bytes()[:24]
+                  if header[:8] != b"\x89PNG\r\n\x1a\n" or struct.unpack(">II", header[16:24]) != (1170, 2532):
+                      raise ValueError("Unexpected simulator resolution")
+                  run(["xcrun", "simctl", "addmedia", device, *map(str, media)], folder / "addmedia.log")
+                  with (folder / "recording.log").open("wb") as record:
+                      (folder / "video-start-epoch.txt").write_text(str(time.time())+"\n")
+                      recorder = subprocess.Popen(["xcrun", "simctl", "io", device, "recordVideo", "--codec=h264", str(video)],
+                                                  stdout=record, stderr=subprocess.STDOUT)
+                      time.sleep(2)
+                      if recorder.poll() is not None:
+                          raise ValueError("Screen recorder exited before XCTest")
+                      flags = [f"-only-testing:OOTDUITests/{SUITE}/{name}" for name in FILTERS]
+                      report["testExitCode"], test_elapsed, report["testTimedOut"] = timed_test(
+                          ["xcodebuild", "test-without-building", "-xctestrun", str(config), *flags,
+                           "-parallel-testing-enabled", "NO", "-destination", f"platform=iOS Simulator,id={device}",
+                           "-resultBundlePath", str(result)], log)
+                      if report["testTimedOut"]:
+                          report["errors"]["testTimeout"] = "xcodebuild exceeded its 1800-second limit"
+              except Exception as error:
+                  report["errors"]["testSetup"] = f"{type(error).__name__}: {error}"
+              try:
+                  if recorder is not None:
+                      recorder_exited_early = recorder.poll() is not None
+                      try:
+                          if recorder.poll() is None:
+                              recorder.send_signal(signal.SIGINT)
+                              recorder.wait(timeout=120)
+                      except (OSError, subprocess.TimeoutExpired) as error:
+                          report["errors"]["recorderStop"] = str(error)
+                          recorder.kill()
+                          try:
+                              recorder.wait(timeout=10)
+                          except subprocess.TimeoutExpired as stop_error:
+                              report["errors"]["recorderKill"] = str(stop_error)
+                  report.update(video_metrics(video, test_elapsed, recorder_exited_early, folder))
+                  if report["durationVerificationStatus"] == "failed":
+                      report["errors"]["recording"] = report["reason"]
+                  if device:
+                      def zips():
+                          devices = (Path.home() / "Library/Developer/CoreSimulator/Devices").resolve()
+                          data = devices / device / "data"
+                          if data.resolve() != data or not data.is_dir():
+                              raise ValueError("Invalid simulator data directory")
+                          capture_zips(data, folder)
+                      attest("originalZIP", zips)
+                  attest("xcresult", lambda: status_from_bundle(result, folder))
+                  attest("attachments", lambda: run(["xcrun", "xcresulttool", "export", "attachments", "--path",
+                                                      str(result), "--output-path", str(attachments)], folder / "attachment-export.log").returncode)
+                  def verify_control():
+                      attachment = control_attachment(mode, log.read_text(errors="replace"), attachments)
+                      if attachment:
+                          report["verifierExitCode"] = run([sys.executable, "scripts/verify-backup-card-control.py", str(attachment)],
+                                                            folder / "control-verifier.log", check=False).returncode
+                          if report["verifierExitCode"] != 0:
+                              raise ValueError("Control evidence rejected")
+                      return True
+                  attest("control", verify_control)
+                  if report["testExitCode"] is not None:
+                      (folder / "test-exit-code.txt").write_text(str(report["testExitCode"])+"\n")
+              except Exception as error:
+                  report["errors"]["collection"] = f"{type(error).__name__}: {error}"
+              finally:
+                  if device:
+                      attest("shutdown", lambda: run(["xcrun", "simctl", "shutdown", device], folder / "shutdown.log", check=False).returncode)
+                      attest("delete", lambda: run(["xcrun", "simctl", "delete", device], folder / "delete.log").returncode)
+              return report
+
+
+          def main(root, products):
+              originals = list(products.glob("*.xctestrun"))
+              if len(originals) != 1:
+                  raise ValueError("Expected one original xctestrun file")
+              configs = prepare_configs(originals[0])
+              media = sorted((root / "album-fixtures").glob("*.png"))
+              if len(media) != 24:
+                  raise ValueError("Expected 24 synthetic photos")
+              outcomes = {}
+              for mode in ("OFF", "ON"):
+                  folder = root / mode
+                  try:
+                      report = round_trip(mode, configs[mode], media, folder)
+                  except Exception as error:
+                      report = dict(testExitCode=None, testTimedOut=False, verifierExitCode=None, checks={},
+                                    errors={"round": f"{type(error).__name__}: {error}"})
+                  outcomes[mode] = report
+                  try:
+                      write(folder / "status.json", report)
+                  except OSError as error:
+                      report["errors"]["status"] = str(error)
+                      print(f"{mode} status: {error}", file=sys.stderr)
+              write(root / "status.json", outcomes)
+              return int(any(report["testExitCode"] != 0 or report["errors"]
+                             or any(value.lower() != "passed" for value in report["checks"].get("xcresult", {}).values())
+                             for report in outcomes.values()))
+
+          if __name__ == "__main__":
+              output = Path(os.environ["OUT"])
+              sys.exit(main(output, output / "build/Build/Products"))
+          PY
+      - name: Archive evidence from both rounds
+        timeout-minutes: 5
+        if: always()
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/ootd-control"
+          tar -czf "$RUNNER_TEMP/ootd-control.tar.gz" --exclude='./build' -C "$RUNNER_TEMP/ootd-control" .
+      - name: Upload control evidence
+        timeout-minutes: 15
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ootd-card-control
+          path: ${{ runner.temp }}/ootd-control.tar.gz
+          retention-days: 7
+          if-no-files-found: error
