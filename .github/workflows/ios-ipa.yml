@@ -1,0 +1,1215 @@
+name: OOTD iOS IPA
+on:
+  workflow_dispatch:
+    inputs:
+      scope:
+        description: "Run full acceptance and package, or select a test scope"
+        required: true
+        type: choice
+        default: all
+        options: [all, unit, ipa, ui1, ui2, ui2a, ui2b, ui3, ui4, ui6, walk390, walk390a, walk390b, walk375, jumpsuit, retryhold, ui5, album, proof]
+  push:
+    tags: ['v*']
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.scope == 'ipa' && 'all' || inputs.scope || 'all' }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  unit:
+    outputs:
+      evidence: ${{ steps.unit-counts.outputs.evidence }}
+      skipped: ${{ steps.unit-counts.outputs.skipped }}
+      verified_private_skip: ${{ steps.unit-counts.outputs.verified_private_skip }}
+    runs-on: macos-15
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: ios
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: 生成工程
+        run: |
+          brew install xcodegen
+          xcodegen generate
+      - name: 选择 iPhone 模拟器
+        id: simulator
+        run: |
+          device=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devices = [d for runtime, rows in json.load(sys.stdin)["devices"].items()
+                     if ".iOS-" in runtime and int(runtime.split(".iOS-")[1].split("-")[0]) >= 17
+                     for d in rows if d["name"].startswith("iPhone")]
+          print(next((d for d in devices if d["name"] == "iPhone 16"), devices[-1])["udid"])')
+          echo "device=$device" >> "$GITHUB_OUTPUT"
+      - name: 构建共享模拟器测试产物
+        run: |
+          xcodebuild build-for-testing -project OOTD.xcodeproj -scheme OOTD -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath build/shared
+          xcodebuild -version > build/shared/Build/Products/xcode-version.txt
+          uname -m > build/shared/Build/Products/runner-arch.txt
+      - name: 运行模拟器单元测试
+        env:
+          SIM_SHOTS_DIR: ${{ github.workspace }}/ios/build/sim-shots
+          SIM_DEVICE: ${{ steps.simulator.outputs.device }}
+        run: |
+          mkdir -p build
+          configs=(build/shared/Build/Products/*.xctestrun)
+          [[ ${#configs[@]} == 1 && -f "${configs[0]}" ]]
+          xcodebuild test-without-building -xctestrun "${configs[0]}" -only-testing:OOTDTests \
+            -destination "platform=iOS Simulator,id=$SIM_DEVICE" \
+            -resultBundlePath build/unit.xcresult 2>&1 | tee build/unit.log
+      - name: 核对单测计数
+        id: unit-counts
+        env:
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          xcrun xcresulttool get test-results summary --path build/unit.xcresult > build/unit-summary.json
+          python3 scripts/verify-unit.py unit
+      - name: 校验 8 屏真图断言
+        env:
+          SIM_SHOTS_DIR: ${{ github.workspace }}/ios/build/sim-shots
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, struct
+          expected = [
+              "01-looks", "02-look-detail", "03-wardrobe-all", "04-wardrobe-trip-result",
+              "05-wardrobe-needs", "06-wardrobe-declutter", "07-settings-ai", "08-trash",
+          ]
+          root = pathlib.Path(os.environ["SIM_SHOTS_DIR"])
+          actual = sorted(p.stem for p in root.glob("*.png"))
+          assert actual == expected, f"expected 8 screens {expected}, got {actual}"
+          for name in expected:
+              data = (root / f"{name}.png").read_bytes()
+              assert data[:8] == b"\x89PNG\r\n\x1a\n", f"{name}: not a PNG"
+              width, height = struct.unpack(">II", data[16:24])
+              assert (width, height) == (1170, 2532), f"{name}: {width}x{height} != 1170x2532"
+              # 07 设置页为纯文字/控件（无照片），PNG 体积天然较小：按 20KB 兜底，其余屏 40KB。
+              minimum = 20000 if name == "07-settings-ai" else 40000
+              assert len(data) > minimum, f"{name}: file too small ({len(data)} bytes)"
+          print("8 screens verified: " + ", ".join(expected))
+          PY
+      - name: 上传 8 屏模拟器真图
+        uses: actions/upload-artifact@v4
+        with:
+          name: ootd-v23-sim-shots
+          path: ios/build/sim-shots/*.png
+          if-no-files-found: error
+          retention-days: 14
+      - name: 打包共享测试产物
+        if: ${{ inputs.scope != 'unit' && inputs.scope != 'proof' && inputs.scope != 'retryhold' }}
+        run: |
+          tar -czf build/shared-tests.tar.gz -C build/shared/Build Products
+          du -h build/shared-tests.tar.gz
+      - uses: actions/upload-artifact@v4
+        if: ${{ inputs.scope != 'unit' && inputs.scope != 'proof' && inputs.scope != 'retryhold' }}
+        with:
+          name: ootd-shared-tests
+          path: ios/build/shared-tests.tar.gz
+          if-no-files-found: error
+          retention-days: 3
+      - name: 保存单测结果与日志
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ootd-unit
+          path: |
+            ios/build/unit.xcresult/
+            ios/build/unit.log
+            ios/build/unit-summary.json
+          if-no-files-found: warn
+          retention-days: 7
+
+  ui:
+    needs: unit
+    if: ${{ github.event_name == 'workflow_dispatch' && contains(fromJSON('["ui1","ui2","ui2a","ui2b","ui3","ui4","ui5","ui6","proof"]'), inputs.scope) }}
+    name: UI group ${{ matrix.shard }}
+    runs-on: macos-15
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(inputs.scope == 'ui5' && '{"include":[{"shard":"5a-390","model":"iPhone 16e","cases":"testIngestFormStaysPutWhenPreviewLoads testIngestLayerTapDuringPreviewLoad testIngestFormStaysPutWhenPreviewFails testIngestPreviewBoxKeepsSize testLargeBatchRetryFailureKeepsPhotoTwo testLargeBatchRetrySuccessKeepsPhotoTwo testTripPickSubmitHeight testTripListEndsRightAboveBottomBar"},{"shard":"5b-390","model":"iPhone 16e","cases":"testListEndGapsRegularSizes testListEndGapsAccessibility1 testListEndGapsAccessibility3 testListEndGapsAccessibility5 testListEndGapsAfterLiveSizeChange"},{"shard":"5a-375","model":"iPhone SE (3rd generation)","cases":"testIngestFormStaysPutWhenPreviewLoads testIngestLayerTapDuringPreviewLoad testIngestFormStaysPutWhenPreviewFails testIngestPreviewBoxKeepsSize testLargeBatchRetryFailureKeepsPhotoTwo testLargeBatchRetrySuccessKeepsPhotoTwo testTripPickSubmitHeight testTripListEndsRightAboveBottomBar"},{"shard":"5b-375","model":"iPhone SE (3rd generation)","cases":"testListEndGapsRegularSizes testListEndGapsAccessibility1 testListEndGapsAccessibility3 testListEndGapsAccessibility5 testListEndGapsAfterLiveSizeChange"}]}' || inputs.scope == 'proof' && '{"include":[{"shard":"proof","model":"iPhone 16e","mutate":true,"cases":"testTripPickSubmitHeight testTripListEndsRightAboveBottomBar"}]}' || inputs.scope == 'ui1' && '{"include":[{"shard":1,"cases":"testS5CS2CMultiCropControlsAndSave testBatchRetryKeepsVisiblePhotoTwoRow testU2WardrobeAddDestinationTrimAndFailure testU13SecondPieceSaveFailureThenRetry testMixedImportEmptyBoxesRetryAndSave testU6PhotoDeleteMulti testS2ALookZoomKeepsForm testU15PhotoDeleteRetryNoCandidateAndFallbackToMultiSelect testD06CloseDisabledDuringRecognitionThenAbandonFailure testS1CSplitFailureAndRetry testU7TripSelectedLooks testD04DiscardBatchItemsWithSecondDisabled testS1BRetryRecognizesAndS5AConfirmsPrefill testU14LowConfidencePhotoDeleteAndMultiSelectRetention"}]}' || inputs.scope == 'ui2' && '{"include":[{"shard":"2a","cases":"testS3SaveRepresentativeStylesAndOpenItemDetails testFivePhotosScrollBothWaysWithoutSnapBack testU9ZoomSingleTapDismiss testS3StyleMenusForAllSevenLayers testBatchDeleteManualRetryAndDeduplicate testU12SplitReopenReRecognizesAndKeepsEdits testS4S5BSingleAndBatchWardrobeSaves"},{"shard":"2b","cases":"testU4MultiDeleteConfirmList testU5TrashRestorePurgeAndEmpty testU10AISwitchesInSettings testU8TripTendenciesAndThemeColor testS1ARetryDialogCancelAndAbandon testS4BatchLookSaveClosesWithBothCovers"}]}' || inputs.scope == 'ui2a' && '{"include":[{"shard":"2a","cases":"testS3SaveRepresentativeStylesAndOpenItemDetails testFivePhotosScrollBothWaysWithoutSnapBack testU9ZoomSingleTapDismiss testS3StyleMenusForAllSevenLayers testBatchDeleteManualRetryAndDeduplicate testU12SplitReopenReRecognizesAndKeepsEdits testS4S5BSingleAndBatchWardrobeSaves"}]}' || inputs.scope == 'ui2b' && '{"include":[{"shard":"2b","cases":"testU4MultiDeleteConfirmList testU5TrashRestorePurgeAndEmpty testU10AISwitchesInSettings testU8TripTendenciesAndThemeColor testS1ARetryDialogCancelAndAbandon testS4BatchLookSaveClosesWithBothCovers"}]}' || inputs.scope == 'ui3' && '{"include":[{"shard":3,"cases":"testU3MultiFlatAndSplitFromLook testSplitCountShortageAndLimit testD08CancelLookEditorAfterSeasonAndSlotChanges testS2BSingleAndBatchZoomUseTheirOwnOriginals testD10CancelThreeBatchEditorsAndDeletion testMixedImportSaveRestAndTurnOffSplit testU11ManualDraftReadback testD05DiscardSplitAfterAddingRemovingAndEditingCrop testS4S7LookSaveClosesAndListAndDetailShowClearImages testD09CancelWardrobeEditorRestoresLayersStyleAndColor testD01DiscardSingleLookAfterCancelPreservesEdits testD02DiscardBatchLooksAfterEditingSecond testU1InspirationAddDestinationAndLine testD03DiscardSingleItemAfterEditing"}]}' || inputs.scope == 'ui4' && '{"include":[{"shard":4,"cases":"testBatchMoreReturnsToSameRowAfterRetry testRetryDuringCandidatePanAndStationaryHold testRetryWhileReturningToTopKeepsFirstPhotoInPlace testBatchDeleteMaximumType testMixedImportMaximumType testBatchRetryOmissionLineKeepsPhotoTwoRow testTripBoardSaveClearsBottomBar testListsEndAboveBottomBar testDeclutterEmptyAndKeptManagement testTripPickAfterLeavingWithoutPlan"}]}' || inputs.scope == 'ui6' && '{"include":[{"shard":6,"cases":"testV24WardrobeSkipDuplicateKeepsPendingPhoto testV24WardrobeSkipDuplicateKeepsFailedPhotoForRetry testV24WardrobeEditInvalidatesDuplicateAndChecksAgain testV24WardrobeSameValueAndFocusedSaveKeepDuplicateDecision testV24WardrobeScrollsToSingleOffscreenDuplicate testV24WardrobeSkipOnlyOnePieceOfSplitPhoto testV24EnglishRefreshesBothHomeScreensAfterSettings testV24CloseWhileDuplicateCheckDoesNotSave testV24LookFocusedSaveAndSameValueKeepOneReminderUntilActualEdit testV24SaveFailurePreservesDuplicateChoice testV24DuplicateAllSkippedClosesInspirationUpload"}]}' || '{"include":[{"shard":1,"cases":"testS5CS2CMultiCropControlsAndSave testBatchRetryKeepsVisiblePhotoTwoRow testU2WardrobeAddDestinationTrimAndFailure testU13SecondPieceSaveFailureThenRetry testMixedImportEmptyBoxesRetryAndSave testU6PhotoDeleteMulti testS2ALookZoomKeepsForm testU15PhotoDeleteRetryNoCandidateAndFallbackToMultiSelect testD06CloseDisabledDuringRecognitionThenAbandonFailure testS1CSplitFailureAndRetry testU7TripSelectedLooks testD04DiscardBatchItemsWithSecondDisabled testS1BRetryRecognizesAndS5AConfirmsPrefill testU14LowConfidencePhotoDeleteAndMultiSelectRetention"},{"shard":"2a","cases":"testS3SaveRepresentativeStylesAndOpenItemDetails testFivePhotosScrollBothWaysWithoutSnapBack testU9ZoomSingleTapDismiss testS3StyleMenusForAllSevenLayers testBatchDeleteManualRetryAndDeduplicate testU12SplitReopenReRecognizesAndKeepsEdits testS4S5BSingleAndBatchWardrobeSaves"},{"shard":"2b","cases":"testU4MultiDeleteConfirmList testU5TrashRestorePurgeAndEmpty testU10AISwitchesInSettings testU8TripTendenciesAndThemeColor testS1ARetryDialogCancelAndAbandon testS4BatchLookSaveClosesWithBothCovers"},{"shard":3,"cases":"testU3MultiFlatAndSplitFromLook testSplitCountShortageAndLimit testD08CancelLookEditorAfterSeasonAndSlotChanges testS2BSingleAndBatchZoomUseTheirOwnOriginals testD10CancelThreeBatchEditorsAndDeletion testMixedImportSaveRestAndTurnOffSplit testU11ManualDraftReadback testD05DiscardSplitAfterAddingRemovingAndEditingCrop testS4S7LookSaveClosesAndListAndDetailShowClearImages testD09CancelWardrobeEditorRestoresLayersStyleAndColor testD01DiscardSingleLookAfterCancelPreservesEdits testD02DiscardBatchLooksAfterEditingSecond testU1InspirationAddDestinationAndLine testD03DiscardSingleItemAfterEditing"},{"shard":4,"cases":"testBatchMoreReturnsToSameRowAfterRetry testRetryDuringCandidatePanAndStationaryHold testRetryWhileReturningToTopKeepsFirstPhotoInPlace testBatchDeleteMaximumType testMixedImportMaximumType testBatchRetryOmissionLineKeepsPhotoTwoRow testTripBoardSaveClearsBottomBar testListsEndAboveBottomBar testDeclutterEmptyAndKeptManagement testTripPickAfterLeavingWithoutPlan"},{"shard":"5a-390","model":"iPhone 16e","cases":"testIngestFormStaysPutWhenPreviewLoads testIngestLayerTapDuringPreviewLoad testIngestFormStaysPutWhenPreviewFails testIngestPreviewBoxKeepsSize testLargeBatchRetryFailureKeepsPhotoTwo testLargeBatchRetrySuccessKeepsPhotoTwo testTripPickSubmitHeight testTripListEndsRightAboveBottomBar"},{"shard":"5b-390","model":"iPhone 16e","cases":"testListEndGapsRegularSizes testListEndGapsAccessibility1 testListEndGapsAccessibility3 testListEndGapsAccessibility5 testListEndGapsAfterLiveSizeChange"},{"shard":"5a-375","model":"iPhone SE (3rd generation)","cases":"testIngestFormStaysPutWhenPreviewLoads testIngestLayerTapDuringPreviewLoad testIngestFormStaysPutWhenPreviewFails testIngestPreviewBoxKeepsSize testLargeBatchRetryFailureKeepsPhotoTwo testLargeBatchRetrySuccessKeepsPhotoTwo testTripPickSubmitHeight testTripListEndsRightAboveBottomBar"},{"shard":"5b-375","model":"iPhone SE (3rd generation)","cases":"testListEndGapsRegularSizes testListEndGapsAccessibility1 testListEndGapsAccessibility3 testListEndGapsAccessibility5 testListEndGapsAfterLiveSizeChange"},{"shard":6,"cases":"testV24WardrobeSkipDuplicateKeepsPendingPhoto testV24WardrobeSkipDuplicateKeepsFailedPhotoForRetry testV24WardrobeEditInvalidatesDuplicateAndChecksAgain testV24WardrobeSameValueAndFocusedSaveKeepDuplicateDecision testV24WardrobeScrollsToSingleOffscreenDuplicate testV24WardrobeSkipOnlyOnePieceOfSplitPhoto testV24EnglishRefreshesBothHomeScreensAfterSettings testV24CloseWhileDuplicateCheckDoesNotSave testV24LookFocusedSaveAndSameValueKeepOneReminderUntilActualEdit testV24SaveFailurePreservesDuplicateChoice testV24DuplicateAllSkippedClosesInspirationUpload"}]}') }}
+    defaults:
+      run:
+        working-directory: ios
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        if: ${{ inputs.scope != 'proof' }}
+        with:
+          name: ootd-shared-tests
+          path: ios/build
+      - name: 解包并检查跨 runner 兼容性
+        if: ${{ inputs.scope != 'proof' }}
+        run: |
+          tar -xzf build/shared-tests.tar.gz -C build
+          diff -u build/Products/xcode-version.txt <(xcodebuild -version)
+          diff -u build/Products/runner-arch.txt <(uname -m)
+      - name: 生成工程
+        if: ${{ inputs.scope == 'proof' }}
+        run: |
+          command -v xcodegen >/dev/null || brew install xcodegen
+          xcodegen generate
+      - name: 临时改坏两处，证明补充用例抓得住（只在这台机器上改，本组应为红）
+        if: ${{ matrix.mutate }}
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          path = pathlib.Path("OOTD/Features/Wardrobe/TripView.swift")
+          text = path.read_text()
+          for old, new in [
+              ('                        .background(Color.ink)\n                        .target()\n',
+               '                        .background(Color.ink)\n'),
+              ('.padding(.bottom, 4).clearsTabBar()', '.padding(.bottom, 62).clearsTabBar()'),
+          ]:
+              assert text.count(old) == 1, old
+              text = text.replace(old, new)
+          path.write_text(text)
+          PY
+          git diff
+      - name: 运行并核对本组 UI 用例
+        env:
+          SCOPE: ${{ inputs.scope }}
+          TEST_CASES: ${{ matrix.cases }}
+          MODEL: ${{ matrix.model || 'iPhone 16' }}
+        run: &ui_run_0 |
+          mkdir -p build
+          device=$(xcrun simctl list devices available -j | python3 -c '
+          import json,os,sys
+          rows = [(r,d) for r, ds in json.load(sys.stdin)["devices"].items() if ".iOS-" in r for d in ds if d["name"]==os.environ["MODEL"]]
+          assert rows, os.environ["MODEL"] + " simulator unavailable"
+          print(min(rows,key=lambda a:("iOS-18-5" not in a[0],a[0]))[1]["udid"])')
+          if [[ "$MODEL" == "iPhone 16e" || "$MODEL" == "iPhone SE (3rd generation)" ]]; then
+            xcrun simctl boot "$device" || true
+            xcrun simctl bootstatus "$device" -b
+            xcrun simctl io "$device" screenshot build/acceptance-screen.png
+            python3 - <<'PY'
+          import json, os, pathlib, struct
+          model = os.environ["MODEL"]
+          width, pixels = {"iPhone 16e": (390, "1170x2532"), "iPhone SE (3rd generation)": (375, "750x1334")}[model]
+          data = pathlib.Path("build/acceptance-screen.png").read_bytes()
+          assert data.startswith(b"\x89PNG\r\n\x1a\n")
+          w, h = struct.unpack(">II", data[16:24])
+          assert f"{w}x{h}" == pixels
+          pathlib.Path("build/device.json").write_text(json.dumps({
+              "model": model, "logical_width_target": width, "expected_pixels": pixels, "measured_pixels": [w, h]
+          }))
+          PY
+          fi
+          printf '%s\n' "$TEST_CASES" | tr ' ' '\n' > build/expected-ui-cases.txt
+          flags=()
+          while IFS= read -r test; do
+            [[ "$test" =~ ^test[A-Za-z0-9]+$ ]]
+            flags+=("-only-testing:OOTDUITests/AcceptanceTests/$test")
+          done < build/expected-ui-cases.txt
+          # 用例运行中要切换系统字号时把字号写进这个文件，切好后由这里删掉。
+          rm -f /tmp/ootd-content-size
+          ( while sleep 0.3; do
+              if [[ -s /tmp/ootd-content-size ]] && xcrun simctl ui "$device" content_size "$(cat /tmp/ootd-content-size)"; then
+                rm -f /tmp/ootd-content-size
+              fi
+            done ) &
+          sizer=$!
+          set +e
+          if [[ "$SCOPE" != proof ]]; then
+            configs=(build/Products/*.xctestrun)
+            [[ ${#configs[@]} == 1 && -f "${configs[0]}" ]] || exit 1
+            invocation=(test-without-building -xctestrun "${configs[0]}")
+          else
+            invocation=(test -project OOTD.xcodeproj -scheme OOTD -configuration Debug)
+          fi
+          xcodebuild "${invocation[@]}" \
+            "${flags[@]}" -parallel-testing-enabled NO \
+            -destination "platform=iOS Simulator,id=$device" \
+            -resultBundlePath build/acceptance-ui.xcresult 2>&1 | tee build/acceptance-ui.log
+          status=${PIPESTATUS[0]}
+          set -e
+          kill "$sizer" || true
+          python3 - <<'PY'
+          import collections,json,pathlib,re
+          root=pathlib.Path("build")
+          expected=set((root/"expected-ui-cases.txt").read_text().splitlines())
+          log=(root/"acceptance-ui.log").read_text(errors="replace")
+          cases=dict(re.findall(r"Test Case '-\[OOTDUITests\.AcceptanceTests (test\w+)\]' (passed|failed|skipped) \(",log))
+          result={"expected":sorted(expected),"cases":cases,"counts":dict(collections.Counter(cases.values())),
+                  "missing":sorted(expected-cases.keys()),"unexpected":sorted(cases.keys()-expected)}
+          (root/"group-summary.json").write_text(json.dumps(result,indent=2))
+          print(json.dumps(result))
+          assert not result["missing"] and not result["unexpected"], "UI shard did not execute all assigned tests"
+          assert "skipped" not in cases.values(), "assigned UI tests were skipped"
+          actual = re.findall(r"Test Case '-\[OOTDUITests\.(\w+) (test\w+)\]' (passed|failed|skipped) \(", log)
+          assert collections.Counter(actual) == collections.Counter(("AcceptanceTests", n, "passed") for n in expected), actual
+          PY
+          exit "$status"
+      - name: 导出验收截图
+        if: ${{ !cancelled() }}
+        run: &ui_run_1 |
+          if [[ -d build/acceptance-ui.xcresult ]]; then
+            xcrun xcresulttool export attachments --path build/acceptance-ui.xcresult --output-path build/acceptance-attachments
+            python3 scripts/export-acceptance-shots.py build/acceptance-attachments build/acceptance-shots
+          fi
+      - name: 上传 UI 验收证据
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ootd-ui-group-${{ matrix.shard }}
+          path: |
+            ios/build/acceptance-shots/
+            ios/build/acceptance-ui.xcresult/
+            ios/build/acceptance-ui.log
+            ios/build/device.json
+            ios/build/expected-ui-cases.txt
+            ios/build/group-summary.json
+          if-no-files-found: warn
+          retention-days: 7
+
+  jumpsuit:
+    needs: [unit, grouped]
+    if: ${{ !cancelled() && needs.unit.result == 'success' && (inputs.scope == 'jumpsuit' || needs.grouped.result == 'success' || needs.grouped.result == 'failure') }}
+    name: Jumpsuit UI walkthrough
+    runs-on: macos-15
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: ios
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: ootd-shared-tests
+          path: ios/build
+      - name: 解包并检查跨 runner 兼容性
+        run: |
+          tar -xzf build/shared-tests.tar.gz -C build
+          diff -u build/Products/xcode-version.txt <(xcodebuild -version)
+          diff -u build/Products/runner-arch.txt <(uname -m)
+      - name: 准备模拟器和工程
+        run: |
+          mkdir -p build/jumpsuit
+          device=$(xcrun simctl list devices available -j | python3 -c '
+          import json,sys
+          rows=[(r,d) for r,ds in json.load(sys.stdin)["devices"].items() if ".iOS-" in r for d in ds if d["name"]=="iPhone 16e"]
+          assert rows, "iPhone 16e simulator unavailable"
+          print(min(rows,key=lambda a:("iOS-18-5" not in a[0],a[0]))[1]["udid"])')
+          echo "JUMPSUIT_DEVICE=$device" >> "$GITHUB_ENV"
+          xcrun simctl boot "$device" || true
+          xcrun simctl bootstatus "$device" -b
+      - name: 运行两条 UI 场景并录屏
+        run: |
+          xcrun simctl io "$JUMPSUIT_DEVICE" recordVideo --codec=h264 build/jumpsuit/walkthrough.mp4 > build/jumpsuit/recording.log 2>&1 &
+          recorder=$!
+          stop_recording() { kill -INT "$recorder" 2>/dev/null || true; wait "$recorder" || true; }
+          trap stop_recording EXIT
+          configs=(build/Products/*.xctestrun)
+          [[ ${#configs[@]} == 1 && -f "${configs[0]}" ]] || exit 1
+          xcodebuild test-without-building -xctestrun "${configs[0]}" \
+            -only-testing:OOTDUITests/JumpsuitWalkthroughTests -parallel-testing-enabled NO \
+            -destination "platform=iOS Simulator,id=$JUMPSUIT_DEVICE" \
+            -resultBundlePath build/jumpsuit/walkthrough.xcresult 2>&1 | tee build/jumpsuit/walkthrough.log
+      - name: 核对两条连体衣场景均通过
+        run: |
+          python3 - <<'PY'
+          import collections, pathlib, re
+          log = pathlib.Path("build/jumpsuit/walkthrough.log").read_text(errors="replace")
+          cases = re.findall(r"Test Case '-\[OOTDUITests\.(\w+) (test\w+)\]' (passed|failed|skipped) \(", log)
+          expected = [("JumpsuitWalkthroughTests", name) for name in ("testLookJumpsuitRemoveVestAndReopen", "testMultiSplitRemoveResizeAndReopen")]
+          counts = collections.Counter((suite, name, result) for suite, name, result in cases)
+          assert counts == collections.Counter((suite, name, "passed") for suite, name in expected), counts
+          PY
+      - name: 导出截图
+        if: ${{ !cancelled() }}
+        run: |
+          if [[ -d build/jumpsuit/walkthrough.xcresult ]]; then
+            xcrun xcresulttool export attachments --path build/jumpsuit/walkthrough.xcresult --output-path build/jumpsuit/attachments
+          fi
+      - name: 上传模拟器证据
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ootd-jumpsuit-walkthrough
+          path: ios/build/jumpsuit/
+          if-no-files-found: warn
+          retention-days: 7
+
+  walkthrough:
+    needs: unit
+    if: ${{ !cancelled() && needs.unit.result == 'success' && contains(fromJSON('["walk390","walk390a","walk390b","walk375","album"]'), inputs.scope) }}
+    name: Walkthrough ${{ matrix.width }}pt ${{ matrix.part }}
+    runs-on: macos-15
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(inputs.scope == 'walk390' && '{"include":[{"width":390,"model":"iPhone 16e","pixels":"1170x2532","part":"a","bottom":1,"cases":"testDeleteStates testFivePhotoEvidence testRetryAnchorEvidence testSplitBoundsEvidence testNoCandidatesEvidence testTripBoardsAndAlbum testLongListsEvidence testTripControlsEvidence"},{"width":390,"model":"iPhone 16e","pixels":"1170x2532","part":"b","bottom":0,"cases":"testImportStates testImportExitAndAlbum testLargeText testNativePhotoPickerEvidence testSingleFailureEvidence testImportMultiRecheckEvidence testImportRecheckSingleEvidence testBackupRoundTripEvidence"}]}' || inputs.scope == 'walk390a' && '{"include":[{"width":390,"model":"iPhone 16e","pixels":"1170x2532","part":"a","bottom":1,"cases":"testDeleteStates testFivePhotoEvidence testRetryAnchorEvidence testSplitBoundsEvidence testNoCandidatesEvidence testTripBoardsAndAlbum testLongListsEvidence testTripControlsEvidence"}]}' || inputs.scope == 'walk390b' && '{"include":[{"width":390,"model":"iPhone 16e","pixels":"1170x2532","part":"b","bottom":0,"cases":"testImportStates testImportExitAndAlbum testLargeText testNativePhotoPickerEvidence testSingleFailureEvidence testImportMultiRecheckEvidence testImportRecheckSingleEvidence testBackupRoundTripEvidence"}]}' || inputs.scope == 'walk375' && '{"include":[{"width":375,"model":"iPhone SE (3rd generation)","pixels":"750x1334","part":"a","bottom":1,"cases":"testDeleteStates testFivePhotoEvidence testRetryAnchorEvidence testSplitBoundsEvidence testNoCandidatesEvidence testTripBoardsAndAlbum testLongListsEvidence testTripControlsEvidence"},{"width":375,"model":"iPhone SE (3rd generation)","pixels":"750x1334","part":"b","bottom":0,"cases":"testImportStates testImportExitAndAlbum testLargeText testNativePhotoPickerEvidence testSingleFailureEvidence testImportMultiRecheckEvidence testImportRecheckSingleEvidence testBackupRoundTripEvidence testTripFeedbackEvidence"}]}' || inputs.scope == 'album' && '{"include":[{"width":390,"model":"iPhone 16e","pixels":"1170x2532","part":"album-1","bottom":0,"cases":"testTripBoardsAndAlbum"},{"width":375,"model":"iPhone SE (3rd generation)","pixels":"750x1334","part":"album-1","bottom":0,"cases":"testTripBoardsAndAlbum"},{"width":390,"model":"iPhone 16e","pixels":"1170x2532","part":"album-2","bottom":0,"cases":"testTripBoardsAndAlbum"},{"width":375,"model":"iPhone SE (3rd generation)","pixels":"750x1334","part":"album-2","bottom":0,"cases":"testTripBoardsAndAlbum"},{"width":390,"model":"iPhone 16e","pixels":"1170x2532","part":"album-3","bottom":0,"cases":"testTripBoardsAndAlbum"},{"width":375,"model":"iPhone SE (3rd generation)","pixels":"750x1334","part":"album-3","bottom":0,"cases":"testTripBoardsAndAlbum"}]}' || '{"include":[{"width":390,"model":"iPhone 16e","pixels":"1170x2532","part":"a","bottom":1,"cases":"testDeleteStates testFivePhotoEvidence testRetryAnchorEvidence testSplitBoundsEvidence testNoCandidatesEvidence testTripBoardsAndAlbum testLongListsEvidence testTripControlsEvidence"},{"width":390,"model":"iPhone 16e","pixels":"1170x2532","part":"b","bottom":0,"cases":"testImportStates testImportExitAndAlbum testLargeText testNativePhotoPickerEvidence testSingleFailureEvidence testImportMultiRecheckEvidence testImportRecheckSingleEvidence testBackupRoundTripEvidence"},{"width":375,"model":"iPhone SE (3rd generation)","pixels":"750x1334","part":"a","bottom":1,"cases":"testDeleteStates testFivePhotoEvidence testRetryAnchorEvidence testSplitBoundsEvidence testNoCandidatesEvidence testTripBoardsAndAlbum testLongListsEvidence testTripControlsEvidence"},{"width":375,"model":"iPhone SE (3rd generation)","pixels":"750x1334","part":"b","bottom":0,"cases":"testImportStates testImportExitAndAlbum testLargeText testNativePhotoPickerEvidence testSingleFailureEvidence testImportMultiRecheckEvidence testImportRecheckSingleEvidence testBackupRoundTripEvidence testTripFeedbackEvidence"}]}') }}
+    defaults:
+      run:
+        working-directory: ios
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: ootd-shared-tests
+          path: ios/build
+      - name: 解包并检查跨 runner 兼容性
+        run: |
+          tar -xzf build/shared-tests.tar.gz -C build
+          diff -u build/Products/xcode-version.txt <(xcodebuild -version)
+          diff -u build/Products/runner-arch.txt <(uname -m)
+      - name: 选择真实模拟器并记录实际分辨率
+        env:
+          MODEL: ${{ matrix.model }}
+          WIDTH: ${{ matrix.width }}
+          PIXELS: ${{ matrix.pixels }}
+        run: &walk_run_0 |
+          mkdir -p build/walkthrough
+          xcrun simctl list devices available -j > build/walkthrough/devices.json
+          device=$(python3 - <<'PY'
+          import json,os,pathlib
+          root=pathlib.Path("build/walkthrough")
+          rows=[(r,d) for r,ds in json.loads((root/"devices.json").read_text())["devices"].items()
+                if ".iOS-" in r for d in ds if d["name"]==os.environ["MODEL"]]
+          assert rows, f"{os.environ['MODEL']} simulator unavailable"
+          runtime,device=min(rows,key=lambda a:("iOS-18-5" not in a[0],a[0]))
+          (root/"device.json").write_text(json.dumps({"model":device["name"],"udid":device["udid"],
+              "runtime":runtime,"logical_width_target":int(os.environ["WIDTH"]),"expected_pixels":os.environ["PIXELS"]},indent=2))
+          print(device["udid"])
+          PY
+          )
+          echo "WALK_DEVICE=$device" >> "$GITHUB_ENV"
+          xcrun simctl boot "$device" || true
+          xcrun simctl bootstatus "$device" -b
+          xcrun simctl io "$device" screenshot build/walkthrough/device-screen.png
+          python3 - <<'PY'
+          import json,os,pathlib,struct
+          root=pathlib.Path("build/walkthrough")
+          data=(root/"device-screen.png").read_bytes()
+          assert data.startswith(b"\x89PNG\r\n\x1a\n")
+          w,h=struct.unpack(">II",data[16:24])
+          meta=json.loads((root/"device.json").read_text())
+          meta["measured_pixels"]=[w,h]
+          (root/"device.json").write_text(json.dumps(meta,indent=2))
+          print(meta)
+          assert f"{w}x{h}"==os.environ["PIXELS"], "Unexpected simulator resolution"
+          PY
+      - name: 运行模拟数据走查
+        env:
+          WALK_CASES: ${{ matrix.cases }}
+          RUN_BOTTOM: ${{ matrix.bottom }}
+        run: &walk_run_1 |
+          python3 - <<'PY'
+          import pathlib, struct, zlib
+          root = pathlib.Path("build/walkthrough/album-fixtures")
+          root.mkdir(parents=True, exist_ok=True)
+          def chunk(tag, content):
+              return struct.pack(">I",len(content)) + tag + content + struct.pack(">I",zlib.crc32(tag+content))
+          for index in range(24):
+              width, height = 160, 200
+              color = bytes((72 + 7*index, (37*index)%255, (97+9*index)%255))
+              image = b"\x89PNG\r\n\x1a\n"
+              image += chunk(b"IHDR", struct.pack(">IIBBBBB",width,height,8,2,0,0,0))
+              image += chunk(b"IDAT", zlib.compress((b"\x00" + color*width)*height))
+              image += chunk(b"IEND", b"")
+              (root/f"synthetic-{index:02d}.png").write_bytes(image)
+          PY
+          xcrun simctl addmedia "$WALK_DEVICE" build/walkthrough/album-fixtures/*.png
+          python3 -c 'import time; print(time.time())' > build/walkthrough/video-start-epoch.txt
+          xcrun simctl io "$WALK_DEVICE" recordVideo --codec=h264 build/walkthrough/walkthrough.mp4 > build/walkthrough/recording.log 2>&1 &
+          recorder=$!
+          stop_recording() {
+            kill -INT "$recorder" 2>/dev/null || true
+            wait "$recorder" || true
+          }
+          trap stop_recording EXIT
+          flags=()
+          for test in $WALK_CASES; do flags+=("-only-testing:OOTDUITests/SimulatorWalkthrough/$test"); done
+          if [[ "$RUN_BOTTOM" == "1" ]]; then
+            flags+=("-only-testing:OOTDUITests/AcceptanceTests/testTripBoardSaveClearsBottomBar")
+            flags+=("-only-testing:OOTDUITests/AcceptanceTests/testListsEndAboveBottomBar")
+          fi
+          configs=(build/Products/*.xctestrun)
+          [[ ${#configs[@]} == 1 && -f "${configs[0]}" ]] || exit 1
+          xcodebuild test-without-building -xctestrun "${configs[0]}" \
+            "${flags[@]}" -parallel-testing-enabled NO \
+            -destination "platform=iOS Simulator,id=$WALK_DEVICE" \
+            -resultBundlePath build/walkthrough/walkthrough.xcresult 2>&1 | tee build/walkthrough/walkthrough.log
+      - name: 核对走查用例均通过
+        env:
+          WALK_CASES: ${{ matrix.cases }}
+          RUN_BOTTOM: ${{ matrix.bottom }}
+        run: &walk_run_2 |
+          python3 - <<'PY'
+          import collections, os, pathlib, re
+          log = pathlib.Path("build/walkthrough/walkthrough.log").read_text(errors="replace")
+          cases = re.findall(r"Test Case '-\[OOTDUITests\.(\w+) (test\w+)\]' (passed|failed|skipped) \(", log)
+          expected = [("SimulatorWalkthrough", name) for name in os.environ["WALK_CASES"].split()]
+          if os.environ["RUN_BOTTOM"] == "1":
+              expected.extend(("AcceptanceTests", name) for name in ("testTripBoardSaveClearsBottomBar", "testListsEndAboveBottomBar"))
+          counts = collections.Counter((suite, name, result) for suite, name, result in cases)
+          assert counts == collections.Counter((suite, name, "passed") for suite, name in expected), counts
+          PY
+      - name: 核对 375/390 底栏留白 UI 用例
+        if: ${{ !cancelled() && matrix.bottom }}
+        run: &walk_run_3 |
+          python3 - <<'PY'
+          import json,pathlib,re
+          log=pathlib.Path("build/walkthrough/walkthrough.log").read_text(errors="replace")
+          expected=["testTripBoardSaveClearsBottomBar","testListsEndAboveBottomBar"]
+          cases=dict(re.findall(r"Test Case '-\[OOTDUITests\.AcceptanceTests (test\w+)\]' (passed|failed|skipped) \(", log))
+          result={"expected":expected,"cases":{k:cases.get(k) for k in expected},
+                  "missing":[k for k in expected if k not in cases],
+                  "passed":all(cases.get(k)=="passed" for k in expected)}
+          pathlib.Path("build/walkthrough/bottom-summary.json").write_text(json.dumps(result,indent=2))
+          print(json.dumps(result))
+          assert result["passed"], result
+          PY
+      - name: 导出真实状态与交互记录
+        if: ${{ !cancelled() }}
+        run: &walk_run_4 |
+          root=build/walkthrough
+          if [[ ! -d "$root/walkthrough.xcresult" ]]; then exit 0; fi
+          xcrun xcresulttool export attachments --path "$root/walkthrough.xcresult" --output-path "$root/export"
+          python3 - <<'PY'
+          import json,pathlib,re,shutil,struct
+          root=pathlib.Path("build/walkthrough")
+          exported=root/"export"
+          target=root/"states"
+          target.mkdir(exist_ok=True)
+          states={}
+          for test in json.loads((exported/"manifest.json").read_text()):
+              for a in test["attachments"]:
+                  name=a["suggestedHumanReadableName"]
+                  m=re.match(r"walk-((?:large-)?[ab]\d\d(?:-[a-z-]+)?)(?=[_0-9.]|-[0-9]|$)",name)
+                  source=exported/a["exportedFileName"]
+                  if not m or source.suffix.lower()!=".png": continue
+                  state=m[1]
+                  dest=target/(state+".png")
+                  assert not dest.exists(), f"Duplicate screenshot: {state}"
+                  shutil.copyfile(source,dest)
+                  states[state]=list(struct.unpack(">II",dest.read_bytes()[16:24]))
+          (root/"states.json").write_text(json.dumps(states,indent=2))
+          log=(root/"walkthrough.log").read_text(errors="replace")
+          (root/"interactions.txt").write_text("\n".join(l for l in log.splitlines() if "WALK|" in l))
+          print(json.dumps(states))
+          PY
+      - name: 收集相册导出图与备份文件
+        if: ${{ !cancelled() }}
+        run: &walk_run_5 |
+          python3 - "$HOME/Library/Developer/CoreSimulator/Devices/$WALK_DEVICE/data" <<'PY'
+          import hashlib, json, pathlib, shutil, struct, sys
+          simdata = pathlib.Path(sys.argv[1])
+          root = pathlib.Path("build/walkthrough")
+          exports = root / "exports"
+          backups = root / "backup-files"
+          exports.mkdir(parents=True, exist_ok=True)
+          backups.mkdir(parents=True, exist_ok=True)
+          dcim = simdata / "Media" / "DCIM"
+          flatlays = []
+          if dcim.exists():
+              for path in dcim.rglob("*"):
+                  if not path.is_file():
+                      continue
+                  data = path.read_bytes()
+                  if data[:8] != b"\x89PNG\r\n\x1a\n":
+                      continue
+                  w, h = struct.unpack(">II", data[16:24])
+                  if w != 1280:
+                      continue
+                  flatlays.append((path.stat().st_mtime, path, w, h, len(data), hashlib.sha256(data).hexdigest()))
+          flatlays.sort(key=lambda x: x[0])
+          meta = []
+          for idx, (_, path, w, h, size, sha) in enumerate(flatlays, 1):
+              dest = exports / f"flatlay-{idx:02d}.png"
+              shutil.copyfile(path, dest)
+              meta.append({"file": dest.name, "width": w, "height": h, "bytes": size, "sha256": sha})
+          (exports / "exports.json").write_text(json.dumps(meta, indent=2))
+          zips = []
+          if simdata.exists():
+              for path in simdata.rglob("OOTD-*.zip"):
+                  if not path.is_file():
+                      continue
+                  dest = backups / path.name
+                  if dest.exists():
+                      dest = backups / (path.stem + "-" + hashlib.sha256(str(path).encode()).hexdigest()[:8] + path.suffix)
+                  shutil.copyfile(path, dest)
+                  zips.append({"file": dest.name, "bytes": dest.stat().st_size,
+                               "sha256": hashlib.sha256(dest.read_bytes()).hexdigest()})
+          (backups / "backup-files.json").write_text(json.dumps(zips, indent=2))
+          print("flatlays", json.dumps(meta))
+          print("backups", json.dumps(zips))
+          PY
+      - name: 上传双宽度走查证据
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ootd-walkthrough-${{ matrix.width }}-${{ matrix.part }}
+          path: |
+            ios/build/walkthrough/device.json
+            ios/build/walkthrough/walkthrough.log
+            ios/build/walkthrough/walkthrough.xcresult/
+            ios/build/walkthrough/states/
+            ios/build/walkthrough/states.json
+            ios/build/walkthrough/interactions.txt
+            ios/build/walkthrough/walkthrough.mp4
+            ios/build/walkthrough/video-start-epoch.txt
+            ios/build/walkthrough/recording.log
+            ios/build/walkthrough/bottom-summary.json
+            ios/build/walkthrough/exports/
+            ios/build/walkthrough/backup-files/
+          if-no-files-found: warn
+          retention-days: 7
+
+  grouped:
+    needs: unit
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.scope == 'all' || inputs.scope == 'ipa' }}
+    name: Mac acceptance lane ${{ matrix.lane }}
+    runs-on: macos-15
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lane: 1
+            group1: &lane1_group1 '{"shard":1,"cases":"testS5CS2CMultiCropControlsAndSave testBatchRetryKeepsVisiblePhotoTwoRow testU2WardrobeAddDestinationTrimAndFailure testU13SecondPieceSaveFailureThenRetry testMixedImportEmptyBoxesRetryAndSave testU6PhotoDeleteMulti testS2ALookZoomKeepsForm testU15PhotoDeleteRetryNoCandidateAndFallbackToMultiSelect testD06CloseDisabledDuringRecognitionThenAbandonFailure testS1CSplitFailureAndRetry testU7TripSelectedLooks testD04DiscardBatchItemsWithSecondDisabled testS1BRetryRecognizesAndS5AConfirmsPrefill testU14LowConfidencePhotoDeleteAndMultiSelectRetention","kind":"ui","artifact":"ootd-ui-group-1","model":"iPhone 16"}'
+            group2: &lane1_group2 '{"shard":"2a","cases":"testS3SaveRepresentativeStylesAndOpenItemDetails testFivePhotosScrollBothWaysWithoutSnapBack testU9ZoomSingleTapDismiss testS3StyleMenusForAllSevenLayers testBatchDeleteManualRetryAndDeduplicate testU12SplitReopenReRecognizesAndKeepsEdits testS4S5BSingleAndBatchWardrobeSaves","kind":"ui","artifact":"ootd-ui-group-2a","model":"iPhone 16"}'
+            group3: &lane1_group3 '{"width":375,"model":"iPhone SE (3rd generation)","pixels":"750x1334","part":"b","bottom":0,"cases":"testImportStates testImportExitAndAlbum testLargeText testNativePhotoPickerEvidence testSingleFailureEvidence testImportMultiRecheckEvidence testImportRecheckSingleEvidence testBackupRoundTripEvidence testTripFeedbackEvidence","kind":"walk","artifact":"ootd-walkthrough-375-b"}'
+            group4: &lane1_group4 '{"shard":6,"cases":"testV24WardrobeSkipDuplicateKeepsPendingPhoto testV24WardrobeSkipDuplicateKeepsFailedPhotoForRetry testV24WardrobeEditInvalidatesDuplicateAndChecksAgain testV24WardrobeSameValueAndFocusedSaveKeepDuplicateDecision testV24WardrobeScrollsToSingleOffscreenDuplicate testV24WardrobeSkipOnlyOnePieceOfSplitPhoto testV24EnglishRefreshesBothHomeScreensAfterSettings testV24CloseWhileDuplicateCheckDoesNotSave testV24LookFocusedSaveAndSameValueKeepOneReminderUntilActualEdit testV24SaveFailurePreservesDuplicateChoice testV24DuplicateAllSkippedClosesInspirationUpload","kind":"ui","artifact":"ootd-ui-group-6","model":"iPhone 16"}'
+            group5: '{"kind":"none"}'
+          - lane: 2
+            group1: &lane2_group1 '{"shard":3,"cases":"testU3MultiFlatAndSplitFromLook testSplitCountShortageAndLimit testD08CancelLookEditorAfterSeasonAndSlotChanges testS2BSingleAndBatchZoomUseTheirOwnOriginals testD10CancelThreeBatchEditorsAndDeletion testMixedImportSaveRestAndTurnOffSplit testU11ManualDraftReadback testD05DiscardSplitAfterAddingRemovingAndEditingCrop testS4S7LookSaveClosesAndListAndDetailShowClearImages testD09CancelWardrobeEditorRestoresLayersStyleAndColor testD01DiscardSingleLookAfterCancelPreservesEdits testD02DiscardBatchLooksAfterEditingSecond testU1InspirationAddDestinationAndLine testD03DiscardSingleItemAfterEditing","kind":"ui","artifact":"ootd-ui-group-3","model":"iPhone 16"}'
+            group2: &lane2_group2 '{"width":390,"model":"iPhone 16e","pixels":"1170x2532","part":"a","bottom":1,"cases":"testDeleteStates testFivePhotoEvidence testRetryAnchorEvidence testSplitBoundsEvidence testNoCandidatesEvidence testTripBoardsAndAlbum testLongListsEvidence testTripControlsEvidence","kind":"walk","artifact":"ootd-walkthrough-390-a"}'
+            group3: &lane2_group3 '{"width":390,"model":"iPhone 16e","pixels":"1170x2532","part":"b","bottom":0,"cases":"testImportStates testImportExitAndAlbum testLargeText testNativePhotoPickerEvidence testSingleFailureEvidence testImportMultiRecheckEvidence testImportRecheckSingleEvidence testBackupRoundTripEvidence","kind":"walk","artifact":"ootd-walkthrough-390-b"}'
+            group4: &lane2_group4 '{"shard":"5a-390","model":"iPhone 16e","cases":"testIngestFormStaysPutWhenPreviewLoads testIngestLayerTapDuringPreviewLoad testIngestFormStaysPutWhenPreviewFails testIngestPreviewBoxKeepsSize testLargeBatchRetryFailureKeepsPhotoTwo testLargeBatchRetrySuccessKeepsPhotoTwo testTripPickSubmitHeight testTripListEndsRightAboveBottomBar","kind":"ui","artifact":"ootd-ui-group-5a-390","width":390,"pixels":"1170x2532"}'
+            group5: &lane2_group5 '{"shard":"5b-390","model":"iPhone 16e","cases":"testListEndGapsRegularSizes testListEndGapsAccessibility1 testListEndGapsAccessibility3 testListEndGapsAccessibility5 testListEndGapsAfterLiveSizeChange","kind":"ui","artifact":"ootd-ui-group-5b-390","width":390,"pixels":"1170x2532"}'
+          - lane: 3
+            group1: &lane3_group1 '{"shard":"2b","cases":"testU4MultiDeleteConfirmList testU5TrashRestorePurgeAndEmpty testU10AISwitchesInSettings testU8TripTendenciesAndThemeColor testS1ARetryDialogCancelAndAbandon testS4BatchLookSaveClosesWithBothCovers","kind":"ui","artifact":"ootd-ui-group-2b","model":"iPhone 16"}'
+            group2: &lane3_group2 '{"shard":4,"cases":"testBatchMoreReturnsToSameRowAfterRetry testRetryDuringCandidatePanAndStationaryHold testRetryWhileReturningToTopKeepsFirstPhotoInPlace testBatchDeleteMaximumType testMixedImportMaximumType testBatchRetryOmissionLineKeepsPhotoTwoRow testTripBoardSaveClearsBottomBar testListsEndAboveBottomBar testDeclutterEmptyAndKeptManagement testTripPickAfterLeavingWithoutPlan","kind":"ui","artifact":"ootd-ui-group-4","model":"iPhone 16"}'
+            group3: &lane3_group3 '{"width":375,"model":"iPhone SE (3rd generation)","pixels":"750x1334","part":"a","bottom":1,"cases":"testDeleteStates testFivePhotoEvidence testRetryAnchorEvidence testSplitBoundsEvidence testNoCandidatesEvidence testTripBoardsAndAlbum testLongListsEvidence testTripControlsEvidence","kind":"walk","artifact":"ootd-walkthrough-375-a"}'
+            group4: &lane3_group4 '{"shard":"5a-375","model":"iPhone SE (3rd generation)","cases":"testIngestFormStaysPutWhenPreviewLoads testIngestLayerTapDuringPreviewLoad testIngestFormStaysPutWhenPreviewFails testIngestPreviewBoxKeepsSize testLargeBatchRetryFailureKeepsPhotoTwo testLargeBatchRetrySuccessKeepsPhotoTwo testTripPickSubmitHeight testTripListEndsRightAboveBottomBar","kind":"ui","artifact":"ootd-ui-group-5a-375","width":375,"pixels":"750x1334"}'
+            group5: &lane3_group5 '{"shard":"5b-375","model":"iPhone SE (3rd generation)","cases":"testListEndGapsRegularSizes testListEndGapsAccessibility1 testListEndGapsAccessibility3 testListEndGapsAccessibility5 testListEndGapsAfterLiveSizeChange","kind":"ui","artifact":"ootd-ui-group-5b-375","width":375,"pixels":"750x1334"}'
+    defaults:
+      run:
+        working-directory: ios
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: ootd-shared-tests
+          path: ios/build
+      - name: 解包并检查跨 runner 兼容性
+        id: shared
+        run: |
+          shasum -a 256 build/shared-tests.tar.gz | cut -d ' ' -f 1 > build/shared-build.sha256
+          tar -xzf build/shared-tests.tar.gz -C build
+          diff -u build/Products/xcode-version.txt <(xcodebuild -version)
+          diff -u build/Products/runner-arch.txt <(uname -m)
+      - name: 核验第 1 组续跑证据并准备模拟器
+        id: group1
+        if: ${{ !cancelled() && steps.shared.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GROUP: ${{ matrix.group1 }}
+          SCOPE: ${{ inputs.scope || 'all' }}
+        run: &group_resume |
+          verify_group() {
+            gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" > build/group-artifacts.json
+            artifact=$(python3 - <<'PY'
+          import json, os, pathlib, sys
+          name = json.loads(os.environ["GROUP"])["artifact"]
+          pages = json.loads(pathlib.Path("build/group-artifacts.json").read_text())
+          matches = [a for page in pages for a in page["artifacts"] if a["name"] == name]
+          if matches:
+              assert len(matches) == 1 and matches[0]["expired"] is False, name
+              run = matches[0]["workflow_run"]
+              assert str(run["id"]) == os.environ["GITHUB_RUN_ID"] and run["head_sha"] == os.environ["GITHUB_SHA"]
+              print(name)
+          elif os.environ.get("VERIFY_ONLY") == "true":
+              sys.exit("Missing evidence: " + name)
+          PY
+            )
+            evidence=""
+            if [[ -n "$artifact" ]]; then
+              evidence=$(mktemp -d)
+              gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n "$artifact" -D "$evidence"
+            fi
+            python3 - "$evidence" <<'PY'
+          import collections, json, os, pathlib, re, sys
+          group = json.loads(os.environ["GROUP"])
+          receipt = {
+              "repository": os.environ["GITHUB_REPOSITORY"], "run": os.environ["GITHUB_RUN_ID"],
+              "sha": os.environ["GITHUB_SHA"], "scope": os.environ["SCOPE"], "group": group,
+              "build": pathlib.Path("build/shared-build.sha256").read_text().strip(),
+          }
+          if sys.argv[1]:
+              root = pathlib.Path(sys.argv[1])
+              assert json.loads((root / "receipt.json").read_text()) == receipt, receipt
+              required = (
+                  ["acceptance-ui.log", "expected-ui-cases.txt", "group-summary.json", "acceptance-ui.xcresult/Info.plist"]
+                  if group["kind"] == "ui"
+                  else ["device.json", "walkthrough.log", "walkthrough.xcresult/Info.plist", "states.json",
+                        "interactions.txt", "walkthrough.mp4"]
+              )
+              assert all((root / name).is_file() and (root / name).stat().st_size for name in required), required
+              if group["kind"] == "ui":
+                  expected = sorted(group["cases"].split())
+                  summary = json.loads((root / "group-summary.json").read_text())
+                  assert (root / "expected-ui-cases.txt").read_text().splitlines() == group["cases"].split()
+                  log = (root / "acceptance-ui.log").read_text(errors="replace")
+                  actual = re.findall(r"Test Case '-\[OOTDUITests\.(\w+) (test\w+)\]' (passed|failed|skipped) \(", log)
+                  assert collections.Counter(actual) == collections.Counter(("AcceptanceTests", n, "passed") for n in expected)
+                  assert summary["expected"] == expected
+                  assert summary["cases"] == dict.fromkeys(expected, "passed")
+              else:
+                  expected = [("SimulatorWalkthrough", name, "passed") for name in group["cases"].split()]
+                  if group["bottom"]:
+                      bottom = json.loads((root / "bottom-summary.json").read_text())
+                      assert bottom["passed"] is True and not bottom["missing"]
+                      expected.extend(("AcceptanceTests", name, "passed") for name in
+                                      ("testTripBoardSaveClearsBottomBar", "testListsEndAboveBottomBar"))
+                  log = (root / "walkthrough.log").read_text(errors="replace")
+                  actual = re.findall(r"Test Case '-\[OOTDUITests\.(\w+) (test\w+)\]' (passed|failed|skipped) \(", log)
+                  assert collections.Counter(actual) == collections.Counter(expected), actual
+                  states = json.loads((root / "states.json").read_text())
+                  assert states and all((root / "states" / (name + ".png")).stat().st_size for name in states)
+              if "width" in group:
+                  meta = json.loads((root / "device.json").read_text())
+                  assert meta["model"] == group["model"] and meta["logical_width_target"] == group["width"]
+                  assert meta["expected_pixels"] == "x".join(map(str, meta["measured_pixels"])) == group["pixels"]
+              bundle = root / ("acceptance-ui.xcresult" if group["kind"] == "ui" else "walkthrough.xcresult")
+              assert (bundle / "Info.plist").stat().st_size
+              assert (bundle / "database.sqlite3").stat().st_size
+              assert any(path.is_file() and path.stat().st_size for path in (bundle / "Data").glob("*"))
+              screenshots = root / ("acceptance-shots" if group["kind"] == "ui" else "states")
+              assert any(path.is_file() and path.stat().st_size for path in screenshots.rglob("*.png"))
+              print("Verified earlier successful group:", group["artifact"])
+          else:
+              pathlib.Path("build/group-receipt.json").write_text(json.dumps(receipt))
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              print("run=" + str(not sys.argv[1]).lower(), file=out)
+          PY
+            if [[ -n "$evidence" ]]; then
+              echo "Verified $artifact" >> "$GITHUB_STEP_SUMMARY"
+              rm -rf "$evidence"
+            else
+              rm -rf build/device.json build/acceptance-* build/expected-ui-cases.txt build/group-summary.json build/walkthrough
+              xcrun simctl shutdown all
+              xcrun simctl erase all
+            fi
+          }
+          if [[ "${VERIFY_ONLY:-}" == true ]]; then
+            shasum -a 256 build/shared-tests.tar.gz | cut -d ' ' -f 1 > build/shared-build.sha256
+            python3 - <<'PY' > build/expected-groups.txt
+          import json, os, re
+          groups = [json.loads(os.environ[k]) for k in sorted(os.environ) if re.fullmatch(r"PLAN_\d+_\d+", k)]
+          assert len(groups) == len({g["artifact"] for g in groups}) == 14
+          for group in groups:
+              print(json.dumps(group))
+          PY
+            while IFS= read -r GROUP; do
+              export GROUP
+              verify_group
+            done < build/expected-groups.txt
+          else
+            verify_group
+          fi
+      - name: 第 1 组 · 运行并核对本组 UI 用例
+        id: group1_ui_run_0
+        if: ${{ !cancelled() && steps.group1.outcome == 'success' && steps.group1.outputs.run == 'true' && fromJSON(matrix.group1).kind == 'ui' }}
+        env:
+          SCOPE: ${{ inputs.scope }}
+          TEST_CASES: ${{ fromJSON(matrix.group1).cases }}
+          MODEL: ${{ fromJSON(matrix.group1).model }}
+        run: *ui_run_0
+      - name: 第 1 组 · 导出验收截图
+        id: group1_ui_run_1
+        if: ${{ !cancelled() && steps.group1.outcome == 'success' && steps.group1.outputs.run == 'true' && fromJSON(matrix.group1).kind == 'ui' }}
+        run: *ui_run_1
+      - name: 第 1 组 · 选择真实模拟器并记录实际分辨率
+        id: group1_walk_run_0
+        if: ${{ !cancelled() && steps.group1.outcome == 'success' && steps.group1.outputs.run == 'true' && fromJSON(matrix.group1).kind == 'walk' }}
+        env:
+          MODEL: ${{ fromJSON(matrix.group1).model }}
+          WIDTH: ${{ fromJSON(matrix.group1).width }}
+          PIXELS: ${{ fromJSON(matrix.group1).pixels }}
+        run: *walk_run_0
+      - name: 第 1 组 · 运行模拟数据走查
+        id: group1_walk_run_1
+        if: ${{ !cancelled() && steps.group1.outcome == 'success' && steps.group1.outputs.run == 'true' && fromJSON(matrix.group1).kind == 'walk' && steps.group1_walk_run_0.outcome == 'success' }}
+        env:
+          WALK_CASES: ${{ fromJSON(matrix.group1).cases }}
+          RUN_BOTTOM: ${{ fromJSON(matrix.group1).bottom }}
+        run: *walk_run_1
+      - name: 第 1 组 · 核对走查用例均通过
+        id: group1_walk_run_2
+        if: ${{ !cancelled() && steps.group1.outcome == 'success' && steps.group1.outputs.run == 'true' && fromJSON(matrix.group1).kind == 'walk' && steps.group1_walk_run_0.outcome == 'success' && steps.group1_walk_run_1.outcome == 'success' }}
+        env:
+          WALK_CASES: ${{ fromJSON(matrix.group1).cases }}
+          RUN_BOTTOM: ${{ fromJSON(matrix.group1).bottom }}
+        run: *walk_run_2
+      - name: 第 1 组 · 核对 375/390 底栏留白 UI 用例
+        id: group1_walk_run_3
+        if: ${{ !cancelled() && steps.group1.outcome == 'success' && steps.group1.outputs.run == 'true' && fromJSON(matrix.group1).kind == 'walk' && steps.group1_walk_run_0.outcome == 'success' && steps.group1_walk_run_1.outcome == 'success' && steps.group1_walk_run_2.outcome == 'success' && fromJSON(matrix.group1).bottom == 1 }}
+        run: *walk_run_3
+      - name: 第 1 组 · 导出真实状态与交互记录
+        id: group1_walk_run_4
+        if: ${{ !cancelled() && steps.group1.outcome == 'success' && steps.group1.outputs.run == 'true' && fromJSON(matrix.group1).kind == 'walk' && steps.group1_walk_run_0.outcome == 'success' }}
+        run: *walk_run_4
+      - name: 第 1 组 · 收集相册导出图与备份文件
+        id: group1_walk_run_5
+        if: ${{ !cancelled() && steps.group1.outcome == 'success' && steps.group1.outputs.run == 'true' && fromJSON(matrix.group1).kind == 'walk' && steps.group1_walk_run_0.outcome == 'success' }}
+        run: *walk_run_5
+      - name: 归档第 1 组证据
+        id: archive1
+        if: ${{ !cancelled() && steps.group1.outcome == 'success' && steps.group1.outputs.run == 'true' }}
+        env:
+          GROUP: ${{ matrix.group1 }}
+          PASSED: ${{ (steps.group1_ui_run_0.outcome == 'success' && steps.group1_ui_run_1.outcome == 'success') || (steps.group1_walk_run_0.outcome == 'success' && steps.group1_walk_run_1.outcome == 'success' && steps.group1_walk_run_2.outcome == 'success' && (fromJSON(matrix.group1).bottom == 0 || steps.group1_walk_run_3.outcome == 'success') && steps.group1_walk_run_4.outcome == 'success' && steps.group1_walk_run_5.outcome == 'success') }}
+        run: &group_archive |
+          python3 - <<'PY'
+          import json, os, pathlib, shutil
+          group = json.loads(os.environ["GROUP"])
+          build = pathlib.Path("build")
+          dest = build / "group-evidence"
+          if dest.exists():
+              shutil.rmtree(dest)
+          dest.mkdir()
+          if group["kind"] == "ui":
+              root = build
+              files = ["acceptance-shots", "acceptance-ui.xcresult", "acceptance-ui.log",
+                       "expected-ui-cases.txt", "group-summary.json"]
+              if "width" in group:
+                  files.append("device.json")
+              required = files[1:]
+          else:
+              root = build / "walkthrough"
+              files = ["device.json", "walkthrough.log", "walkthrough.xcresult", "states", "states.json",
+                       "interactions.txt", "walkthrough.mp4", "video-start-epoch.txt", "recording.log",
+                       "bottom-summary.json", "exports", "backup-files"]
+              required = files[:3] + files[4:7]
+          for name in files:
+              source = root / name
+              if source.is_dir():
+                  shutil.copytree(source, dest / name)
+              elif source.is_file():
+                  shutil.copy2(source, dest / name)
+          if os.environ["PASSED"] == "true":
+              assert all((dest / name).exists() for name in required), required
+              bundle = dest / ("acceptance-ui.xcresult" if group["kind"] == "ui" else "walkthrough.xcresult")
+              assert (bundle / "Info.plist").stat().st_size
+              assert (bundle / "database.sqlite3").stat().st_size
+              assert any(path.is_file() and path.stat().st_size for path in (bundle / "Data").glob("*"))
+              screenshots = dest / ("acceptance-shots" if group["kind"] == "ui" else "states")
+              assert any(path.is_file() and path.stat().st_size for path in screenshots.rglob("*.png"))
+              shutil.copy2(build / "group-receipt.json", dest / "receipt.json")
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+                  print("Passed", group["artifact"], len(group["cases"].split()), "assigned cases", file=summary)
+          PY
+      - name: 上传第 1 组证据
+        if: ${{ !cancelled() && steps.group1.outcome == 'success' && steps.group1.outputs.run == 'true' && steps.archive1.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ ((steps.group1_ui_run_0.outcome == 'success' && steps.group1_ui_run_1.outcome == 'success') || (steps.group1_walk_run_0.outcome == 'success' && steps.group1_walk_run_1.outcome == 'success' && steps.group1_walk_run_2.outcome == 'success' && (fromJSON(matrix.group1).bottom == 0 || steps.group1_walk_run_3.outcome == 'success') && steps.group1_walk_run_4.outcome == 'success' && steps.group1_walk_run_5.outcome == 'success')) && fromJSON(matrix.group1).artifact || format('{0}-failed-{1}', fromJSON(matrix.group1).artifact, github.run_attempt) }}
+          path: ios/build/group-evidence/
+          if-no-files-found: error
+          retention-days: 7
+      - name: 核验第 2 组续跑证据并准备模拟器
+        id: group2
+        if: ${{ !cancelled() && steps.shared.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GROUP: ${{ matrix.group2 }}
+          SCOPE: ${{ inputs.scope || 'all' }}
+        run: *group_resume
+      - name: 第 2 组 · 运行并核对本组 UI 用例
+        id: group2_ui_run_0
+        if: ${{ !cancelled() && steps.group2.outcome == 'success' && steps.group2.outputs.run == 'true' && fromJSON(matrix.group2).kind == 'ui' }}
+        env:
+          SCOPE: ${{ inputs.scope }}
+          TEST_CASES: ${{ fromJSON(matrix.group2).cases }}
+          MODEL: ${{ fromJSON(matrix.group2).model }}
+        run: *ui_run_0
+      - name: 第 2 组 · 导出验收截图
+        id: group2_ui_run_1
+        if: ${{ !cancelled() && steps.group2.outcome == 'success' && steps.group2.outputs.run == 'true' && fromJSON(matrix.group2).kind == 'ui' }}
+        run: *ui_run_1
+      - name: 第 2 组 · 选择真实模拟器并记录实际分辨率
+        id: group2_walk_run_0
+        if: ${{ !cancelled() && steps.group2.outcome == 'success' && steps.group2.outputs.run == 'true' && fromJSON(matrix.group2).kind == 'walk' }}
+        env:
+          MODEL: ${{ fromJSON(matrix.group2).model }}
+          WIDTH: ${{ fromJSON(matrix.group2).width }}
+          PIXELS: ${{ fromJSON(matrix.group2).pixels }}
+        run: *walk_run_0
+      - name: 第 2 组 · 运行模拟数据走查
+        id: group2_walk_run_1
+        if: ${{ !cancelled() && steps.group2.outcome == 'success' && steps.group2.outputs.run == 'true' && fromJSON(matrix.group2).kind == 'walk' && steps.group2_walk_run_0.outcome == 'success' }}
+        env:
+          WALK_CASES: ${{ fromJSON(matrix.group2).cases }}
+          RUN_BOTTOM: ${{ fromJSON(matrix.group2).bottom }}
+        run: *walk_run_1
+      - name: 第 2 组 · 核对走查用例均通过
+        id: group2_walk_run_2
+        if: ${{ !cancelled() && steps.group2.outcome == 'success' && steps.group2.outputs.run == 'true' && fromJSON(matrix.group2).kind == 'walk' && steps.group2_walk_run_0.outcome == 'success' && steps.group2_walk_run_1.outcome == 'success' }}
+        env:
+          WALK_CASES: ${{ fromJSON(matrix.group2).cases }}
+          RUN_BOTTOM: ${{ fromJSON(matrix.group2).bottom }}
+        run: *walk_run_2
+      - name: 第 2 组 · 核对 375/390 底栏留白 UI 用例
+        id: group2_walk_run_3
+        if: ${{ !cancelled() && steps.group2.outcome == 'success' && steps.group2.outputs.run == 'true' && fromJSON(matrix.group2).kind == 'walk' && steps.group2_walk_run_0.outcome == 'success' && steps.group2_walk_run_1.outcome == 'success' && steps.group2_walk_run_2.outcome == 'success' && fromJSON(matrix.group2).bottom == 1 }}
+        run: *walk_run_3
+      - name: 第 2 组 · 导出真实状态与交互记录
+        id: group2_walk_run_4
+        if: ${{ !cancelled() && steps.group2.outcome == 'success' && steps.group2.outputs.run == 'true' && fromJSON(matrix.group2).kind == 'walk' && steps.group2_walk_run_0.outcome == 'success' }}
+        run: *walk_run_4
+      - name: 第 2 组 · 收集相册导出图与备份文件
+        id: group2_walk_run_5
+        if: ${{ !cancelled() && steps.group2.outcome == 'success' && steps.group2.outputs.run == 'true' && fromJSON(matrix.group2).kind == 'walk' && steps.group2_walk_run_0.outcome == 'success' }}
+        run: *walk_run_5
+      - name: 归档第 2 组证据
+        id: archive2
+        if: ${{ !cancelled() && steps.group2.outcome == 'success' && steps.group2.outputs.run == 'true' }}
+        env:
+          GROUP: ${{ matrix.group2 }}
+          PASSED: ${{ (steps.group2_ui_run_0.outcome == 'success' && steps.group2_ui_run_1.outcome == 'success') || (steps.group2_walk_run_0.outcome == 'success' && steps.group2_walk_run_1.outcome == 'success' && steps.group2_walk_run_2.outcome == 'success' && (fromJSON(matrix.group2).bottom == 0 || steps.group2_walk_run_3.outcome == 'success') && steps.group2_walk_run_4.outcome == 'success' && steps.group2_walk_run_5.outcome == 'success') }}
+        run: *group_archive
+      - name: 上传第 2 组证据
+        if: ${{ !cancelled() && steps.group2.outcome == 'success' && steps.group2.outputs.run == 'true' && steps.archive2.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ ((steps.group2_ui_run_0.outcome == 'success' && steps.group2_ui_run_1.outcome == 'success') || (steps.group2_walk_run_0.outcome == 'success' && steps.group2_walk_run_1.outcome == 'success' && steps.group2_walk_run_2.outcome == 'success' && (fromJSON(matrix.group2).bottom == 0 || steps.group2_walk_run_3.outcome == 'success') && steps.group2_walk_run_4.outcome == 'success' && steps.group2_walk_run_5.outcome == 'success')) && fromJSON(matrix.group2).artifact || format('{0}-failed-{1}', fromJSON(matrix.group2).artifact, github.run_attempt) }}
+          path: ios/build/group-evidence/
+          if-no-files-found: error
+          retention-days: 7
+      - name: 核验第 3 组续跑证据并准备模拟器
+        id: group3
+        if: ${{ !cancelled() && steps.shared.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GROUP: ${{ matrix.group3 }}
+          SCOPE: ${{ inputs.scope || 'all' }}
+        run: *group_resume
+      - name: 第 3 组 · 运行并核对本组 UI 用例
+        id: group3_ui_run_0
+        if: ${{ !cancelled() && steps.group3.outcome == 'success' && steps.group3.outputs.run == 'true' && fromJSON(matrix.group3).kind == 'ui' }}
+        env:
+          SCOPE: ${{ inputs.scope }}
+          TEST_CASES: ${{ fromJSON(matrix.group3).cases }}
+          MODEL: ${{ fromJSON(matrix.group3).model }}
+        run: *ui_run_0
+      - name: 第 3 组 · 导出验收截图
+        id: group3_ui_run_1
+        if: ${{ !cancelled() && steps.group3.outcome == 'success' && steps.group3.outputs.run == 'true' && fromJSON(matrix.group3).kind == 'ui' }}
+        run: *ui_run_1
+      - name: 第 3 组 · 选择真实模拟器并记录实际分辨率
+        id: group3_walk_run_0
+        if: ${{ !cancelled() && steps.group3.outcome == 'success' && steps.group3.outputs.run == 'true' && fromJSON(matrix.group3).kind == 'walk' }}
+        env:
+          MODEL: ${{ fromJSON(matrix.group3).model }}
+          WIDTH: ${{ fromJSON(matrix.group3).width }}
+          PIXELS: ${{ fromJSON(matrix.group3).pixels }}
+        run: *walk_run_0
+      - name: 第 3 组 · 运行模拟数据走查
+        id: group3_walk_run_1
+        if: ${{ !cancelled() && steps.group3.outcome == 'success' && steps.group3.outputs.run == 'true' && fromJSON(matrix.group3).kind == 'walk' && steps.group3_walk_run_0.outcome == 'success' }}
+        env:
+          WALK_CASES: ${{ fromJSON(matrix.group3).cases }}
+          RUN_BOTTOM: ${{ fromJSON(matrix.group3).bottom }}
+        run: *walk_run_1
+      - name: 第 3 组 · 核对走查用例均通过
+        id: group3_walk_run_2
+        if: ${{ !cancelled() && steps.group3.outcome == 'success' && steps.group3.outputs.run == 'true' && fromJSON(matrix.group3).kind == 'walk' && steps.group3_walk_run_0.outcome == 'success' && steps.group3_walk_run_1.outcome == 'success' }}
+        env:
+          WALK_CASES: ${{ fromJSON(matrix.group3).cases }}
+          RUN_BOTTOM: ${{ fromJSON(matrix.group3).bottom }}
+        run: *walk_run_2
+      - name: 第 3 组 · 核对 375/390 底栏留白 UI 用例
+        id: group3_walk_run_3
+        if: ${{ !cancelled() && steps.group3.outcome == 'success' && steps.group3.outputs.run == 'true' && fromJSON(matrix.group3).kind == 'walk' && steps.group3_walk_run_0.outcome == 'success' && steps.group3_walk_run_1.outcome == 'success' && steps.group3_walk_run_2.outcome == 'success' && fromJSON(matrix.group3).bottom == 1 }}
+        run: *walk_run_3
+      - name: 第 3 组 · 导出真实状态与交互记录
+        id: group3_walk_run_4
+        if: ${{ !cancelled() && steps.group3.outcome == 'success' && steps.group3.outputs.run == 'true' && fromJSON(matrix.group3).kind == 'walk' && steps.group3_walk_run_0.outcome == 'success' }}
+        run: *walk_run_4
+      - name: 第 3 组 · 收集相册导出图与备份文件
+        id: group3_walk_run_5
+        if: ${{ !cancelled() && steps.group3.outcome == 'success' && steps.group3.outputs.run == 'true' && fromJSON(matrix.group3).kind == 'walk' && steps.group3_walk_run_0.outcome == 'success' }}
+        run: *walk_run_5
+      - name: 归档第 3 组证据
+        id: archive3
+        if: ${{ !cancelled() && steps.group3.outcome == 'success' && steps.group3.outputs.run == 'true' }}
+        env:
+          GROUP: ${{ matrix.group3 }}
+          PASSED: ${{ (steps.group3_ui_run_0.outcome == 'success' && steps.group3_ui_run_1.outcome == 'success') || (steps.group3_walk_run_0.outcome == 'success' && steps.group3_walk_run_1.outcome == 'success' && steps.group3_walk_run_2.outcome == 'success' && (fromJSON(matrix.group3).bottom == 0 || steps.group3_walk_run_3.outcome == 'success') && steps.group3_walk_run_4.outcome == 'success' && steps.group3_walk_run_5.outcome == 'success') }}
+        run: *group_archive
+      - name: 上传第 3 组证据
+        if: ${{ !cancelled() && steps.group3.outcome == 'success' && steps.group3.outputs.run == 'true' && steps.archive3.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ ((steps.group3_ui_run_0.outcome == 'success' && steps.group3_ui_run_1.outcome == 'success') || (steps.group3_walk_run_0.outcome == 'success' && steps.group3_walk_run_1.outcome == 'success' && steps.group3_walk_run_2.outcome == 'success' && (fromJSON(matrix.group3).bottom == 0 || steps.group3_walk_run_3.outcome == 'success') && steps.group3_walk_run_4.outcome == 'success' && steps.group3_walk_run_5.outcome == 'success')) && fromJSON(matrix.group3).artifact || format('{0}-failed-{1}', fromJSON(matrix.group3).artifact, github.run_attempt) }}
+          path: ios/build/group-evidence/
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: 核验第 4 组续跑证据并准备模拟器
+        id: group4
+        if: ${{ !cancelled() && steps.shared.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GROUP: ${{ matrix.group4 }}
+          SCOPE: ${{ inputs.scope || 'all' }}
+        run: *group_resume
+      - name: 第 4 组 · 运行并核对本组 UI 用例
+        id: group4_ui_run_0
+        if: ${{ !cancelled() && steps.group4.outcome == 'success' && steps.group4.outputs.run == 'true' && fromJSON(matrix.group4).kind == 'ui' }}
+        env:
+          SCOPE: ${{ inputs.scope }}
+          TEST_CASES: ${{ fromJSON(matrix.group4).cases }}
+          MODEL: ${{ fromJSON(matrix.group4).model }}
+        run: *ui_run_0
+      - name: 第 4 组 · 导出验收截图
+        id: group4_ui_run_1
+        if: ${{ !cancelled() && steps.group4.outcome == 'success' && steps.group4.outputs.run == 'true' && fromJSON(matrix.group4).kind == 'ui' }}
+        run: *ui_run_1
+      - name: 归档第 4 组证据
+        id: archive4
+        if: ${{ !cancelled() && steps.group4.outcome == 'success' && steps.group4.outputs.run == 'true' }}
+        env:
+          GROUP: ${{ matrix.group4 }}
+          PASSED: ${{ (steps.group4_ui_run_0.outcome == 'success' && steps.group4_ui_run_1.outcome == 'success') }}
+        run: *group_archive
+      - name: 上传第 4 组证据
+        if: ${{ !cancelled() && steps.group4.outcome == 'success' && steps.group4.outputs.run == 'true' && steps.archive4.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ ((steps.group4_ui_run_0.outcome == 'success' && steps.group4_ui_run_1.outcome == 'success')) && fromJSON(matrix.group4).artifact || format('{0}-failed-{1}', fromJSON(matrix.group4).artifact, github.run_attempt) }}
+          path: ios/build/group-evidence/
+          if-no-files-found: error
+          retention-days: 7
+      - name: 核验第 5 组续跑证据并准备模拟器
+        id: group5
+        if: ${{ !cancelled() && steps.shared.outcome == 'success' && fromJSON(matrix.group5).kind == 'ui' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GROUP: ${{ matrix.group5 }}
+          SCOPE: ${{ inputs.scope || 'all' }}
+        run: *group_resume
+      - name: 第 5 组 · 运行并核对本组 UI 用例
+        id: group5_ui_run_0
+        if: ${{ !cancelled() && steps.group5.outcome == 'success' && steps.group5.outputs.run == 'true' && fromJSON(matrix.group5).kind == 'ui' }}
+        env:
+          SCOPE: ${{ inputs.scope }}
+          TEST_CASES: ${{ fromJSON(matrix.group5).cases }}
+          MODEL: ${{ fromJSON(matrix.group5).model }}
+        run: *ui_run_0
+      - name: 第 5 组 · 导出验收截图
+        id: group5_ui_run_1
+        if: ${{ !cancelled() && steps.group5.outcome == 'success' && steps.group5.outputs.run == 'true' && fromJSON(matrix.group5).kind == 'ui' }}
+        run: *ui_run_1
+      - name: 归档第 5 组证据
+        id: archive5
+        if: ${{ !cancelled() && steps.group5.outcome == 'success' && steps.group5.outputs.run == 'true' }}
+        env:
+          GROUP: ${{ matrix.group5 }}
+          PASSED: ${{ (steps.group5_ui_run_0.outcome == 'success' && steps.group5_ui_run_1.outcome == 'success') }}
+        run: *group_archive
+      - name: 上传第 5 组证据
+        if: ${{ !cancelled() && steps.group5.outcome == 'success' && steps.group5.outputs.run == 'true' && steps.archive5.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ ((steps.group5_ui_run_0.outcome == 'success' && steps.group5_ui_run_1.outcome == 'success')) && fromJSON(matrix.group5).artifact || format('{0}-failed-{1}', fromJSON(matrix.group5).artifact, github.run_attempt) }}
+          path: ios/build/group-evidence/
+          if-no-files-found: error
+          retention-days: 7
+  retryhold:
+    needs: unit
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.scope == 'retryhold' }}
+    name: RetryHold x5
+    runs-on: macos-15
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: ios
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: 生成工程
+        run: |
+          command -v xcodegen >/dev/null || brew install xcodegen
+          xcodegen generate
+      - name: 选择并预启动 iPhone 16 模拟器
+        id: simulator
+        run: |
+          device=$(xcrun simctl list devices available -j | python3 -c '
+          import json,sys
+          rows=[(r,d) for r,ds in json.load(sys.stdin)["devices"].items() if ".iOS-" in r for d in ds if d["name"]=="iPhone 16"]
+          assert rows, "iPhone 16 simulator unavailable"
+          print(min(rows,key=lambda a:("iOS-18-5" not in a[0],a[0]))[1]["udid"])')
+          echo "device=$device" >> "$GITHUB_OUTPUT"
+          xcrun simctl boot "$device" || true
+          xcrun simctl bootstatus "$device" -b
+      - name: 单测连跑 5 次（仅 testRetryDuringCandidatePanAndStationaryHold）
+        env:
+          SIM_DEVICE: ${{ steps.simulator.outputs.device }}
+        run: |
+          mkdir -p build/retryhold
+          fail=0
+          for i in 1 2 3 4 5; do
+            set +e
+            xcodebuild test -project OOTD.xcodeproj -scheme OOTD -configuration Debug \
+              -only-testing:OOTDUITests/AcceptanceTests/testRetryDuringCandidatePanAndStationaryHold \
+              -parallel-testing-enabled NO \
+              -destination "platform=iOS Simulator,id=$SIM_DEVICE" \
+              -resultBundlePath build/retryhold/run-$i.xcresult \
+              2>&1 | tee build/retryhold/run-$i.log
+            status=${PIPESTATUS[0]}
+            set -e
+            echo "run-$i exit=$status" | tee -a build/retryhold/status.txt
+            if [[ "$status" -ne 0 ]]; then fail=1; fi
+          done
+          exit "$fail"
+      - name: 上传 5 次原始记录
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ootd-retryhold
+          path: |
+            ios/build/retryhold/run-1.log
+            ios/build/retryhold/run-2.log
+            ios/build/retryhold/run-3.log
+            ios/build/retryhold/run-4.log
+            ios/build/retryhold/run-5.log
+            ios/build/retryhold/status.txt
+            ios/build/retryhold/run-*.xcresult/
+          if-no-files-found: warn
+          retention-days: 7
+  ipa:
+    needs: [unit, grouped, jumpsuit]
+    if: ${{ success() && (github.event_name != 'workflow_dispatch' || inputs.scope == 'all' || inputs.scope == 'ipa') && needs.grouped.result == 'success' && needs.jumpsuit.result == 'success' }}
+    runs-on: macos-15
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: ios
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: ootd-unit
+          path: ios/build
+      - name: 核对单测出包门禁
+        env:
+          UNIT_SKIPPED: ${{ needs.unit.outputs.skipped }}
+          VERIFIED_PRIVATE_SKIP: ${{ needs.unit.outputs.verified_private_skip }}
+          UNIT_EVIDENCE: ${{ needs.unit.outputs.evidence }}
+          REPOSITORY: ${{ github.repository }}
+        run: python3 scripts/verify-unit.py ipa
+      - uses: actions/download-artifact@v4
+        with:
+          name: ootd-shared-tests
+          path: ios/build
+      - name: 解包并检查跨 runner 兼容性
+        run: |
+          tar -xzf build/shared-tests.tar.gz -C build
+          diff -u build/Products/xcode-version.txt <(xcodebuild -version)
+          diff -u build/Products/runner-arch.txt <(uname -m)
+      - name: 出包前逐组复核本次共享构建的全部验收证据
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SCOPE: ${{ inputs.scope || 'all' }}
+          VERIFY_ONLY: 'true'
+          PLAN_1_1: *lane1_group1
+          PLAN_1_2: *lane1_group2
+          PLAN_1_3: *lane1_group3
+          PLAN_1_4: *lane1_group4
+          PLAN_2_1: *lane2_group1
+          PLAN_2_2: *lane2_group2
+          PLAN_2_3: *lane2_group3
+          PLAN_2_4: *lane2_group4
+          PLAN_2_5: *lane2_group5
+          PLAN_3_1: *lane3_group1
+          PLAN_3_2: *lane3_group2
+          PLAN_3_3: *lane3_group3
+          PLAN_3_4: *lane3_group4
+          PLAN_3_5: *lane3_group5
+        run: *group_resume
+      - name: 生成工程
+        run: |
+          command -v xcodegen >/dev/null || brew install xcodegen
+          xcodegen generate
+      - name: 编译无签名真机版
+        run: |
+          xcodebuild build -project OOTD.xcodeproj -scheme OOTD -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
+            ARCHS=arm64 CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" 2>&1 | tee build/unsigned-build.log
+      - name: 打包并解包校验
+        run: |
+          mkdir Payload
+          ditto build/Build/Products/Release-iphoneos/OOTD.app Payload/OOTD.app
+          zip -qry OOTD-v2-unsigned.ipa Payload
+          unzip -t OOTD-v2-unsigned.ipa
+          unzip -q OOTD-v2-unsigned.ipa -d verify_ipa
+          app=verify_ipa/Payload/OOTD.app
+          plutil -lint "$app/Info.plist"
+          test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = com.jimmy.ootd
+          test "$(plutil -extract CFBundleExecutable raw "$app/Info.plist")" = OOTD
+          test "$(plutil -extract CFBundleShortVersionString raw "$app/Info.plist")" = "2.4.0"
+          test "$(plutil -extract CFBundleVersion raw "$app/Info.plist")" = "3"
+          test "$(plutil -extract NSPhotoLibraryAddUsageDescription raw "$app/Info.plist")" = "用于将搭配平铺图保存到系统相册"
+          test -f "$app/NotoSerifSC-Regular.otf"
+          test -x "$app/OOTD"
+          lipo -archs "$app/OOTD" | grep -qw arm64
+          test ! -d "$app/PlugIns"
+      - name: 核对走查开关没有进正式包
+        run: |
+          # 同一条查法先在调试包里查到，证明查法有效，再要求正式包为 0。
+          names=$(grep -rhoE 'OOTD_WALK_[A-Z_]+' OOTD | sort -u)
+          debug=build/Products/Debug-iphonesimulator/OOTD.app
+          release=verify_ipa/Payload/OOTD.app
+          {
+            shasum -a 256 OOTD-v2-unsigned.ipa "$release/OOTD"
+            for name in $names OOTD_WALK_ ootd-ui-acceptance; do
+              d=$({ grep -raoF -- "$name" "$debug" || true; } | wc -l | tr -d ' ')
+              r=$({ grep -raoF -- "$name" "$release" || true; } | wc -l | tr -d ' ')
+              echo "$name 调试包=$d 正式包=$r"
+            done
+          } | tee build/release-switch-check.txt
+          ! grep -E '调试包=0 |正式包=[1-9]' build/release-switch-check.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OOTD-v2-unsigned
+          path: ios/OOTD-v2-unsigned.ipa
+          if-no-files-found: error
+
+      - name: 保存构建与检查日志
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ootd-build
+          path: |
+            ios/build/unsigned-build.log
+            ios/build/release-switch-check.txt
+          if-no-files-found: warn
+          retention-days: 7
