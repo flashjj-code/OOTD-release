@@ -1,0 +1,476 @@
+name: OOTD synthetic backup evidence
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  backup-evidence:
+    runs-on: macos-15
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+      SOURCE_BASELINE: 9af7d0be56d31030ec1f151667520a2f2682d609
+      DEVICE_TYPE: com.apple.CoreSimulator.SimDeviceType.iPhone-16e
+      DEVICE_RUNTIME: com.apple.CoreSimulator.SimRuntime.iOS-18-5
+      TEST_CASE: SimulatorWalkthrough/testBackupRoundTripEvidence
+    steps:
+      - name: Initialize evidence directory
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/ootd-backup-evidence"
+          printf 'EVIDENCE_DIR=%s\n' "$evidence" >> "$GITHUB_ENV"
+          mkdir -p "$evidence"
+
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Record checkout and prepare Xcode 16.4
+        run: |
+          set -euo pipefail
+          mkdir -p "$EVIDENCE_DIR"
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+
+          root = Path(os.environ["EVIDENCE_DIR"])
+          expected = {
+              "ios/OOTD/App/AcceptanceFixture.swift": "fb9dd0379176893e7fa93e10963bc86d2eb4172e",
+              "ios/OOTD/Backup/BackupService.swift": "17bc4f7d44ff160fcbe6f7baadc7061a41c050c9",
+              "ios/OOTD/Features/Wardrobe/Closet.swift": "9fd76b54326431f994a83aec5c1e2bdb06bca5f2",
+              "ios/OOTDUITests/SimulatorWalkthrough.swift": "37cf88248c4a69f3fa1f5ab1a8ebfd5080b7f859",
+              "ios/project.yml": "9ea4544f95648f25f0fe3798c13473d0500d77d9",
+              "ios/scripts/verify-backup-card-evidence.py": "f05397447fec9bbb4021b847de4928aed8e772f9",
+          }
+
+          def git(*args):
+              result = subprocess.run(["git", *args], capture_output=True, text=True)
+              return result.stdout.strip() if result.returncode == 0 else None
+
+          head = git("rev-parse", "HEAD")
+          checked = {
+              path: {
+                  "baselineBlob": blob,
+                  "snapshotBlob": git("rev-parse", "--verify", f"HEAD:{path}"),
+                  "worktreeBlob": git("hash-object", "--", path),
+              }
+              for path, blob in expected.items()
+          }
+          baseline_matches = all(len(set(record.values())) == 1 for record in checked.values())
+          receipt = {
+              "snapshotCommit": head,
+              "dispatchCommit": os.environ["GITHUB_SHA"],
+              "sourceBaseline": os.environ["SOURCE_BASELINE"],
+              "baselineMatchesCheckedPaths": baseline_matches,
+              "checkedPaths": checked,
+          }
+          (root / "provenance.json").write_text(json.dumps(receipt, indent=2) + "\n")
+          if not head or head != receipt["dispatchCommit"] or not baseline_matches:
+              raise SystemExit("Checkout differs from the dispatched snapshot or checked 9af7d0be sources")
+          PY
+          uname -m | tee "$EVIDENCE_DIR/runner-arch.txt"
+          test "$(uname -m)" = arm64
+          xcodebuild -version | tee "$EVIDENCE_DIR/xcode-version.txt"
+          grep -Fx 'Xcode 16.4' "$EVIDENCE_DIR/xcode-version.txt"
+          command -v xcodegen >/dev/null || brew install xcodegen
+          cd ios
+          xcodegen generate 2>&1 | tee "$EVIDENCE_DIR/xcodegen.log"
+
+      - name: Create and boot a fresh 390-point simulator
+        run: |
+          set -euo pipefail
+          xcrun simctl list runtimes -j > "$EVIDENCE_DIR/runtimes.json"
+          xcrun simctl list devicetypes -j > "$EVIDENCE_DIR/device-types.json"
+          device=$(xcrun simctl create "OOTD backup ${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
+            "$DEVICE_TYPE" "$DEVICE_RUNTIME" 2> "$EVIDENCE_DIR/simulator-create.stderr")
+          printf '%s\n' "$device" > "$EVIDENCE_DIR/device-id.txt"
+          xcrun simctl boot "$device" 2>&1 | tee "$EVIDENCE_DIR/simulator-boot.log"
+          xcrun simctl bootstatus "$device" -b 2>&1 | tee "$EVIDENCE_DIR/simulator-bootstatus.log"
+          xcrun simctl list devices -j > "$EVIDENCE_DIR/devices.json"
+          xcrun simctl io "$device" screenshot "$EVIDENCE_DIR/device-screen.png"
+          python3 - "$device" <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import struct
+          import sys
+
+          root = Path(os.environ["EVIDENCE_DIR"])
+          runtime = os.environ["DEVICE_RUNTIME"]
+          matches = [row for row in json.loads((root / "devices.json").read_bytes())["devices"].get(runtime, [])
+                     if row["udid"] == sys.argv[1]]
+          if len(matches) != 1 or matches[0]["state"] != "Booted":
+              raise SystemExit("Expected booted iPhone 16e on iOS 18.5")
+          sim = matches[0]
+          if sim.get("deviceTypeIdentifier") != os.environ["DEVICE_TYPE"]:
+              raise SystemExit("Unexpected simulator device type")
+          png = (root / "device-screen.png").read_bytes()
+          if png[:8] != b"\x89PNG\r\n\x1a\n" or len(png) < 24:
+              raise SystemExit("Simulator screen did not produce a PNG")
+          width, height = struct.unpack(">II", png[16:24])
+          (root / "device.json").write_text(json.dumps({
+              "udid": sys.argv[1], "runtime": runtime, "type": os.environ["DEVICE_TYPE"],
+              "logicalWidthTarget": 390, "measuredPixels": [width, height],
+              "dataPath": sim.get("dataPath"),
+          }, indent=2) + "\n")
+          if (width, height) != (1170, 2532):
+              raise SystemExit(f"Unexpected simulator resolution {width}x{height}")
+          PY
+
+      - name: Run only the backup round-trip case
+        id: backup_case
+        timeout-minutes: 30
+        run: |
+          set -uo pipefail
+          device=$(cat "$EVIDENCE_DIR/device-id.txt") || exit 1
+          set +e
+          xcodebuild -project ios/OOTD.xcodeproj -scheme OOTD -configuration Debug \
+            -destination "platform=iOS Simulator,id=$device" ARCHS=arm64 \
+            -parallel-testing-enabled NO -maximum-concurrent-test-simulator-destinations 1 \
+            "-only-testing:OOTDUITests/$TEST_CASE" \
+            -derivedDataPath "$RUNNER_TEMP/ootd-backup-derived-data" \
+            -resultBundlePath "$EVIDENCE_DIR/backup.xcresult" test 2>&1 | tee "$EVIDENCE_DIR/xcodebuild.log"
+          result=("${PIPESTATUS[@]}")
+          set -e
+          printf '%s\n' "${result[0]}" > "$EVIDENCE_DIR/test-exit-code.txt"
+          printf '%s\n' "${result[1]}" > "$EVIDENCE_DIR/tee-exit-code.txt"
+          if [ "${result[0]}" -ne 0 ]; then exit "${result[0]}"; fi
+          exit "${result[1]}"
+
+      - name: Collect and verify evidence before simulator cleanup
+        if: always()
+        env:
+          TEST_STEP_OUTCOME: ${{ steps.backup_case.outcome }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$EVIDENCE_DIR"
+          python3 - <<'PY'
+          from hashlib import sha256
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import shutil
+          import subprocess
+          import sys
+          from uuid import UUID
+          from zipfile import BadZipFile, ZipFile
+
+          root = Path(os.environ["EVIDENCE_DIR"])
+          test_case = os.environ["TEST_CASE"]
+          result = root / "backup.xcresult"
+          attachments = root / "attachments"
+          issues = []
+          summary = {
+              "snapshotCommit": None, "sourceBaseline": os.environ["SOURCE_BASELINE"],
+              "testStepOutcome": os.environ.get("TEST_STEP_OUTCOME") or "unknown",
+              "testExitCode": None, "teeExitCode": None, "verifierExitCode": None,
+              "testResult": "unknown", "nineItemsComplete": None, "importEffective": None,
+              "runID": None, "archiveSHA256": None,
+          }
+
+          def write_json(filename, value):
+              (root / filename).write_text(json.dumps(value, indent=2) + "\n", encoding="utf-8")
+
+          def required(label, operation):
+              try:
+                  return operation()
+              except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+                  issues.append(f"{label}: {error}")
+                  return None
+
+          def run_command(label, args):
+              output = root / f"{label}.stdout"
+              with output.open("wb") as out, (root / f"{label}.stderr").open("wb") as err:
+                  process = subprocess.run(args, stdout=out, stderr=err, check=False)
+              (root / f"{label}-exit-code.txt").write_text(f"{process.returncode}\n")
+              return process.returncode, output
+
+          def checked_command(label, args):
+              code, output = run_command(label, args)
+              if code:
+                  raise ValueError(f"exit {code}; see {label}.stderr")
+              return output
+
+          def load(path):
+              return json.loads(path.read_bytes())
+
+          def digest(path):
+              with path.open("rb") as source:
+                  hasher = sha256()
+                  for block in iter(lambda: source.read(1024 * 1024), b""):
+                      hasher.update(block)
+              return hasher.hexdigest()
+
+          def normalized_case(identifier):
+              return identifier.removesuffix("()").removeprefix("OOTDUITests/").removeprefix("OOTDUITests.")
+
+          def uuid4(value):
+              parsed = UUID(value)
+              if parsed.version != 4 or value.lower() != str(parsed):
+                  raise ValueError(f"Invalid run UUID {value!r}")
+              return str(parsed)
+
+          def selected_case():
+              path = checked_command("xcresult-test-results", [
+                  "xcrun", "xcresulttool", "get", "test-results", "tests", "--path", str(result),
+              ])
+
+              def cases(nodes):
+                  for node in nodes:
+                      if node.get("nodeType") == "Test Case":
+                          yield node
+                      yield from cases(node.get("children", []))
+
+              matches = list(cases(load(path)["testNodes"]))
+              if len(matches) != 1 or normalized_case(matches[0].get("nodeIdentifier", "")) != test_case:
+                  raise ValueError(f"Expected one result for {test_case}; found {matches}")
+              states = {"passed": "passed", "failed": "failed", "skipped": "skipped"}
+              return states[matches[0]["result"].lower()]
+
+          def export_attachments():
+              attachments.mkdir()
+              checked_command("attachment-export", [
+                  "xcrun", "xcresulttool", "export", "attachments",
+                  "--path", str(result), "--output-path", str(attachments),
+              ])
+              return load(attachments / "manifest.json")
+
+          def logged_run():
+              log = (root / "xcodebuild.log").read_text(encoding="utf-8", errors="replace")
+              markers = re.findall(r"WALK\|(\d+)\|[^|\r\n]+\|interaction\|backup-evidence\|id=(\S+)", log)
+              if not markers or {width for width, _ in markers} != {"390"}:
+                  raise ValueError(f"Expected the 390-point backup evidence marker; found {markers}")
+              runs = {uuid4(value) for _, value in markers}
+              if len(runs) != 1:
+                  raise ValueError(f"Expected one logged run UUID, got {sorted(runs)}")
+              return runs.pop()
+
+          def copy_scroll(manifest, run_id):
+              entries = []
+              name = re.compile(r"^ootd-backup-scroll-([0-9a-f-]{36})(?=$|[._-])", re.I)
+              for test in manifest:
+                  if normalized_case(test.get("testIdentifier", "")) != test_case:
+                      continue
+                  for entry in test["attachments"]:
+                      match = name.match(entry.get("suggestedHumanReadableName", ""))
+                      if match and uuid4(match[1]) == run_id:
+                          entries.append(entry)
+              if len(entries) != 1:
+                  raise ValueError(f"Expected one same-run scroll attachment, got {len(entries)}")
+              filename = entries[0]["exportedFileName"]
+              source = attachments / filename
+              if filename != Path(filename).name or source.is_symlink():
+                  raise ValueError(f"Invalid exported attachment name {filename!r}")
+              dest = root / "scroll.json"
+              shutil.copyfile(source, dest)
+              if uuid4(load(dest)["runID"]) != run_id:
+                  raise ValueError("Scroll attachment payload UUID differs from its manifest name")
+              return dest
+
+          def simulator_data(device):
+              devices = (Path.home() / "Library/Developer/CoreSimulator/Devices").resolve()
+              standard = devices / device / "data"
+              device_info = load(root / "device.json") if (root / "device.json").is_file() else {}
+              if device_info and device_info.get("udid") != device:
+                  raise ValueError("Device metadata UUID differs from the created simulator")
+              data_path = Path(device_info.get("dataPath") or standard)
+              if data_path.resolve() != standard or not standard.is_dir():
+                  raise ValueError(f"Missing or unexpected data directory for {device}: {data_path}")
+              return standard
+
+          def collect_restore(device, run_id, scroll):
+              code, location = run_command("app-container", [
+                  "xcrun", "simctl", "get_app_container", device, "com.jimmy.ootd", "data",
+              ])
+              data_path = simulator_data(device)
+              prefix = "ootd-backup-restore-"
+              expected = f"{prefix}{run_id}.json".lower()
+              if code == 0:
+                  summary["restoreLookup"] = "appContainer"
+                  container = Path(location.read_text().strip())
+                  folder = container / "tmp"
+                  if not container.is_absolute() or not folder.resolve().is_relative_to(data_path):
+                      raise ValueError("App container tmp directory is outside the created simulator")
+                  if not folder.is_dir():
+                      raise ValueError("App container tmp directory missing")
+                  candidates = sorted(folder.glob(f"{prefix}*.json"))
+              else:
+                  summary["restoreLookup"] = "simulatorDataFallback"
+                  if not scroll or not run_id:
+                      raise ValueError(f"get_app_container exited {code}; fallback requires a validated scroll UUID")
+
+                  def fail_scan(error):
+                      raise error
+
+                  candidates = sorted(
+                      Path(directory) / filename
+                      for directory, _, names in os.walk(data_path, followlinks=False, onerror=fail_scan)
+                      for filename in names if filename.lower() == expected
+                  )
+
+              saved = root / "restore-candidates"
+              saved.mkdir()
+              matches = []
+              for index, path in enumerate(candidates):
+                  named_match = path.name.lower() == expected
+                  if path.is_symlink() or not path.is_file() or not path.resolve().is_relative_to(data_path):
+                      if named_match:
+                          raise ValueError(f"Same-run restore candidate is not a regular in-device file: {path}")
+                      continue
+                  copy = saved / f"{index:03d}-{path.name}"
+                  shutil.copyfile(path, copy)
+                  if named_match:
+                      matches.append(copy)
+              if len(matches) != 1:
+                  raise ValueError(f"Expected one same-run restore JSON, got {len(matches)}")
+              dest = root / "restore.json"
+              shutil.copyfile(matches[0], dest)
+              if uuid4(load(dest)["runID"]) != run_id:
+                  raise ValueError("Restore payload UUID differs from its filename")
+              return dest
+
+          def collect_zips(device):
+              data_path = simulator_data(device)
+              saved = root / "zip-candidates"
+              saved.mkdir()
+              copies = {}
+              inventory = []
+              # Fresh simulator only. Scan the per-device data tree used by the project walk.
+              for directory, _, names in os.walk(data_path, followlinks=False,
+                                                  onerror=lambda error: issues.append(str(error))):
+                  for filename in sorted(names):
+                      path = Path(directory) / filename
+                      if path.suffix.lower() != ".zip" or path.is_symlink() or not path.is_file():
+                          continue
+                      try:
+                          with ZipFile(path) as archive:
+                              if not {"manifest.json", "data.json"}.issubset(archive.namelist()):
+                                  continue
+                          checksum = digest(path)
+                          if checksum not in copies:
+                              dest = saved / f"{checksum}.zip"
+                              shutil.copyfile(path, dest)
+                              if digest(dest) != checksum:
+                                  raise ValueError("ZIP changed while being copied")
+                              copies[checksum] = dest
+                          inventory.append({"path": str(path.relative_to(data_path)), "archiveSHA256": checksum})
+                      except BadZipFile as error:
+                          if path.name.startswith("OOTD-"):
+                              issues.append(f"Invalid backup ZIP {path}: {error}")
+                      except (OSError, ValueError) as error:
+                          issues.append(f"Could not preserve ZIP {path}: {error}")
+              write_json("zip-inventory.json", inventory)
+              if not copies:
+                  raise ValueError("No original backup ZIP found in the dedicated simulator")
+              return copies
+
+          def match_zip(restore, copies):
+              checksum = load(restore)["archiveSHA256"]
+              if not isinstance(checksum, str) or not re.fullmatch(r"[0-9a-f]{64}", checksum):
+                  raise ValueError("Missing or invalid SHA-256 in restore evidence")
+              if checksum not in copies:
+                  raise ValueError(f"No ZIP matches restore SHA-256 {checksum}")
+              # Several file paths may hold identical bytes (Files and the app sandbox).
+              summary["archiveSHA256"] = checksum
+              return copies[checksum]
+
+          provenance = required("checkout provenance", lambda: load(root / "provenance.json"))
+          if provenance:
+              summary["snapshotCommit"] = provenance["snapshotCommit"]
+          for field, filename in (("testExitCode", "test"), ("teeExitCode", "tee")):
+              code = required(field, lambda: int((root / f"{filename}-exit-code.txt").read_text().strip()))
+              summary[field] = code
+
+          manifest = None
+          if result.is_dir():
+              status = required("same-bundle case result", selected_case)
+              if status is not None:
+                  summary["testResult"] = status
+              manifest = required("xcresult attachments", export_attachments)
+          else:
+              issues.append("Missing complete xcresult bundle")
+          run_id = required("XCTest run UUID", logged_run)
+          summary["runID"] = run_id
+          scroll = required("scroll evidence", lambda: copy_scroll(manifest, run_id)) if manifest is not None and run_id else None
+
+          device = required("simulator ID", lambda: str(UUID((root / "device-id.txt").read_text().strip())).upper())
+          restore = required("restore evidence", lambda: collect_restore(device, run_id, scroll)) if device else None
+          copies = required("original ZIP collection", lambda: collect_zips(device)) if device else None
+          backup = required("ZIP binding", lambda: match_zip(restore, copies)) if restore and copies else None
+
+          def verify():
+              code, output = run_command("verifier", [
+                  sys.executable, "ios/scripts/verify-backup-card-evidence.py",
+                  str(backup), str(restore), str(scroll), "--test-result", summary["testResult"],
+              ])
+              summary["verifierExitCode"] = code
+              verdict = load(output)
+              if verdict["testResult"] != summary["testResult"]:
+                  raise ValueError("Verifier result does not match the same-bundle case status")
+              for field in ("nineItemsComplete", "importEffective"):
+                  value = verdict[field]
+                  if value is not None and type(value) is not bool:
+                      raise ValueError(f"Unexpected verifier value for {field}: {value!r}")
+                  summary[field] = value
+
+          if backup and restore and scroll:
+              required("verifier execution", verify)
+          else:
+              issues.append("Verifier not run: the ZIP, restore JSON or scroll attachment could not be paired")
+          summary["errors"] = issues
+          write_json("status.json", summary)
+          print(json.dumps(summary, indent=2))
+          if (issues or summary["testStepOutcome"] != "success"
+                  or summary["testExitCode"] != 0 or summary["teeExitCode"] != 0
+                  or summary["verifierExitCode"] != 0 or summary["testResult"] != "passed"
+                  or summary["nineItemsComplete"] is not True or summary["importEffective"] is not True):
+              sys.exit(1)
+          PY
+
+      - name: Delete the dedicated simulator after collection
+        if: always()
+        run: |
+          set -euo pipefail
+          if [ -s "$EVIDENCE_DIR/device-id.txt" ]; then
+            device=$(cat "$EVIDENCE_DIR/device-id.txt")
+            {
+              xcrun simctl shutdown "$device" || true
+              xcrun simctl delete "$device"
+            } > "$EVIDENCE_DIR/simulator-cleanup.log" 2>&1
+          fi
+
+      - name: Archive all available evidence
+        id: archive
+        if: always()
+        run: |
+          set -euo pipefail
+          mkdir -p "$EVIDENCE_DIR"
+          tar -czf "$RUNNER_TEMP/ootd-backup-evidence.tar.gz" -C "$EVIDENCE_DIR" .
+
+      - name: Upload evidence including failed runs
+        if: always() && steps.archive.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ootd-backup-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ootd-backup-evidence.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload partial evidence if archiving failed
+        if: always() && steps.archive.outcome != 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ootd-backup-partial-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ootd-backup-evidence
+          if-no-files-found: error
+          retention-days: 7
+          include-hidden-files: true
