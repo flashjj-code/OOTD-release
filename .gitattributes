@@ -1,0 +1,3 @@
+models/[0-9a-f]* binary
+*.heic binary
+*.png binary
